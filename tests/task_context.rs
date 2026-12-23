@@ -8,19 +8,26 @@ use memora::{
 use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args([
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgSign=false",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
+    git_at(root, args, None);
+}
+
+fn git_at(root: &Path, args: &[&str], stamp: Option<&str>) {
+    let mut command = Command::new("git");
+    command.current_dir(root).args([
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+    ]);
+    if let Some(stamp) = stamp {
+        command
+            .env("GIT_AUTHOR_DATE", stamp)
+            .env("GIT_COMMITTER_DATE", stamp)
+            .args(["-c", "core.autocrlf=false"]);
+    }
+    let output = command.args(args).output().unwrap();
     assert!(output.status.success(), "{:?}", output);
 }
 
@@ -967,6 +974,30 @@ fn pinned_ddd_review_cli_links_exact_rule_change_calls_and_tests() -> Result<()>
     fs::create_dir_all(root.join("src"))?;
     fs::create_dir_all(root.join("docs/adr"))?;
     let root = root.canonicalize()?;
+    let git = |root: &Path, args: &[&str]| git_at(root, args, Some("2025-01-01T00:00:00+00:00"));
+    let binary = temp.path().join(if cfg!(windows) {
+        "refund-tests.exe"
+    } else {
+        "refund-tests"
+    });
+    let behavior = || -> Result<bool> {
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let built = Command::new(rustc)
+            .current_dir(&root)
+            .args(["--test", "--edition=2021", "src/lib.rs", "-o"])
+            .arg(&binary)
+            .output()?;
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let result = Command::new(&binary)
+            .arg("refund_above_cap_is_rejected")
+            .output()?;
+        assert!(String::from_utf8_lossy(&result.stdout).contains("running 1 test"));
+        Ok(result.status.success())
+    };
     git(&root, &["init", "-q"]);
     fs::write(
         root.join("Cargo.toml"),
@@ -1006,6 +1037,7 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
     git(&root, &["commit", "-qm", "Freeze refund policy and test"]);
     let repo = memora::code::GitRepo::open(root.to_str().unwrap())?;
     let base = repo.head()?.unwrap();
+    assert!(behavior()?, "frozen base should reject 101 cents");
     fs::write(
         root.join("src/refund.rs"),
         original.replace("<= 100", "<= 500"),
@@ -1015,6 +1047,7 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
         &["commit", "-qam", "Change refund cap implementation"],
     );
     let head = repo.head()?.unwrap();
+    assert!(!behavior()?, "unchanged test must catch the cap change");
 
     let mut db = MemoraService::open(&db_path, &root)?;
     db.engine().code_index().refresh()?;
@@ -1045,37 +1078,40 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
         52,
     )?;
     db.review(memory, Review::Approve, "owner", 53)?;
-    let run = |head: &str, base: &str| -> Result<std::process::Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_memora"))
-            .env("MEMORA_TASK_TRACE", "0")
-            .env("MEMORA_TASK_EVIDENCE_TRACE", "1")
-            .args([
-                "--project",
-                root.to_str().unwrap(),
-                "--db",
-                db_path.to_str().unwrap(),
-                "--home",
-                temp.path().to_str().unwrap(),
-                "task-context",
-                "refund_limit",
-                "--lexical",
-                "--intent",
-                "should",
-                "--sources",
-                "code,history,knowledge,approved_memory",
-                "--expected-head",
-                head,
-                "--review-base",
-                base,
-                "--budget",
-                "16384",
-                "--budget-tokens",
-                "4096",
-            ])
-            .output()?)
-    };
-    let run_json = |head: &str, base: &str| -> Result<serde_json::Value> {
-        let output = run(head, base)?;
+    let run_caps =
+        |head: &str, base: &str, bytes: &str, tokens: &str| -> Result<std::process::Output> {
+            Ok(Command::new(env!("CARGO_BIN_EXE_memora"))
+                .env("MEMORA_TASK_TRACE", "0")
+                .env("MEMORA_TASK_EVIDENCE_TRACE", "1")
+                .args([
+                    "--project",
+                    root.to_str().unwrap(),
+                    "--db",
+                    db_path.to_str().unwrap(),
+                    "--home",
+                    temp.path().to_str().unwrap(),
+                    "task-context",
+                    "refund_limit",
+                    "--lexical",
+                    "--intent",
+                    "should",
+                    "--sources",
+                    "code,history,knowledge,approved_memory",
+                    "--expected-head",
+                    head,
+                    "--review-base",
+                    base,
+                    "--budget",
+                    bytes,
+                    "--budget-tokens",
+                    tokens,
+                ])
+                .output()?)
+        };
+    let run = |head: &str, base: &str| run_caps(head, base, "16384", "4096");
+    let receipt = |output: std::process::Output,
+                   head: &str|
+     -> Result<(serde_json::Value, serde_json::Value, usize)> {
         assert!(
             output.status.success(),
             "{}",
@@ -1091,8 +1127,55 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
         assert!(!trace.to_string().contains("refund"));
         assert!(!trace.to_string().contains(head));
         assert!(trace["code"]["materialized_intervals"].as_u64().is_some());
-        Ok(serde_json::from_slice(&output.stdout)?)
+        let wire = std::str::from_utf8(&output.stdout)?.trim_end_matches(['\n', '\r']);
+        let response: serde_json::Value = serde_json::from_str(wire)?;
+        assert_eq!(response["used_bytes"], wire.len());
+        assert!(wire.len() <= response["limit_bytes"].as_u64().unwrap() as usize);
+        let tokens = memora::code::token_count(wire);
+        assert!(tokens <= response["limit_tokens"].as_u64().unwrap() as usize);
+        Ok((response, trace, tokens))
     };
+    let run_json = |head: &str, base: &str| -> Result<serde_json::Value> {
+        Ok(receipt(run(head, base)?, head)?.0)
+    };
+    for (bytes, tokens) in [
+        ("65536", "2048"),
+        ("65536", "4096"),
+        ("65536", "8192"),
+        ("4096", "2048"),
+    ] {
+        let (pack, trace, used) = receipt(run_caps(&head, &base, bytes, tokens)?, &head)?;
+        let evidence = pack["evidence"].as_array().unwrap();
+        let kinds = evidence
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        for expected in [
+            "change:body_changed",
+            "changed_symbol",
+            "test_call",
+            "rule",
+            "relation",
+            "approved_memory",
+        ] {
+            assert!(
+                kinds.contains(&expected),
+                "{expected} missing at {bytes}/{tokens}: {pack}"
+            );
+        }
+        assert_eq!(trace["protected_pairs"], 2, "{trace}");
+        assert!(
+            evidence
+                .iter()
+                .all(|e| e["ref"]["record"] != "src/unrelated.rs")
+        );
+        eprintln!(
+            "ddd-review {base}..{head} limit={bytes}bytes/{tokens}tokens used={}/{used} protected_pairs={} kinds={}",
+            pack["used_bytes"],
+            trace["protected_pairs"],
+            kinds.join(",")
+        );
+    }
     let receipt = run_json(&head, &base)?;
     assert_eq!(receipt["head"], head);
     assert_eq!(receipt["review"]["base"], base);

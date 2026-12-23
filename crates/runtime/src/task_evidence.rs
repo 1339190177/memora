@@ -1,8 +1,9 @@
 //! Opt-in evidence orchestration. Source ranks remain local to their provider;
 //! the only global comparison is a measured, diverse response budget.
+use self::budget::BudgetAllocator;
 use crate::{MemoraService, TaskRequest, task};
 use anyhow::{Context, Result, ensure};
-use memora_code::{GitRepo, NavigationSession, token_count};
+use memora_code::{GitRepo, NavigationSession};
 use memora_context::{ContextRequest, PackRequest};
 use memora_knowledge::{Modality, Node, NodeKind, Origin};
 use serde::Serialize;
@@ -10,10 +11,9 @@ use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Component, Path};
 
+mod budget;
 mod forward;
 mod review;
-
-const SOURCE_LINES: usize = 192;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +48,7 @@ struct QueryPlan<'a> {
     intent: &'a str,
     sources: Vec<EvidenceSource>,
     semantic: bool,
+    history_requested: bool,
 }
 
 impl<'a> QueryPlan<'a> {
@@ -66,7 +67,8 @@ impl<'a> QueryPlan<'a> {
             !q.is_empty() && q.len() <= 4096 && !memora_storage::sensitive(q),
             "invalid or sensitive query"
         );
-        let intent = task::intent(request.intent, q)?.mode();
+        let task_intent = task::intent(request.intent, q)?;
+        let intent = task_intent.mode();
         sources.sort_by_key(|source| match (intent, source) {
             ("why", EvidenceSource::History) | ("should", EvidenceSource::ApprovedMemory) => 0,
             (_, EvidenceSource::Code) => 1,
@@ -78,6 +80,7 @@ impl<'a> QueryPlan<'a> {
             intent,
             sources,
             semantic: request.semantic,
+            history_requested: task_intent.wants_history(),
         })
     }
 
@@ -118,7 +121,7 @@ struct EvidenceRef {
     anchor: Anchor,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Candidate {
     #[serde(rename = "ref")]
     reference: EvidenceRef,
@@ -212,6 +215,8 @@ pub struct ContextEnvelope {
     evidence: Vec<Candidate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<review::ReviewScope>,
+    #[serde(skip)]
+    protected_pairs: usize,
 }
 
 #[derive(Default, Serialize)]
@@ -240,73 +245,10 @@ fn write_trace(code: &Option<CodeTrace>, output: &ContextEnvelope, verification:
             "budget_omitted":p.budget_omitted,"filtered_unverifiable":p.filtered_unverifiable,
         })).collect::<Vec<_>>(),
         "used_bytes": output.used_bytes,
+        "protected_pairs": output.protected_pairs,
         "verification": verification,
     });
     let _ = writeln!(std::io::stderr().lock(), "memora.task_evidence {trace}");
-}
-
-struct BudgetAllocator {
-    bytes: usize,
-    tokens: Option<usize>,
-}
-
-impl BudgetAllocator {
-    fn new(bytes: usize, tokens: Option<usize>) -> Result<Self> {
-        ensure!(
-            (1024..=65536).contains(&bytes),
-            "expected budget 1024..65536 bytes"
-        );
-        ensure!(
-            tokens.is_none_or(|n| (512..=32768).contains(&n)),
-            "expected budget_tokens 512..32768"
-        );
-        Ok(Self { bytes, tokens })
-    }
-
-    fn fits(&self, output: &mut ContextEnvelope) -> Result<bool> {
-        loop {
-            let wire = serde_json::to_string(output)?;
-            if wire.len() == output.used_bytes {
-                return Ok(wire.len() <= self.bytes
-                    && self.tokens.is_none_or(|limit| token_count(&wire) <= limit));
-            }
-            output.used_bytes = wire.len();
-        }
-    }
-
-    fn pack(&self, output: &mut ContextEnvelope, batches: &mut [ProviderResult]) -> Result<()> {
-        let mut seen = HashSet::new();
-        for batch in &mut *batches {
-            let coverage = &mut batch.coverage;
-            batch
-                .items
-                .retain(|candidate| seen.insert(candidate.reference.clone()));
-            coverage.deduplicated =
-                coverage.candidates - coverage.filtered_unverifiable - batch.items.len();
-            coverage.budget_omitted = batch.items.len();
-            output.providers.push(coverage.clone());
-        }
-        ensure!(self.fits(output)?, "task evidence metadata exceeds budget");
-        // At most one candidate per source per round. This preserves each
-        // provider's ranking without pretending raw source scores are comparable.
-        while batches.iter().any(|batch| !batch.items.is_empty()) {
-            for (index, batch) in batches.iter_mut().enumerate() {
-                let Some(item) = batch.items.pop_front() else {
-                    continue;
-                };
-                output.evidence.push(item);
-                output.providers[index].selected += 1;
-                output.providers[index].budget_omitted -= 1;
-                if !self.fits(output)? {
-                    output.evidence.pop();
-                    output.providers[index].selected -= 1;
-                    output.providers[index].budget_omitted += 1;
-                }
-            }
-        }
-        ensure!(self.fits(output)?, "task evidence exceeds budget");
-        Ok(())
-    }
 }
 
 fn digest(text: &str) -> String {
@@ -437,7 +379,7 @@ impl MemoraService {
         let code: Batch = if plan.uses(EvidenceSource::Code) {
             (|| {
                 let q = review.as_ref().map(|r| r.source_query(plan.q));
-                let source = pending.prepare_source_task(
+                let mut source = pending.prepare_source_task(
                     engine.code_index(),
                     q.as_deref().unwrap_or(plan.q),
                     plan.semantic,
@@ -453,8 +395,7 @@ impl MemoraService {
                     files.retain(|path| review.allowed_path(path));
                     symbols = review.symbols();
                 }
-                let selection = 0..source.lines().min(SOURCE_LINES);
-                let page = source.page(selection.clone())?;
+                let (selection, lexical) = budget.plan_code(&mut source, head.as_deref())?;
                 let mut items = review
                     .as_mut()
                     .map(|r| r.code_items())
@@ -468,7 +409,7 @@ impl MemoraService {
                         shortlisted_files,
                         ranked_lines,
                         materialized_lines: selection.len(),
-                        materialized_intervals: page.entries.iter().map(|f| f.ranges.len()).sum(),
+                        materialized_intervals: lexical.len(),
                         graph_intervals: items.len(),
                     });
                 }
@@ -484,31 +425,11 @@ impl MemoraService {
                         }
                     }
                 }
-                for file in page.entries {
-                    if review.as_ref().is_some_and(|r| !r.allowed_path(&file.path)) {
-                        continue;
-                    }
-                    let kind = file.category();
-                    for range in file.ranges {
-                        items.push(Candidate {
-                            reference: EvidenceRef {
-                                provider: EvidenceSource::Code,
-                                record: file.path.clone(),
-                                revision: head.clone().unwrap_or_else(|| "unborn".into()),
-                                digest: Some(digest(&range.text)),
-                                anchor: Anchor::Lines {
-                                    start: range.start,
-                                    end: range.end,
-                                },
-                            },
-                            kind: kind.into(),
-                            provenance: "working_tree",
-                            rank: items.len() + 1,
-                            excerpt: json!(range.text),
-                            handle: Some(range.handle),
-                        });
-                    }
-                }
+                items.extend(lexical.into_iter().filter(|item| {
+                    review
+                        .as_ref()
+                        .is_none_or(|r| r.allowed_path(&item.reference.record))
+                }));
                 for (i, item) in items.iter_mut().enumerate() {
                     item.rank = i + 1;
                 }
@@ -530,7 +451,7 @@ impl MemoraService {
                         return Ok((vec![], None, 0));
                     };
                     let mut commits = index.lineage(head)?;
-                    if plan.intent == "why" && plan.semantic {
+                    if plan.history_requested && plan.semantic {
                         index.rank_lineage(&mut commits, plan.q);
                     }
                     let mut items = review.as_ref().map(|r| r.history(head)).unwrap_or_default();
@@ -695,6 +616,7 @@ impl MemoraService {
             providers: Vec::new(),
             evidence: Vec::new(),
             review: review.as_ref().map(|r| r.scope().clone()),
+            protected_pairs: 0,
         };
         budget.pack(&mut output, &mut batches)?;
         // Revalidate only references that survived the final shared budget.

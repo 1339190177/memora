@@ -38,6 +38,10 @@ pub(crate) struct TaskIntent {
 }
 
 impl TaskIntent {
+    pub(crate) fn wants_history(&self) -> bool {
+        self.history
+    }
+
     // The protocol exposes one mode. Keep both requests for allocation
     // even when neither has exclusive priority in the response.
     pub(crate) fn mode(&self) -> &'static str {
