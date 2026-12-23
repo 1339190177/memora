@@ -1,5 +1,5 @@
 //! File-level reciprocal rank fusion. Each file votes once in each branch.
-//! Keep the initial winner and preserve original symbol order for other slots.
+//! Pin the displayed winner for late replies and explicit targets for tasks.
 use super::{CodeIndex, Hit, Results, Verified, verify, visible};
 use anyhow::{Result, ensure};
 use std::{
@@ -7,10 +7,17 @@ use std::{
     path::Path,
 };
 
-fn files<'a>(original: &'a [Hit], translated: &'a [Hit]) -> Vec<&'a str> {
+fn files<'a>(original: &'a [Hit], translated: &'a [Hit], pin: bool) -> Vec<&'a str> {
     let mut scores = HashMap::<&str, f64>::new();
     let mut paths = Vec::new();
-    for (list, weight) in [(original, 1.), (translated, 0.75)] {
+    // Scale RRF smoothing to the observed file depth. Duplicate
+    // definitions in either branch cannot inflate its vote.
+    let depth = original
+        .iter()
+        .map(|h| &h.location.path)
+        .collect::<HashSet<_>>()
+        .len();
+    for list in [original, translated] {
         let mut seen = HashSet::new();
         for hit in list {
             let path = hit.location.path.as_str();
@@ -21,11 +28,11 @@ fn files<'a>(original: &'a [Hit], translated: &'a [Hit]) -> Vec<&'a str> {
                 paths.push(path);
                 0.
             });
-            *score += weight / (5. + seen.len() as f64);
+            *score += 1. / (depth + seen.len()) as f64;
         }
     }
     // A late reply cannot move the result the user has already opened.
-    let pinned = usize::from(!original.is_empty());
+    let pinned = usize::from(pin && !original.is_empty());
     paths[pinned..].sort_by(|a, b| scores[b].total_cmp(&scores[a]));
     paths
 }
@@ -124,7 +131,19 @@ fn fuse(
             .hits
             .retain(|h| !query.excludes(&h.location.path));
     }
-    let paths = files(&original.hits, &translated.hits)
+    let pin = task.is_none_or(|query| {
+        original.hits.first().is_some_and(|hit| {
+            query.source.files.contains_key(&hit.location.path)
+                || hit.location.name == query.retrieval
+                || hit.identifier.as_ref().is_some_and(|name| {
+                    query
+                        .retrieval
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .any(|word| word == name)
+                })
+        })
+    });
+    let paths = files(&original.hits, &translated.hits, pin)
         .into_iter()
         .take(5)
         .map(str::to_owned)
@@ -317,4 +336,15 @@ fn excluded_translation_cannot_consume_a_file_slot() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn late_replies_keep_the_open_file_while_tasks_can_follow_agreement() {
+    use super::literal::line_hit;
+    let hit = |p| line_hit(p, "sample", 1, "text".into());
+    let a = [hit("one.rs"), hit("both.rs")];
+    let b = [hit("both.rs"), hit("both.rs"), hit("other.rs")];
+    assert_eq!(files(&a, &b, true)[0], "one.rs");
+    assert_eq!(files(&a, &b, false), ["both.rs", "one.rs", "other.rs"]);
+    assert_eq!(files(&a, &b[2..], false)[0], "one.rs");
 }
