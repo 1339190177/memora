@@ -119,6 +119,20 @@ impl<'a> ContextEngine<'a> {
         Ok(self.active(q, now, &mut scoring)?.0)
     }
 
+    /// Return the exact approved records used to select passages. A caller
+    /// issuing references can recheck these contents against the live store
+    /// instead of applying old byte offsets to a later version of a record.
+    pub fn recall_with_sources(
+        &self,
+        q: &ContextRequest,
+        now: i64,
+    ) -> Result<(Context, Vec<Memory>)> {
+        let mut scoring = Scoring::load(self, q, now, false)?;
+        let (trace, mut eligible) = self.active(q, now, &mut scoring)?;
+        eligible.retain(|memory| trace.context.selected.contains(&memory.id));
+        Ok((trace.context, eligible))
+    }
+
     /// Compute the real projection first. A trial cannot take a slot from it.
     pub fn simulate(&self, q: &ContextRequest, trial: &[i64], now: i64) -> Result<Inspection> {
         let mut scoring = Scoring::load(self, q, now, true)?;

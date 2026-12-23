@@ -146,6 +146,70 @@ fn task_links_live_sources_to_history_and_only_approved_rules() -> Result<()> {
 }
 
 #[test]
+fn task_keeps_approved_passage_under_shared_wire_budget() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let mut db = MemoraService::open(":memory:", root.path())?;
+    let key = "retry_payment: violet gateway jitter prevents duplicate charges.";
+    let content = format!(
+        "支付重试规则\n{}\n{key}\n{}",
+        "Routine archival message. ".repeat(180),
+        "Routine details. ".repeat(60),
+    );
+    let content = content.trim();
+    let id = db.propose("review", proposal(content), 1)?;
+    db.review(id, Review::Approve, "owner", 2)?;
+    let pending = db.propose(
+        "review",
+        proposal("retry_payment violet gateway pending rule"),
+        3,
+    )?;
+    let mut nav = NavigationSession::default();
+    let mut fetch = |db: &MemoraService| {
+        db.task_context_with_tokens(
+            TaskRequest {
+                query: "retry_payment violet gateway jitter",
+                intent: "should",
+                budget: 4096,
+                sessions: false,
+                semantic: false,
+                workspace: "default",
+            },
+            &mut nav,
+            50,
+            Some(4096),
+        )
+    };
+    let pack = fetch(&db)?;
+    let wire = serde_json::to_string(&pack)?;
+    assert_eq!(pack.used_bytes, wire.len());
+    assert!(wire.len() <= 4096 && memora::code::token_count(&wire) <= 4096);
+    assert!(!pack.evidence.iter().any(|row| row["id"] == pending));
+    let item = pack
+        .evidence
+        .iter()
+        .find(|row| row["id"] == id)
+        .expect("the approved passage should fit without the full memory");
+    assert_eq!(item["source"], "approved_memory");
+    assert_eq!(
+        item["content_digest"],
+        format!("blake3:{}", blake3::hash(content.as_bytes()).to_hex())
+    );
+    let ranges: Vec<memora::Passage> = serde_json::from_value(item["passages"].clone())?;
+    assert!(
+        ranges.iter().any(
+            |range| range.start > 1600 && range.text(content).is_some_and(|s| s.contains(key))
+        )
+    );
+    assert!(item["content"].as_str().unwrap().contains(key));
+    assert!(item["content"].as_str().unwrap().len() < content.len());
+    assert_eq!(db.explain(id, 50)?.memory.content, content);
+    db.review(id, Review::Revoke, "owner", 4)?;
+    assert!(!fetch(&db)?.evidence.iter().any(|row| row["id"] == id));
+    Ok(())
+}
+
+#[test]
 fn branch_changes_and_dirty_files_invalidate_handles_and_prune_lineage() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path();

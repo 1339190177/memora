@@ -362,14 +362,29 @@ impl MemoraService {
         let mut approved = Vec::new();
         // Candidate recall must not count evidence dropped by the shared budget.
         crate::lifecycle::refresh(&self.store, now)?;
-        for id in engine.recall(&memory, now)?.selected {
-            let detail = self.explain(id, now)?;
-            if self.matches_active(id, &detail.memory.content, now)? {
-                approved.push(
-                    json!({"source":"approved_memory","id":id,"kind":detail.memory.kind,
-                    "content":detail.memory.content,"strength":detail.strength}),
-                );
+        let (recall, sources) = engine.recall_with_sources(&memory, now)?;
+        for source in sources {
+            let id = source.id;
+            let strength = memora_memory::Strength::load(self.connection(), self.project(), id)?;
+            if !self.matches_active(id, &source.content, now)? {
+                continue;
             }
+            let Some(content) = recall.memory_content(id, &source.content) else {
+                continue;
+            };
+            let mut item = json!({
+                "source":"approved_memory", "id":id, "kind":source.kind,
+                "content":content, "strength":strength,
+            });
+            let passages = recall.passages_for(id);
+            if !passages.is_empty() {
+                item["passages"] = json!(passages);
+                item["content_digest"] = json!(format!(
+                    "blake3:{}",
+                    blake3::hash(source.content.as_bytes())
+                ));
+            }
+            approved.push(item);
         }
         let mut sessions = vec![];
         if request.sessions {
