@@ -23,6 +23,17 @@ def check(condition, message):
         raise SystemExit(message)
 
 
+def check_notices():
+    license_text = Path("LICENSE").read_text(encoding="utf-8")
+    for resource in ("crates/code/data/query-grammar.tsv", "crates/code/data/function-words.txt",
+                     "crates/code/data/finite-verbs.txt", "crates/runtime/data/task-roles.tsv"):
+        check(Path(resource).is_file() and resource in license_text, f"Missing notice for {resource}")
+    check("https://creativecommons.org/licenses/by-sa/4.0/" in license_text,
+          "Missing CC BY-SA notice")
+    check(Path("crates/code/data/ECDICT-LICENSE").read_text(encoding="utf-8").strip() in license_text,
+          "Missing ECDICT license")
+
+
 def name(target):
     return "memora.exe" if target.startswith("win32") else "memora"
 
@@ -100,16 +111,22 @@ def assemble():
     expected = {archive(t) for t in TARGETS}
     expected.update(f"Memora-{VERSION}-{t}.zip" for t in TARGETS if t.startswith("darwin"))
     check({p.name for p in DIST.iterdir()} == expected, "Unexpected release files")
+    notices = Path("LICENSE").read_text(encoding="utf-8").encode()
+    for path in DIST.glob("Memora-*.zip"):
+        with zipfile.ZipFile(path) as z:
+            check(z.read("Memora.app/Contents/Resources/LICENSE").replace(b"\r\n", b"\n") == notices, "Incorrect desktop notices")
     for t in TARGETS:
         path = DIST / archive(t)
         names = {name(t), "LICENSE"}
         if path.suffix == ".zip":
             with zipfile.ZipFile(path) as z:
                 check(len(z.namelist()) == 2 and set(z.namelist()) == names, "Unexpected ZIP contents")
+                check(z.read("LICENSE").replace(b"\r\n", b"\n") == notices, "Incorrect ZIP notices")
                 data = z.read(name(t))
         else:
             with tarfile.open(path) as tar:
                 check(len(tar.getnames()) == 2 and set(tar.getnames()) == names, "Unexpected tar contents")
+                check(tar.extractfile("LICENSE").read().replace(b"\r\n", b"\n") == notices, "Incorrect tar notices")
                 data = tar.extractfile(name(t)).read()
         binary = Path("npm/vendor") / t / name(t)
         binary.parent.mkdir(parents=True, exist_ok=True)
@@ -124,6 +141,7 @@ def assemble():
     with tarfile.open(package) as tar:
         check(set(tar.getnames()) == allowed and len(tar.getnames()) == len(allowed),
               "Unexpected npm contents")
+        check(tar.extractfile("package/LICENSE").read().replace(b"\r\n", b"\n") == notices, "Incorrect npm notices")
         for t in TARGETS:
             entry = tar.getmember(f"package/vendor/{t}/{name(t)}")
             check(entry.isfile() and entry.mode & 0o111, "Missing executable mode")
@@ -137,6 +155,9 @@ def assemble():
 
 if __name__ == "__main__":
     check(re.fullmatch(r"\d+\.\d+\.\d+", VERSION), "Expected a stable version")
+    check_notices()
+    if sys.argv[1] == "check-notices":
+        sys.exit(0)
     DIST.mkdir(exist_ok=True)
     action = sys.argv[1]
     if action == "assemble":

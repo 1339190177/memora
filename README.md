@@ -434,4 +434,4 @@ Windows CI compiles the workspace and smoke-tests the release CLI.
 
 ## License
 
-Memora is distributed under the [MIT License](LICENSE).
+The code uses the [MIT license](LICENSE). The [generated query tables](crates/code/data/QUERY-GRAMMAR.md) use CC BY-SA 4.0. The bundled LICENSE includes attribution for the embedded data.

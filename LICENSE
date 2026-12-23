@@ -19,3 +19,62 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Embedded data notices
+---------------------
+
+The MIT license above covers the Memora software. The following generated
+data files, including their embedded copies, are shared under Creative
+Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
+https://creativecommons.org/licenses/by-sa/4.0/
+
+  crates/code/data/query-grammar.tsv
+  crates/code/data/function-words.txt
+  crates/code/data/finite-verbs.txt
+  crates/runtime/data/task-roles.tsv
+
+Memora contributors reduced annotations to grammatical labels, selected
+word lists, and combined dictionary senses with usage evidence. These
+are modified resources. See the pinned inputs, transformations, credits
+and reproduction commands at
+https://github.com/phodal/memora/blob/main/crates/code/data/QUERY-GRAMMAR.md
+
+Universal Dependencies 2.16 training data (CC BY-SA 4.0)
+  English EWT by Silveira, Dozat, Manning, Schuster, Chi, Bauer, Connor,
+  de Marneffe, Schneider, Bowman, Zhu, Galbraith and collaborators
+  https://github.com/UniversalDependencies/UD_English-EWT/tree/r2.16
+  Chinese GSDSimp by Peng Qi and Koichi Yasuoka, derived from Chinese GSD
+  https://github.com/UniversalDependencies/UD_Chinese-GSDSimp/tree/r2.16
+
+Additional evidence for task roles includes CC-CEDICT contributors
+(CC BY-SA 4.0, https://www.mdbg.net/chinese/dictionary?page=cc-cedict),
+PEPs 8 and 387, the Moby and OpenOffice thesaurus, Christian Couder's
+Fighting regressions with git bisect, and The Linux kernel developers'
+Reporting regressions (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/).
+https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/Documentation/admin-guide/reporting-regressions.rst?h=v6.12
+
+ECDICT supplies dictionary data for query grammar, task roles and
+the embedded lookup tables zh-en.tsv.zst and digits.tsv.
+https://github.com/skywind3000/ECDICT/tree/bc015ed2e24a7abef49fc6dbbb7fe32c1dadaf8b
+
+MIT License
+
+Copyright (c) 2025 Linwei
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

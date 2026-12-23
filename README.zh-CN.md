@@ -417,4 +417,4 @@ Windows CI 会编译整个 workspace，并冒烟测试 release CLI。
 
 ## 许可证
 
-Memora 采用 [MIT 许可证](LICENSE)。
+Memora 代码采用 [MIT 许可证](LICENSE)，[生成的查询表](crates/code/data/QUERY-GRAMMAR.md)采用 CC BY-SA 4.0。发行包的 LICENSE 包含内嵌数据的署名。
