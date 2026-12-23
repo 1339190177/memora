@@ -104,8 +104,13 @@ fn credential_target(node: Node<'_>, lower: &str) -> bool {
         .filter(|p| p.kind() == "string")
     {
         for child in part.named_children(&mut part.walk()) {
-            if child.kind() == "string_content" {
-                joined.push_str(&lower[child.byte_range()]);
+            match child.kind() {
+                // The raw fragments do not establish the value of this
+                // key. Require a reference-valued entry in that case.
+                "interpolation" => return true,
+                "string_content" if child.named_child_count() != 0 => return true,
+                "string_content" => joined.push_str(&lower[child.byte_range()]),
+                _ => {}
             }
         }
     }

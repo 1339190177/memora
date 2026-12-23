@@ -657,6 +657,7 @@ flag: bool = True"#,
             r#"connect(proxy_password=value, options={"password": "fixture_only"})"#,
             r#"cfg = {"options": [{'remote_API_KEY': f"{value}"}]}"#,
             r#"cfg = { 'password' : ("hidden",) }"#,
+            r#"cfg = {"fixture" f"{suffix}": "sample"}"#,
         ] {
             assert!(!admissible("client.py", src), "{src}");
             let tmp = tempfile::tempdir().unwrap();
@@ -667,6 +668,8 @@ flag: bool = True"#,
         for src in [
             r#"cfg = {"password": self.password, "api_key": config.key}"#,
             r#"cfg = {"password_hint": "fixture_only"}"#,
+            r#"cfg = {"password" "_hint": "fixture_only", "password": None}"#,
+            r#"cfg = {"fixture" f"{suffix}": config.value}"#,
             r#"cfg = {"password": None}"#,
         ] {
             assert!(admissible("client.py", src), "{src}");
