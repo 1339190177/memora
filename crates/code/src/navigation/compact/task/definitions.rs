@@ -157,6 +157,115 @@ fn dominant(bytes: usize, tokens: Option<usize>, used: (usize, usize)) -> u128 {
 }
 
 impl TaskPlan {
+    /// Run a smaller serialization trial on this verified snapshot. Retain
+    /// only *complete* declarations, never arbitrary lines or partial arms.
+    /// The trial may reorder coordinates but cannot issue handles.
+    pub fn trial_symbols(
+        &mut self,
+        trial: impl FnOnce(&mut Self) -> Result<Range<usize>>,
+    ) -> Result<Vec<usize>> {
+        if self.functions.is_empty() {
+            return Ok(vec![]);
+        }
+        let saved = (self.order.clone(), self.boundaries.clone());
+        let result = trial(self).and_then(|range| self.complete_symbols(range));
+        (self.order, self.boundaries) = saved;
+        result
+    }
+
+    fn complete_symbols(&self, range: Range<usize>) -> Result<Vec<usize>> {
+        let selected: HashSet<_> = self
+            .order
+            .get(range)
+            .context("invalid task selection")?
+            .iter()
+            .copied()
+            .collect();
+        Ok(self
+            .functions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                let (start, end) = d.declaration;
+                (end >= start
+                    && end - start < selected.len()
+                    && (start..=end).all(|n| selected.contains(&(d.file, n))))
+                .then_some(i)
+            })
+            .collect())
+    }
+
+    /// Preserve the union of complete symbols when feasible. Rank, ranges
+    /// and handles come from this plan only. Roll back if the union costs
+    /// more than the final limits or would displace another complete hit.
+    pub fn retain_symbols(
+        &mut self,
+        earlier: &[usize],
+        selected: Range<usize>,
+        mut fits: impl FnMut(&Self, Range<usize>) -> Result<bool>,
+    ) -> Result<Range<usize>> {
+        if earlier.is_empty() {
+            return Ok(selected);
+        }
+        let current = self.complete_symbols(selected.clone())?;
+        if earlier.iter().all(|i| current.contains(i)) {
+            return Ok(selected);
+        }
+        let mut required = HashSet::new();
+        for &i in earlier.iter().chain(&current) {
+            let def = self.functions.get(i).context("invalid symbol index")?;
+            let (start, end) = def.declaration;
+            ensure!(
+                end.saturating_sub(start) < self.lines(),
+                "invalid symbol range"
+            );
+            required.extend((start..=end).map(|n| (def.file, n)));
+        }
+        let mut order = Vec::with_capacity(self.lines());
+        for &pos in &self.order {
+            if required.contains(&pos) {
+                order.push(pos);
+            }
+        }
+        if order.len() != required.len() {
+            return Ok(selected);
+        }
+        let mut end = order.len();
+        let mut boundaries = vec![end];
+        let mut from = 0;
+        for &to in &self.boundaries {
+            order.extend(
+                self.order[from..to]
+                    .iter()
+                    .filter(|p| !required.contains(*p)),
+            );
+            if order.len() > *boundaries.last().unwrap() {
+                boundaries.push(order.len());
+            }
+            from = to;
+        }
+        let original = std::mem::replace(&mut self.order, order);
+        if !fits(self, 0..end)? {
+            self.order = original;
+            return Ok(selected);
+        }
+        // Fill by complete ranked blocks. Measure the actual merged ranges,
+        // including metadata and tokenization, on every trial.
+        let mut low = 0;
+        let mut high = boundaries.len();
+        while low + 1 < high {
+            let mid = (low + high) / 2;
+            if fits(self, 0..boundaries[mid])? {
+                low = mid;
+                end = boundaries[mid];
+            } else {
+                high = mid;
+            }
+        }
+        self.boundaries = boundaries;
+        Ok(0..end)
+    }
+
     // Only charge surviving lines of a statement. Its remaining spans
     // may need separate headers after overlapping definitions are removed.
     fn competing_blocks<'a>(
@@ -347,6 +456,31 @@ mod tests {
             symbols: vec![],
             source_first: false,
         }
+    }
+
+    #[test]
+    fn progressive_union_restores_trials_and_does_not_displace_complete_symbols() -> Result<()> {
+        let mut page = task();
+        let original = page.order.clone();
+        let saved = page.trial_symbols(|p| {
+            p.order.sort_unstable();
+            Ok(0..3)
+        })?;
+        assert_eq!(saved, [1, 2]);
+        assert_eq!(page.order, original);
+        page.order.sort_unstable();
+        page.order.rotate_left(3);
+        let before = page.order.clone();
+        let unchanged = page.retain_symbols(&saved, 0..3, |_, r| Ok(r.len() <= 5))?;
+        assert_eq!(unchanged, 0..3);
+        assert_eq!(page.order, before);
+        let range = page.retain_symbols(&saved, 0..3, |_, r| Ok(r.len() <= 6))?;
+        assert_eq!(page.complete_symbols(range)?, [0, 1, 2]);
+        page.order.sort_unstable();
+        let mut all = original;
+        all.sort_unstable();
+        assert_eq!(page.order, all);
+        Ok(())
     }
 
     #[test]
