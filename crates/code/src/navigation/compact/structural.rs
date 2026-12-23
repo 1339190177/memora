@@ -14,30 +14,35 @@ pub(super) fn coupled(
     cache: &Layouts,
     file: &File,
     sites: &HashMap<usize, Option<usize>>,
-    lead: usize,
-    peers: &mut BTreeSet<usize>,
-) {
-    if !sites.values().any(|s| *s == Some(lead)) {
-        return;
-    }
+    leading_caller: bool,
+) -> BTreeSet<usize> {
+    // Traverse call *sites*, not symbol names or target ranks. Two calls
+    // to the same procedure can belong to disjoint data-flow chains.
+    let mut edges = HashMap::<usize, Vec<usize>>::new();
     let layout = cache.get(file);
-    for (&from, source) in sites {
-        let Some(source) = source else { continue };
-        let start = layout.links.partition_point(|&(n, _)| n < from);
-        for &(_, to) in layout.links[start..]
-            .iter()
-            .take_while(|&&(n, _)| n == from)
+    for &(a, b) in &layout.links {
+        if sites.get(&a).is_some_and(Option::is_some) && sites.get(&b).is_some_and(Option::is_some)
         {
-            if let Some(Some(dest)) = sites.get(&to) {
-                if *source == lead {
-                    peers.insert(*dest);
-                }
-                if *dest == lead {
-                    peers.insert(*source);
-                }
-            }
+            edges.entry(a).or_default().push(b);
+            edges.entry(b).or_default().push(a);
         }
     }
+    let mut result = BTreeSet::new();
+    while let Some(&start) = edges.keys().next() {
+        let mut todo = vec![start];
+        let mut targets = BTreeSet::new();
+        while let Some(n) = todo.pop() {
+            if let Some(adj) = edges.remove(&n) {
+                targets.extend(sites[&n]);
+                todo.extend(adj);
+            }
+        }
+        // An incidental caller must link the two leading candidates.
+        if leading_caller || (targets.contains(&0) && targets.contains(&1)) {
+            result.extend(targets);
+        }
+    }
+    result
 }
 
 pub(super) fn initializers(cache: &Layouts, src: &File, owner: &str, field: &str) -> Vec<usize> {
@@ -415,14 +420,34 @@ mod dependency_tests {
             "def work():\n    data = read()\n    log()\n    store(data)\n    data = reset()\n    flush(data)",
         );
         let cache = Layouts::default();
-        let mut peers = BTreeSet::new();
         let mut sites = HashMap::from([(2, Some(0)), (3, Some(1)), (4, Some(2)), (6, Some(3))]);
-        coupled(&cache, &file, &sites, 0, &mut peers);
-        assert_eq!(peers, BTreeSet::from([2]));
+        assert_eq!(coupled(&cache, &file, &sites, true), BTreeSet::from([0, 2]));
+        assert!(coupled(&cache, &file, &sites, false).is_empty());
         sites.insert(4, None);
-        peers.clear();
-        coupled(&cache, &file, &sites, 0, &mut peers);
-        assert!(peers.is_empty());
+        assert!(coupled(&cache, &file, &sites, true).is_empty());
+    }
+
+    #[test]
+    fn same_callee_does_not_join_unrelated_chains() {
+        let file = example(
+            "def work():\n    raw = read()\n    value = parse(raw)\n    store(value)\n    other = parse(fallback)\n    log(other)",
+        );
+        let sites = HashMap::from([
+            (2, Some(0)),
+            (3, Some(1)),
+            (4, Some(2)),
+            (5, Some(1)),
+            (6, Some(3)),
+        ]);
+        let cache = Layouts::default();
+        assert_eq!(
+            coupled(&cache, &file, &sites, false),
+            BTreeSet::from([0, 1, 2])
+        );
+        assert_eq!(
+            coupled(&cache, &file, &sites, true),
+            BTreeSet::from([0, 1, 2, 3])
+        );
     }
 
     #[test]

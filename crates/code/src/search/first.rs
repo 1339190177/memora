@@ -270,6 +270,17 @@ fn separates(a: f32, b: f32) -> bool {
     a.is_finite() && b.is_finite() && a - b > f32::EPSILON
 }
 
+// Compare only candidates with evidence from both channels. A candidate
+// with a weaker lexical rank cannot veto a challenger just by having the
+// highest similarity among all hits. Conflicting winners remain neutral.
+fn agreement<T>(eligible: impl Iterator<Item = (T, usize, f32)> + Clone) -> Option<T> {
+    let min_rank = eligible.clone().map(|(_, r, _)| r).min()?;
+    let max_sim = eligible.clone().map(|(_, _, v)| v).fold(0., f32::max);
+    let mut winners = eligible.filter(|&(_, r, v)| r == min_rank && !separates(max_sim, v));
+    let (id, _, _) = winners.next()?;
+    winners.next().is_none().then_some(id)
+}
+
 // Pareto dominance on the verified shortlist. Keep the existing winner
 // unless one function beats it in both retrieval channels; among such
 // challengers the lexical order decides (see tests). File and graph
@@ -300,21 +311,205 @@ pub(super) fn consensus(
             && rank < top.lexical.unwrap_or(usize::MAX))
         .then_some((id, rank, value))
     });
-    let Some(min_rank) = eligible.clone().map(|(_, r, _)| r).min() else {
+    if let Some(id) = agreement(eligible) {
+        promote(ranked, id);
+    }
+}
+
+// A large enclosing function can match through several unrelated passages.
+// Resolve its own nested declarations only when both retrieval channels
+// prefer the more specific implementation. Preserve the caller on ties.
+pub(super) fn prefer_nested(hits: &mut [Hit]) {
+    let Some((head, rest)) = hits.split_first() else {
         return;
     };
-    let max_sim = eligible.clone().map(|(_, _, v)| v).fold(0., f32::max);
-    let mut winners = eligible.filter(|&(_, r, v)| r == min_rank && !separates(max_sim, v));
-    if let Some((id, _, _)) = winners.next()
-        && winners.next().is_none()
+    let parent = &head.location;
+    let Some(score) = head.similarity else { return };
+    if parent.kind != "function"
+        || head.implementation_basis.is_some()
+        || head.identifier.is_some()
+        || !head.references.is_empty()
+        || (parent.start == head.snippet_start && parent.end == head.snippet_end)
     {
-        promote(ranked, id);
+        return;
+    }
+    let limit = head.lexical_rank.unwrap_or(usize::MAX);
+    let eligible = rest.iter().enumerate().filter_map(|(i, hit)| {
+        let loc = &hit.location;
+        let rank = hit.lexical_rank?;
+        let sim = hit.similarity?;
+        (loc.kind == "function"
+            && rank < limit
+            && score.is_finite()
+            && separates(sim, score.max(0.)))
+        .then_some((i + 1, rank, sim))
+    });
+    // Compare against the whole page before considering a local refinement.
+    // A stronger unrelated result precludes a nested promotion. No sibling
+    // inherits the winner's evidence.
+    let Some(winner) = agreement(eligible) else {
+        return;
+    };
+    let loc = &hits[winner].location;
+    if loc.path == parent.path
+        && loc.start > parent.start
+        && loc.end <= parent.end
+        && loc
+            .name
+            .rsplit_once("::")
+            .is_some_and(|(owner, _)| owner == parent.name)
+    {
+        hits[..=winner].rotate_right(1);
+    }
+}
+
+impl super::Results {
+    /// Only trust the leading implementation when both independent orders
+    /// agree. Require a second semantic measurement and reject near ties.
+    pub(crate) fn leading_definition(&self, q: &str) -> bool {
+        let Some((head, peers)) = self.hits.split_first() else {
+            return false;
+        };
+        if !self.semantic
+            || self.offline
+            || head.location.kind != "function"
+            || head.lexical_rank != Some(1)
+            || !super::Intent::detect(q).implementation_only_or_general()
+        {
+            return false;
+        }
+        let Some(best) = head.similarity else {
+            return false;
+        };
+        let mut compared = false;
+        for other in peers {
+            if other.lexical_rank == Some(1) {
+                return false;
+            }
+            if let Some(score) = other.similarity {
+                compared = true;
+                if !separates(best, score) {
+                    return false;
+                }
+            }
+        }
+        compared && separates(best, 0.)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_owner_needs_independent_lexical_and_semantic_support() {
+        let mut outer = literal::line_hit("x.js", "viewer", 1, "function viewer() {".into());
+        outer.location.kind = "function".into();
+        outer.location.name = "viewer".into();
+        outer.location.end = 100;
+        outer.lexical_rank = Some(3);
+        outer.similarity = Some(0.5);
+        let mut inner = outer.clone();
+        inner.location.name = "viewer::zoom".into();
+        inner.location.start = 10;
+        inner.location.end = 20;
+        inner.similarity = Some(0.8);
+        inner.lexical_rank = Some(1);
+        let mut page = [outer.clone(), inner.clone()];
+        prefer_nested(&mut page);
+        assert_eq!(page[0].location.start, 10);
+        let mut sibling = inner.clone();
+        sibling.location.name = "viewer::pan".into();
+        sibling.location.start = 30;
+        sibling.location.end = 40;
+        sibling.lexical_rank = Some(4);
+        sibling.similarity = Some(0.9);
+        let mut page = [outer.clone(), sibling.clone(), inner.clone()];
+        prefer_nested(&mut page);
+        assert_eq!(page.map(|h| h.location.start), [10, 1, 30]);
+        sibling.lexical_rank = Some(2);
+        sibling.similarity = Some(0.7);
+        let mut page = [outer.clone(), sibling.clone(), inner.clone()];
+        prefer_nested(&mut page);
+        assert_eq!(page.map(|h| h.location.start), [10, 1, 30]);
+        let mut external = inner.clone();
+        external.location.path = "other.js".into();
+        external.similarity = Some(0.95);
+        let mut page = [outer.clone(), external, sibling];
+        prefer_nested(&mut page);
+        assert_eq!(page[0].location.start, 1);
+        for i in 0..6 {
+            let mut page = [outer.clone(), inner.clone()];
+            match i {
+                0 => page[1].similarity = Some(0.5 + f32::EPSILON),
+                1 => page[1].location.path = "other.js".into(),
+                2 => page[1].location.name = "viewers::zoom".into(),
+                3 => page[1].location.end = 101,
+                4 => page[0].implementation_basis = Some("dispatch"),
+                _ => page[1].lexical_rank = Some(4),
+            }
+            prefer_nested(&mut page);
+            assert_eq!(page[0].location.start, 1);
+        }
+    }
+
+    #[test]
+    fn explicit_parent_wins_over_a_stronger_nested_hit() -> Result<()> {
+        let mut parent = literal::line_hit("x.js", "viewer::zoom", 1, "function zoom() {".into());
+        parent.location.kind = "function".into();
+        parent.location.end = 90;
+        parent.lexical_rank = Some(2);
+        parent.similarity = Some(0.5);
+        let mut child = parent.clone();
+        child.location.name = "viewer::zoom::inner".into();
+        child.location.start = 20;
+        child.location.end = 25;
+        child.lexical_rank = Some(1);
+        child.similarity = Some(0.8);
+        let mut hits = vec![parent, child];
+        prefer_nested(&mut hits);
+        assert_eq!(hits[0].location.start, 20);
+        Query::parse("Read `viewer::zoom`").resolve(&mut hits, Path::new("."), &HashMap::new())?;
+        assert_eq!(hits[0].location.start, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn budget_agreement_requires_competing_scores_and_implementation_intent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut page = literal::search(dir.path(), &["unused.rs".into()], "test", 4)?;
+        page.semantic = true;
+        page.offline = false;
+        let hit = |rank, score| {
+            let mut h = literal::line_hit("a.rs", "sample", rank, "fn sample() {}".into());
+            h.location.kind = "function".into();
+            h.lexical_rank = Some(rank);
+            h.similarity = Some(score);
+            h
+        };
+        page.hits = vec![hit(1, 0.75)];
+        assert!(!page.leading_definition("Find the implementation"));
+        page.hits.push(hit(2, 0.5));
+        assert!(page.leading_definition("Find the implementation"));
+        for task in [
+            "Who calls it?",
+            "Which tests cover it?",
+            "查看调用方",
+            "只看测试",
+        ] {
+            assert!(!page.leading_definition(task), "{task}");
+        }
+        for peer in [
+            hit(1, 0.5),
+            hit(2, 0.75 - f32::EPSILON),
+            hit(2, 0.85),
+            hit(2, f32::NAN),
+        ] {
+            page.hits[1] = peer;
+            assert!(!page.leading_definition("Find the implementation"));
+        }
+        Ok(())
+    }
+
     #[test]
     fn consensus_requires_a_unique_verified_winner_in_both_orders() {
         let winner = |mut head: Candidate, a, b, functions: &[i64]| {

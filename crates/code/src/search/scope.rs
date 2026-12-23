@@ -92,6 +92,39 @@ impl Query<'_> {
             return Ok(());
         }
 
+        // A qualified target can be split by prose or CJK text. Require
+        // both independent name components, a unique function, and no
+        // stronger explicit route. Keep relation questions in graph order.
+        if self.intent.implementation_only_or_general()
+            && self.requested.is_empty()
+            && hits.first().is_some_and(|h| {
+                h.implementation_basis.is_none()
+                    && h.references.is_empty()
+                    && h.expanded_from.is_none()
+            })
+        {
+            let names = self
+                .prose
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|n| !n.is_empty())
+                .collect::<std::collections::HashSet<_>>();
+            let mut candidates = hits.iter().enumerate().filter_map(|(i, h)| {
+                let (namespace, member) = h.location.name.rsplit_once("::")?;
+                let owner = namespace.rsplit("::").next()?;
+                (h.location.kind == "function"
+                    && owner != member
+                    && names.contains(owner)
+                    && names.contains(member)
+                    && (super::compound_identifier(owner) || super::compound_identifier(member)))
+                .then_some(i)
+            });
+            if let Some(i) = candidates.next()
+                && candidates.next().is_none()
+            {
+                hits[..=i].rotate_right(1);
+            }
+        }
+
         let mode = execution(&self.prose);
         let mut sources = HashMap::new();
         let platform = std::cell::LazyCell::new(|| super::intent::visible_prose(self.raw));
@@ -212,6 +245,30 @@ mod tests {
                 .resolve(&mut hits, &root.path().canonicalize().unwrap(), &checked)
                 .unwrap();
             assert_eq!(hits[0].location.start, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn separate_owner_and_member_require_both_affirmative_names() {
+        use super::super::literal::line_hit;
+        for (q, expected) in [
+            ("查看缓存 DataStore 的 read_item 实现", 2),
+            ("Read read_item in DataStore", 2),
+            ("Read read_item, not DataStore", 1),
+            ("查看 read_item 实现", 1),
+            ("谁调用 DataStore 的 read_item？", 1),
+        ] {
+            let mut page = vec![
+                line_hit("lib.rs", "Other::read_item", 1, String::new()),
+                line_hit("lib.rs", "DataStore::read_item", 2, String::new()),
+            ];
+            for h in &mut page {
+                h.location.kind = "function".into();
+            }
+            Query::parse(q)
+                .resolve(&mut page, Path::new("."), &HashMap::new())
+                .unwrap();
+            assert_eq!(page[0].location.start, expected, "{q}");
         }
     }
 

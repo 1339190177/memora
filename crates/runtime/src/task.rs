@@ -239,6 +239,54 @@ impl TaskContext {
             groups[i] = deferred;
         }
         let reserved = self.evidence.len();
+        // A smaller window must compare the same evidence sources. Avoid
+        // moving memory, history or explicit anchors across budget shares.
+        let earlier = if reserved == 0
+            && self.intent == "what"
+            && !history_requested
+            && self.limit_bytes / 2 >= 1024
+            && self.limit_tokens.is_none_or(|n| n / 2 >= 512)
+        {
+            let mut small = Self {
+                workspace: self.workspace.clone(),
+                head: self.head.clone(),
+                intent: self.intent.clone(),
+                untrusted: self.untrusted,
+                history_semantic: self.history_semantic,
+                limit_bytes: self.limit_bytes / 2,
+                used_bytes: 0,
+                limit_tokens: self.limit_tokens.map(|n| n / 2),
+                omitted_lines: self.omitted_lines,
+                omitted: self.omitted,
+                evidence: vec![],
+            };
+            if small.fits()? {
+                plan.trial_symbols(|p| small.pack_source(p, 0))?
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
+        let selection = self.pack_source(plan, reserved)?;
+        let selection = plan.retain_symbols(&earlier, selection, |p, r| {
+            Ok(self.try_source(p, r, reserved)?.is_some())
+        })?;
+        ensure!(
+            self.try_source(plan, selection.clone(), reserved)?
+                .is_some(),
+            "task context exceeds budget"
+        );
+        for i in order {
+            for item in groups[i].drain(..) {
+                self.backfill(item)?;
+            }
+        }
+        ensure!(self.fits()?, "task context exceeds budget");
+        Ok(selection)
+    }
+
+    fn pack_source(&mut self, plan: &mut TaskPlan, reserved: usize) -> Result<Range<usize>> {
         let remaining = self.remaining()?.context("task context exceeds budget")?;
         let tokens = self.limit_tokens.map(|_| remaining);
         let charge = |block| {
@@ -281,6 +329,9 @@ impl TaskContext {
             .try_source(plan, selection.clone(), reserved)?
             .ok_or_else(|| anyhow::anyhow!("task context exceeds budget"))?;
         let tokens = self.limit_tokens.map(|_| remaining);
+        if self.intent == "what" && reserved == 0 && plan.sufficient(selection.clone()) {
+            return Ok(selection);
+        }
         let packed = plan.pack_tail_with_cost(
             selection.clone(),
             self.limit_bytes - self.used_bytes,
@@ -299,12 +350,6 @@ impl TaskContext {
             );
             selection
         };
-        for i in order {
-            for item in groups[i].drain(..) {
-                self.backfill(item)?;
-            }
-        }
-        ensure!(self.fits()?, "task context exceeds budget");
         Ok(selection)
     }
 

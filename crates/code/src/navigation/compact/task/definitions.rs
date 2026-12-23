@@ -7,6 +7,7 @@ pub(super) struct Definition {
     // Call identity uses the full declaration even when the budget
     // selects just a requested branch within it.
     declaration: (usize, usize),
+    consensus: bool,
     start: usize,
     end: usize,
 }
@@ -25,11 +26,13 @@ pub(super) fn ranked(
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|s| crate::search::compound_identifier(s))
         .collect::<HashSet<_>>();
+    let consensus = result.leading_definition(q);
     let mut seen = HashSet::new();
     let mut ranked: Vec<_> = result
         .hits
         .iter()
-        .filter_map(|hit| {
+        .enumerate()
+        .filter_map(|(index, hit)| {
             let loc = &hit.location;
             if loc.kind != "function" {
                 return None;
@@ -64,6 +67,7 @@ pub(super) fn ranked(
                 return Some(Definition {
                     file,
                     declaration: (loc.start, loc.end),
+                    consensus: false,
                     start,
                     end,
                 });
@@ -71,6 +75,7 @@ pub(super) fn ranked(
             Some(Definition {
                 file,
                 declaration: (loc.start, loc.end),
+                consensus: index == 0 && consensus,
                 start: loc.start,
                 end: loc.end,
             })
@@ -118,20 +123,10 @@ pub(super) fn ranked(
                 .and_modify(|v| *v = None)
                 .or_insert(target);
         }
-        let mut direct = BTreeSet::new();
-        structural::coupled(layouts, file, &sites, 0, &mut direct);
-        // A caller far down the result list must not reroute the page.
-        // Require the two independently leading definitions to corroborate
-        // the same data flow before admitting their siblings.
-        if !direct.contains(&1) {
-            continue;
-        }
-        // Other consumers of the same intermediate share its provenance.
-        // Follow only the direct peers in this caller, never the whole graph.
-        for &peer in &direct {
-            structural::coupled(layouts, file, &sites, peer, &mut peers);
-        }
-        peers.extend(direct);
+        let leading_caller = ranked.first().is_some_and(|d| {
+            plan.files[d.file].path == caller.path && d.declaration == (caller.start, caller.end)
+        });
+        peers.extend(structural::coupled(layouts, file, &sites, leading_caller));
     }
     if !peers.is_empty() {
         for (next, i) in (1..).zip(peers.into_iter().filter(|&i| i != 0)) {
@@ -152,6 +147,142 @@ fn dominant(bytes: usize, tokens: Option<usize>, used: (usize, usize)) -> u128 {
 }
 
 impl TaskPlan {
+    /// Once all retrieved definitions and their supporting graph, test
+    /// and explicit ranges are covered, further supplemental text cannot
+    /// add another verified target. Never stop on a partial declaration.
+    pub fn sufficient(&self, selection: Range<usize>) -> bool {
+        if !self.functions.first().is_some_and(|d| d.consensus) {
+            return false;
+        }
+        let Some(coords) = self.order.get(selection) else {
+            return false;
+        };
+        let covered: HashSet<_> = coords.iter().copied().collect();
+        let includes = |file, start, end| {
+            end >= start
+                && end - start < covered.len()
+                && (start..=end).all(|n| covered.contains(&(file, n)))
+        };
+        self.functions
+            .iter()
+            .all(|d| includes(d.file, d.declaration.0, d.declaration.1))
+            && self
+                .plan
+                .items
+                .iter()
+                .filter(|e| e.origin != Origin::Supplement)
+                .all(|e| includes(e.file, e.start, e.end))
+    }
+
+    /// Run a smaller serialization trial on this verified snapshot. Retain
+    /// only *complete* declarations, never arbitrary lines or partial arms.
+    /// The trial may reorder coordinates but cannot issue handles.
+    pub fn trial_symbols(
+        &mut self,
+        trial: impl FnOnce(&mut Self) -> Result<Range<usize>>,
+    ) -> Result<Vec<usize>> {
+        if self.functions.is_empty() {
+            return Ok(vec![]);
+        }
+        let saved = (self.order.clone(), self.boundaries.clone());
+        let result = trial(self).and_then(|range| self.complete_symbols(range));
+        (self.order, self.boundaries) = saved;
+        result
+    }
+
+    fn complete_symbols(&self, range: Range<usize>) -> Result<Vec<usize>> {
+        let selected: HashSet<_> = self
+            .order
+            .get(range)
+            .context("invalid task selection")?
+            .iter()
+            .copied()
+            .collect();
+        Ok(self
+            .functions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                let (start, end) = d.declaration;
+                (end >= start
+                    && end - start < selected.len()
+                    && (start..=end).all(|n| selected.contains(&(d.file, n))))
+                .then_some(i)
+            })
+            .collect())
+    }
+
+    /// Preserve the union of complete symbols when feasible. Rank, ranges
+    /// and handles come from this plan only. Roll back if the union costs
+    /// more than the final limits or would displace another complete hit.
+    pub fn retain_symbols(
+        &mut self,
+        earlier: &[usize],
+        selected: Range<usize>,
+        mut fits: impl FnMut(&Self, Range<usize>) -> Result<bool>,
+    ) -> Result<Range<usize>> {
+        if earlier.is_empty() {
+            return Ok(selected);
+        }
+        let current = self.complete_symbols(selected.clone())?;
+        if earlier.iter().all(|i| current.contains(i)) {
+            return Ok(selected);
+        }
+        let mut required = HashSet::new();
+        for &i in earlier.iter().chain(&current) {
+            let def = self.functions.get(i).context("invalid symbol index")?;
+            let (start, end) = def.declaration;
+            ensure!(
+                end.saturating_sub(start) < self.lines(),
+                "invalid symbol range"
+            );
+            required.extend((start..=end).map(|n| (def.file, n)));
+        }
+        let mut order = Vec::with_capacity(self.lines());
+        for &pos in &self.order {
+            if required.contains(&pos) {
+                order.push(pos);
+            }
+        }
+        if order.len() != required.len() {
+            return Ok(selected);
+        }
+        let mut end = order.len();
+        let mut boundaries = vec![end];
+        let mut from = 0;
+        for &to in &self.boundaries {
+            order.extend(
+                self.order[from..to]
+                    .iter()
+                    .filter(|p| !required.contains(*p)),
+            );
+            if order.len() > *boundaries.last().unwrap() {
+                boundaries.push(order.len());
+            }
+            from = to;
+        }
+        let original = std::mem::replace(&mut self.order, order);
+        if !fits(self, 0..end)? {
+            self.order = original;
+            return Ok(selected);
+        }
+        // Fill by complete ranked blocks. Measure the actual merged ranges,
+        // including metadata and tokenization, on every trial.
+        let mut low = 0;
+        let mut high = boundaries.len();
+        while low + 1 < high {
+            let mid = (low + high) / 2;
+            if fits(self, 0..boundaries[mid])? {
+                low = mid;
+                end = boundaries[mid];
+            } else {
+                high = mid;
+            }
+        }
+        self.boundaries = boundaries;
+        Ok(0..end)
+    }
+
     // Only charge surviving lines of a statement. Its remaining spans
     // may need separate headers after overlapping definitions are removed.
     fn competing_blocks<'a>(
@@ -256,7 +387,11 @@ impl TaskPlan {
                         break;
                     }
                     reserved = next;
-                    if finish >= target
+                    // A unique winner in both channels competes with the
+                    // first independent block. Keep that block intact even
+                    // if a full definition would otherwise fit on its own.
+                    if candidate.consensus
+                        || finish >= target
                         || reserved.0 > after_bytes
                         || after_tokens.is_some_and(|t| reserved.1 > t)
                     {
@@ -326,6 +461,7 @@ mod tests {
                 .map(|(start, end)| Definition {
                     file: 0,
                     declaration: (start, end),
+                    consensus: false,
                     start,
                     end,
                 })
@@ -337,6 +473,55 @@ mod tests {
             symbols: vec![],
             source_first: false,
         }
+    }
+
+    #[test]
+    fn stopping_requires_full_declarations_and_dependency_ranges() {
+        let mut p = task();
+        p.order.sort_unstable();
+        p.functions.truncate(3);
+        assert!(!p.sufficient(0..6));
+        p.functions[0].consensus = true;
+        assert!(!p.sufficient(0..5));
+        assert!(p.sufficient(0..6));
+        p.plan.items.push(Evidence {
+            file: 0,
+            start: 7,
+            end: 7,
+            symbol: "guard".into(),
+            role: Role::Call,
+            origin: Origin::Graph,
+            confidence: 1.,
+            score: 1.,
+            cost: 0,
+        });
+        assert!(!p.sufficient(0..6));
+        assert!(p.sufficient(0..7));
+    }
+
+    #[test]
+    fn progressive_union_restores_trials_and_does_not_displace_complete_symbols() -> Result<()> {
+        let mut page = task();
+        let original = page.order.clone();
+        let saved = page.trial_symbols(|p| {
+            p.order.sort_unstable();
+            Ok(0..3)
+        })?;
+        assert_eq!(saved, [1, 2]);
+        assert_eq!(page.order, original);
+        page.order.sort_unstable();
+        page.order.rotate_left(3);
+        let before = page.order.clone();
+        let unchanged = page.retain_symbols(&saved, 0..3, |_, r| Ok(r.len() <= 5))?;
+        assert_eq!(unchanged, 0..3);
+        assert_eq!(page.order, before);
+        let range = page.retain_symbols(&saved, 0..3, |_, r| Ok(r.len() <= 6))?;
+        assert_eq!(page.complete_symbols(range)?, [0, 1, 2]);
+        page.order.sort_unstable();
+        let mut all = original;
+        all.sort_unstable();
+        assert_eq!(page.order, all);
+        Ok(())
     }
 
     #[test]
@@ -363,6 +548,24 @@ mod tests {
             } else {
                 assert_eq!(page.order, original);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn consensus_keeps_a_complete_independent_block_under_both_caps() -> Result<()> {
+        for (bytes, tokens, admit) in [(400, 120, true), (399, 120, false), (400, 119, false)] {
+            let mut page = task();
+            page.functions.truncate(1);
+            page.functions[0].consensus = true;
+            page.prioritize_functions(bytes, Some(tokens), |block| {
+                Ok(if block.entries[0].ranges[0].start == 4 {
+                    (300, 90)
+                } else {
+                    (100, 30)
+                })
+            })?;
+            assert_eq!(page.order[0] == (0, 4), admit);
         }
         Ok(())
     }

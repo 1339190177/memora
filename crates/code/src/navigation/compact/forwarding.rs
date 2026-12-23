@@ -123,9 +123,12 @@ impl Plan {
         let mut evidence = HashMap::<i64, f32>::new();
         let mut receiver_fields = HashMap::<(i64, usize), f32>::new();
         let mut resolved_sites = HashMap::<i64, Vec<(usize, usize, usize, f32)>>::new();
+        let normalized = crate::search::requested_terms(q);
+        let requested = crate::search::query_terms(&normalized).collect::<HashSet<_>>();
+        let mut readers = HashMap::<i64, (String, f32)>::new();
         let mut data = index.db.prepare_cached(
             "
-            SELECT s.id,s.name,s.first_line,s.last_line,r.line,t.name,t.first_line,t.last_line
+            SELECT s.id,s.name,s.first_line,s.last_line,r.line,t.name,t.first_line,t.last_line,t.id,t.qualified,s.qualified
             FROM code_file f JOIN code_symbol s ON s.file=f.id
             LEFT JOIN code_rel r ON r.src=s.id AND r.kind='READS_FIELD'
             LEFT JOIN code_symbol t ON t.id=r.target AND t.file=s.file
@@ -146,6 +149,22 @@ impl Plan {
                     evidence.insert(id, score);
                 }
                 if let Some(name) = row.get_ref(5)?.as_str_or_null()? {
+                    let owner = split(row.get_ref(9)?.as_str()?).0;
+                    let reader = direct(
+                        file,
+                        row.get_ref(1)?.as_str()?,
+                        row.get::<_, u32>(2)? as usize,
+                        row.get::<_, u32>(3)? as usize,
+                    );
+                    if reader > 0.
+                        && !owner.is_empty()
+                        && split(row.get_ref(10)?.as_str()?).0 == owner
+                    {
+                        let best = readers
+                            .entry(row.get(8)?)
+                            .or_insert_with(|| (owner.to_owned(), 0f32));
+                        best.1 = best.1.max(reader);
+                    }
                     let score = direct(
                         file,
                         name,
@@ -332,6 +351,10 @@ impl Plan {
                 }
             }
         }
+        // Count distinct, verified writers per field. Multiple assignments
+        // in one method contribute one vote. Share support across ambiguous
+        // writers instead of inferring their purpose from a method name.
+        let mut writers = std::collections::BTreeMap::<_, std::collections::BTreeMap<_, _>>::new();
         for file in targets {
             let src = &self.files[file];
             let mut rows = fields.query(params![self.project, src.path, src.hash])?;
@@ -351,6 +374,36 @@ impl Plan {
                     .get::<_, Option<i64>>(7)?
                     .and_then(|id| evidence.get(&id).copied())
                     .unwrap_or_default();
+                // A direct field hit and a distinct reader of that exact field
+                // can nominate its writer even when the setter is absent from
+                // the lexical shortlist. Never join fields by spelling.
+                if role == Role::Write
+                    && field_hit > 0.
+                    && !evidence.contains_key(&id)
+                    && crate::search::terms(field)
+                        .split_whitespace()
+                        .any(|w| requested.contains(w))
+                    && let Some(target) = row.get::<_, Option<i64>>(7)?
+                    && let Some((owner, reader)) = readers.get(&target)
+                    && split(row.get_ref(1)?.as_str()?).0 == owner
+                    && !row.get::<_, bool>(9)?
+                {
+                    let writer = Seed {
+                        file,
+                        start: scope,
+                        end,
+                        role: Role::Definition,
+                        symbol: method.into(),
+                        score: 0.,
+                        confidence: row.get::<_, Option<f32>>(8)?.unwrap_or_default(),
+                        origin: Origin::Companion,
+                    };
+                    writers
+                        .entry(target)
+                        .or_default()
+                        .entry(id)
+                        .or_insert((writer, [field_hit, *reader]));
+                }
                 if row.get::<_, bool>(9)? && field_hit > 0. {
                     facts.record(
                         scope,
@@ -470,6 +523,13 @@ impl Plan {
             }
         }
 
+        for group in writers.into_values() {
+            let divisor = (group.len() as f32).sqrt();
+            for (mut writer, support) in group.into_values() {
+                writer.confidence /= divisor;
+                facts.record(writer.start, writer, support);
+            }
+        }
         facts.emit(self, seeds.len() * 2);
         Ok(())
     }
@@ -568,6 +628,80 @@ mod regression {
             confidence: 1.,
         }
     }
+    #[test]
+    fn field_and_reader_only_nominate_writers_of_the_same_symbol() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        let path = "store.go";
+        let src = "package store
+type Cache struct {
+ currentLimit int
+}
+type Other struct {
+ currentLimit int
+}
+func (c *Cache) capacity() int { return c.currentLimit }
+func (c *Cache) resize(n int) {
+ c.currentLimit = n
+}
+func (o *Other) updateCurrentLimit(n int) { o.currentLimit = n }
+func (c *Cache) initialize(n int) { c.currentLimit = n }
+";
+        std::fs::write(root.join(path), src)?;
+        for args in [&["init", "-q"][..], &["add", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, project);
+        index.refresh()?;
+        let run = |seeds: &[Seed], query: &str| -> Result<Vec<_>> {
+            let mut plan = empty();
+            plan.project = project.into();
+            plan.file(&HashSet::from([path.into()]), path, None)?
+                .unwrap();
+            plan.forwarding(&index, seeds, query, &Layouts::default())?;
+            Ok(plan
+                .items
+                .iter()
+                .filter(|e| e.role == Role::Definition)
+                .map(|e| (e.start, e.end))
+                .collect())
+        };
+        let q = "update capacity limit";
+        let both = [seed(0, "currentLimit", 3, 3), seed(0, "capacity", 8, 8)];
+        assert!(run(&[seed(0, "currentLimit", 3, 3)], q)?.is_empty());
+        assert!(
+            run(
+                &[seed(0, "currentLimit", 6, 6), seed(0, "capacity", 8, 8)],
+                q
+            )?
+            .is_empty()
+        );
+        assert!(run(&both, "update capacity")?.is_empty());
+        for text in [
+            q,
+            "update currentLimit capacity",
+            "update capacity `limit`",
+            "update current limit capacity",
+            "update `currentLimit` capacity",
+        ] {
+            // Both same-owner methods have exactly the same write and
+            // reader support. An unrelated owner still has no vote.
+            assert_eq!(run(&both, text)?, [(9, 11), (13, 13)], "{text}");
+        }
+        assert!(run(&both, "update capacity, not currentLimit")?.is_empty());
+        assert!(run(&both, "update capacity, not `limit`")?.is_empty());
+        assert!(run(&both, "update capacity\n\n```\nlimit\n```")?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn tuple_alias_uses_import_target_and_never_project_wide_spelling() -> Result<()> {
         let tmp = tempfile::tempdir()?;

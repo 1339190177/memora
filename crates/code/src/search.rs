@@ -147,6 +147,14 @@ impl CodeIndex<'_> {
     }
 }
 
+/// Preserve identifier boundaries until tokenization, including inline
+/// code names, while omitting negated spans and Markdown examples.
+pub(crate) fn requested_terms(raw: &str) -> String {
+    let query = Query::parse_with_identifiers(raw, true);
+    let expanded = crate::dictionary::translate(&query.prose, false);
+    terms(&expanded.prompt(&query.prose))
+}
+
 // Normalize only conventional type-qualified names. A path, extension or
 // arbitrary receiver expression should still go through ordinary retrieval.
 fn qualified_method(token: &str) -> Option<String> {
@@ -1471,6 +1479,19 @@ impl CodeIndex<'_> {
         if !exact && !query.excluded_languages.is_empty() {
             hits.retain(|hit| !query.excludes(&hit.location.path));
         }
+        if prose
+            && semantic
+            && !exact
+            && !scoped
+            && preferred.is_none()
+            && behavior.is_none()
+            && goal.anchor.is_none()
+            && intent.implementation_only_or_general()
+            && !scores.values().any(|c| c.exact)
+        {
+            first::prefer_nested(&mut hits);
+        }
+        // Explicit targets, exclusions and execution constraints are final.
         query.resolve(&mut hits, root, &verified.checked)?;
         timer.lap("search.documents", hits.len());
         #[cfg(feature = "maxscore")]

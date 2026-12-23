@@ -173,6 +173,15 @@ fn section(src: &str, start: usize, end: usize) -> String {
         .join("\n")
 }
 
+// Literal search and indexed previews can read source before planning.
+// Share the Python binding check for files containing quoted keys.
+pub(crate) fn safe_mapping(path: &str, src: &str) -> bool {
+    if !path.ends_with(".py") || !src.contains(':') {
+        return true;
+    }
+    credentials::safe_mapping(src)
+}
+
 pub(crate) fn admissible(path: &str, src: &str) -> bool {
     !memora_storage::sensitive(path)
         && (if path.ends_with(".py") {
@@ -626,10 +635,56 @@ mod admission_tests {
     use super::admissible;
 
     #[test]
+    fn mapping_gate_does_not_reject_unrelated_bindings_or_schema_types() {
+        for src in [
+            r#"if "password" in opts:
+    password = read_value()"#,
+            r#"schema = {"password": str}
+password = prompt()"#,
+            r#"msg = "password"
+flag: bool = True"#,
+        ] {
+            assert!(super::safe_mapping("config.py", src), "{src}");
+        }
+    }
+
+    #[test]
+    fn python_mapping_credentials_require_reference_values() {
+        for src in [
+            r#"cfg = {"password": "fixture_only"}"#,
+            r#"cfg = {"pass" "word": "fixture_only"}"#,
+            r#"connect(proxy_password=self.password, cfg={'remote_' 'api_' 'key': 'test'})"#,
+            r#"connect(proxy_password=value, options={"password": "fixture_only"})"#,
+            r#"cfg = {"options": [{'remote_API_KEY': f"{value}"}]}"#,
+            r#"cfg = { 'password' : ("hidden",) }"#,
+            r#"cfg = {"fixture" f"{suffix}": "sample"}"#,
+        ] {
+            assert!(!admissible("client.py", src), "{src}");
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            std::fs::write(root.join("client.py"), src).unwrap();
+            assert!(crate::read(&root, "client.py").unwrap().is_none());
+        }
+        for src in [
+            r#"cfg = {"password": self.password, "api_key": config.key}"#,
+            r#"cfg = {"password_hint": "fixture_only"}"#,
+            r#"cfg = {"password" "_hint": "fixture_only", "password": None}"#,
+            r#"cfg = {"fixture" f"{suffix}": config.value}"#,
+            r#"cfg = {"password": None}"#,
+        ] {
+            assert!(admissible("client.py", src), "{src}");
+        }
+    }
+
+    #[test]
     fn python_keyword_references_are_not_credentials() {
         assert!(admissible(
             "module.py",
             "user, password = url.user, url.password\nconnect(password=password)"
+        ));
+        assert!(admissible(
+            "client.py",
+            "connect(proxy_password=self.password, remote_api_key=config.key)"
         ));
         for expr in ["value", "None", "pair[1]", "self.config.key"] {
             let src = format!(
@@ -661,6 +716,11 @@ mod admission_tests {
             "connect(password=key",
             "msg = 'connect(password=value)'",
             "connect(password=42)",
+            "connect(proxy_password='sample')",
+            "connect(proxy_password=self.password, remote_api_key='secret')",
+            "connect(proxy_password=self.password)\nother_password: str = 'secret'",
+            "connect(proxy_password=self.password",
+            "connect(proxy_password=self.password) # remote_api_key=sample",
         ] {
             assert!(!admissible("settings.py", src), "{src}");
         }
