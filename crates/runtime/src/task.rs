@@ -32,9 +32,31 @@ pub struct TaskContext {
     pub evidence: Vec<Value>,
 }
 
-fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
+struct TaskIntent {
+    history: bool,
+    rules: bool,
+}
+
+impl TaskIntent {
+    // The protocol exposes one mode. Keep both requests for allocation
+    // even when neither has exclusive priority in the response.
+    fn mode(&self) -> &'static str {
+        match (self.history, self.rules) {
+            (true, false) => "why",
+            (false, true) => "should",
+            _ => "what",
+        }
+    }
+}
+
+fn intent(hint: &str, q: &str) -> Result<TaskIntent> {
     match hint {
-        "what" | "why" | "should" => return Ok(hint),
+        "what" | "why" | "should" => {
+            return Ok(TaskIntent {
+                history: hint == "why",
+                rules: hint == "should",
+            });
+        }
         "auto" => {}
         _ => anyhow::bail!("expected auto, what, why or should"),
     }
@@ -62,13 +84,7 @@ fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
             rules |= role == "should";
         }
     }
-    // The wire format has one mode. Conflicting requests give neither
-    // source exclusive priority. Explicit hints have already returned.
-    Ok(match (history, rules) {
-        (true, false) => "why",
-        (false, true) => "should",
-        _ => "what",
-    })
+    Ok(TaskIntent { history, rules })
 }
 
 fn history_hits(commits: Vec<Lineage>, q: &str, files: &[String]) -> Vec<Value> {
@@ -138,6 +154,7 @@ impl TaskContext {
         &mut self,
         plan: &mut TaskPlan,
         mut groups: [Vec<Value>; 3],
+        history_requested: bool,
     ) -> Result<Range<usize>> {
         let order = if self.intent == "why" {
             [0, 1, 2]
@@ -151,7 +168,7 @@ impl TaskContext {
         let source = plan.lines() > 0;
         let contenders = order
             .into_iter()
-            .filter(|&i| !groups[i].is_empty() && (i != 0 || self.intent == "why" || !source))
+            .filter(|&i| !groups[i].is_empty() && (i != 0 || history_requested || !source))
             .collect::<Vec<_>>();
         let mut remaining = contenders.len() + usize::from(source);
         for i in contenders {
@@ -161,22 +178,36 @@ impl TaskContext {
             let mut tokens = self.limit_tokens.map_or(usize::MAX, |_| free / remaining);
             remaining -= 1;
             let mut deferred = Vec::new();
+            let reserved = self.evidence.len();
+            let requested_group =
+                (i == 0 && history_requested) || (i == 1 && self.intent == "should");
             for item in groups[i].drain(..) {
                 // Let the primary record borrow only space left after
                 // charging the actual first verified line and envelope.
-                let primary = self.evidence.is_empty() && i == order[0] && self.intent != "what";
+                let primary = requested_group && self.evidence.len() == reserved;
                 let (byte_cap, token_cap) = if primary {
                     let left = if source {
                         let left = self
-                            .try_source(plan, 0..1, 0)?
+                            .try_source(plan, 0..1, reserved)?
                             .map(|t| (self.limit_bytes - self.used_bytes, t));
-                        self.evidence.clear();
+                        // In what mode try_source puts code before the
+                        // already reserved rules. Undo just this probe.
+                        if self.intent == "what" {
+                            self.evidence.rotate_right(reserved);
+                        }
+                        self.evidence.truncate(reserved);
                         self.omitted_lines = plan.lines();
                         left
                     } else {
                         None
                     };
-                    let (b, t) = left.unwrap_or((available, free));
+                    let (b, t) = match left {
+                        // A mixed request keeps source first, including the
+                        // comma between that source and the new record.
+                        Some((b, t)) if self.intent == "what" => (b.saturating_sub(1), t),
+                        None if source && self.intent == "what" => (0, 0),
+                        _ => left.unwrap_or((available, free)),
+                    };
                     (b, self.limit_tokens.map(|_| t))
                 } else {
                     (bytes, self.limit_tokens.map(|_| tokens))
@@ -335,7 +366,8 @@ impl MemoraService {
             (1024..=65536).contains(&budget),
             "expected budget 1024..65536 bytes"
         );
-        let intent = intent(request.intent, q)?;
+        let requested = intent(request.intent, q)?;
+        let intent = requested.mode();
         let engine = self.engine();
         let mut history_semantic = false;
         let (mut plan, commits) =
@@ -395,7 +427,8 @@ impl MemoraService {
             omitted: 0,
             evidence: vec![],
         };
-        let selected = output.assemble(&mut plan, [history, approved, sessions])?;
+        let selected =
+            output.assemble(&mut plan, [history, approved, sessions], requested.history)?;
         plan.issue(nav, selected)?;
         for item in &output.evidence {
             if item["source"] == "approved_memory"
@@ -416,13 +449,16 @@ mod tests {
     fn issue_body_does_not_switch_the_requested_evidence_source() -> Result<()> {
         let body = "Why this is a problem: the implementation must preserve state. ".repeat(4);
         let report = format!("Cache loses state\n{body}");
-        assert_eq!(intent("auto", &report)?, "what");
-        assert_eq!(intent("why", &report)?, "why");
+        assert_eq!(intent("auto", &report)?.mode(), "what");
+        assert_eq!(intent("why", &report)?.mode(), "why");
         assert_eq!(
-            intent("auto", &format!("Why was this introduced?\n{body}"))?,
+            intent("auto", &format!("Why was this introduced?\n{body}"))?.mode(),
             "why"
         );
-        assert_eq!(intent("auto", "Cache\nshould it persist?")?, "should");
+        assert_eq!(
+            intent("auto", "Cache\nshould it persist?")?.mode(),
+            "should"
+        );
         Ok(())
     }
 
@@ -447,8 +483,29 @@ mod tests {
             ("显示控制逻辑", "what"),
             ("Inspect subject and grip", "what"),
         ] {
-            assert_eq!(intent("auto", q)?, expected, "{q}");
-            assert_eq!(intent("why", q)?, "why");
+            assert_eq!(intent("auto", q)?.mode(), expected, "{q}");
+            assert_eq!(intent("why", q)?.mode(), "why");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_requests_keep_history_only_when_asked() -> Result<()> {
+        let mixed = "Why did this change? Which rules apply?";
+        let auto = intent("auto", mixed)?;
+        assert_eq!(auto.mode(), "what");
+        assert!(auto.history && auto.rules);
+        for hint in ["what", "why", "should"] {
+            let explicit = intent(hint, mixed)?;
+            assert_eq!(explicit.mode(), hint);
+            assert_eq!(explicit.history, hint == "why");
+        }
+        for q in [
+            "Show rules without history",
+            "Should we change `history`?",
+            "只看规范，不看历史",
+        ] {
+            assert!(!intent("auto", q)?.history, "{q}");
         }
         Ok(())
     }
@@ -470,7 +527,7 @@ mod tests {
             "Show policy_loader() and cache.history",
             "查看 `规范化` 的定义",
         ] {
-            assert_eq!(intent("auto", text)?, "what", "{text}");
+            assert_eq!(intent("auto", text)?.mode(), "what", "{text}");
         }
         Ok(())
     }
@@ -489,7 +546,7 @@ mod tests {
             "说明缓存失效的原因",
             "Trace recent regressions",
         ] {
-            assert_eq!(intent("auto", text)?, "why", "{text}");
+            assert_eq!(intent("auto", text)?.mode(), "why", "{text}");
         }
         for text in [
             "Should it persist?",
@@ -504,7 +561,7 @@ mod tests {
             "Which policies apply?",
             "Review coding conventions",
         ] {
-            assert_eq!(intent("auto", text)?, "should", "{text}");
+            assert_eq!(intent("auto", text)?.mode(), "should", "{text}");
         }
         Ok(())
     }
