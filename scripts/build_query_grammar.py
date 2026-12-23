@@ -2,6 +2,7 @@
 import argparse
 import csv
 import hashlib
+import json
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -203,47 +204,168 @@ def source_forms(dictionary, counts):
                 yield gloss, role
 
 
-def task_roles(dictionary, counts):
-    """Align the task modes and their evidence types through ECDICT senses."""
+TASK_SOURCES = {
+    "moby.txt": "63fcdcec2efe34414825945c7837f4381c7df7344ae34fdf1e8368eda19d59f3",
+    "cedict.json": "fd2ce0ba7901dbe29a9694d0b702628fee064499d49685dfa5c667f14766eef5",
+    "pep-0008.rst": "6028935c6cb2c674d5f4d512c7ba6ce2923713b1c47ce1a78adc690db817fc5d",
+    "pep-0387.rst": "51598886c43180a83c37350f46e93feecc91d090e41c7ce2f2b8f2106e388d5a",
+    "git-bisect-lk2009.adoc": "ab9c0bbd9d11af60e7de0d87e964082fc7808a5fa263047fad041dfcea54fec7",
+    "reporting-regressions.rst": "49e0a5e1dc9b045cb4879d3cd60d347cc00c3202e270ec01c254fb0fc1e72f19",
+}
+
+
+def history_forms(texts, participles):
+    """Find common heading vocabulary and commit-associated participles."""
+    for text in texts:
+        heading = re.search(r"^([^\n]+)\n[=+]+$", text, re.M)[1]
+        nouns = set(re.findall("[a-z]+", heading.lower()))
+        verbs = set()
+        for sentence in re.split(r"[.?!]", text.lower()):
+            words = set(re.findall("[a-z]+", sentence))
+            if "commit" in words or "commits" in words:
+                verbs.update(words & participles)
+        yield nouns, verbs
+
+
+def task_roles(folder, dictionary, counts, sources):
     if hashlib.sha256(dictionary.read_bytes()).hexdigest() != SOURCE:
         raise ValueError("Unexpected ECDICT revision")
-    modes = {"why": "why", "history": "why", "should": "should", "rule": "should"}
-    nouns = {}
+    for name, digest in TASK_SOURCES.items():
+        if hashlib.sha256((sources / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Unexpected revision of {name}")
+    pos = defaultdict(Counter)
+    with (folder / "en_ewt-ud-train.conllu").open(encoding="utf8") as stream:
+        for line in stream:
+            fields = line.split("\t")
+            if fields[0].isdecimal():
+                pos[fields[1].lower()][fields[4]] += 1
+    docs = [(sources / name).read_text(encoding="utf8")
+            for name in TASK_SOURCES if not name.startswith("pep-") and name.endswith((".adoc", ".rst"))]
+    participles = {
+        word for word, tags in pos.items()
+        if tags["VBN"] and 2 * (tags["VBD"] + tags["VBN"]) > sum(tags.values())
+    }
+    headings, actions = zip(*history_forms(docs, participles))
+    topics = set.intersection(*headings)
     roles = defaultdict(set)
-    with dictionary.open(encoding="utf8", newline="") as stream:
+    for verb in set.intersection(*actions):
+        roles[verb].add(("why", "verb"))
+
+    modes = {"why": "why", "history": "why", "should": "should", "rule": "should"}
+    reverse = defaultdict(set)
+    for _, word, _, senses, *_ in json.loads((sources / "cedict.json").read_bytes())["all"]:
+        for sense in [senses] if isinstance(senses, str) else senses:
+            reverse[word].update(t.strip().rstrip("?") for t in sense.split(";"))
+
+    nouns = {}
+    modals = {}
+    with dictionary.open(encoding="utf8") as stream:
         for row in csv.DictReader(stream):
             word = row["word"]
-            if word not in modes and word not in counts:
+            if word not in modes and word not in counts and not topics.intersection(
+                    x[2:] for x in row["exchange"].split("/") if x.startswith("s:")):
                 continue
+            sense = {}
             for line in row["translation"].split(r"\n"):
-                pos, _, sense = line.partition(" ")
-                glosses = re.findall("[一-鿿]+", sense)
-                if not glosses or pos not in ("n.", "aux.", "adv."):
-                    continue
-                if pos == "n.":
-                    plurals = [x[2:] for x in row["exchange"].split("/") if x.startswith("s:")]
-                    nouns[word] = (glosses, plurals)
-                if word in modes:
-                    roles[word].add(modes[word])
-                    roles[glosses[0]].add(modes[word])
-    # Require reciprocal agreement on the primary gloss. Sharing only
-    # secondary senses can turn unrelated nouns into routing signals.
-    for label, mode in modes.items():
-        if label not in nouns:
+                tag, _, meaning = line.partition(" ")
+                glosses = re.findall("[一-鿿]+", meaning)
+                if glosses:
+                    sense[tag] = glosses
+            if word in modes:
+                role = modes[word]
+                kind = "noun" if "n." in sense and "adv." not in sense else "cue"
+                roles[word].add((role, kind))
+                for tag in ("adv.", "aux.", "n."):
+                    if tag in sense:
+                        roles[sense[tag][0]].add((role, "noun" if tag == "n." else "cue"))
+            if "aux." in sense and counts[word]["aux"]:
+                modals[word] = sense["aux."][0]
+            if "n." in sense and "0:" not in row["exchange"]:
+                plurals = [x[2:] for x in row["exchange"].split("/") if x.startswith("s:")]
+                nouns[word] = sense["n."], plurals, sense.get("[计]", []), row["exchange"]
+
+    def noun(word, role, gloss):
+        roles[word].add((role, "noun"))
+        roles[gloss].add((role, "noun"))
+        for form in nouns[word][1]:
+            if form.isalpha():
+                roles[form].add((role, "plural"))
+
+    for word, (glosses, plurals, technical, _) in nouns.items():
+        if topics.intersection(plurals) and technical:
+            noun(word, "why", technical[0])
+        for label, mode in modes.items():
+            if label in nouns:
+                senses = nouns[label][0]
+                if senses[0] in glosses and glosses[0] in senses:
+                    noun(word, mode, glosses[0])
+
+    # Propagate only within the same grammatical role. An auxiliary can
+    # join through a common Chinese sense with the canonical modal.
+    for word, translation in modals.items():
+        if word in reverse[modals["should"]]:
+            roles[word].add(("should", "cue"))
+            roles[translation].add(("should", "cue"))
+    normative = {word for word in nouns if ("should", "noun") in roles.get(word, ())}
+    for word, translations in reverse.items():
+        if len(word) < 2:
             continue
-        senses, _ = nouns[label]
-        for word, (glosses, plurals) in nouns.items():
-            if senses[0] in glosses and glosses[0] in senses:
-                for form in [word, *plurals]:
-                    if form.isalpha():
-                        roles[form].add(mode)
-                roles[glosses[0]].add(mode)
+        if translations == {"why"}:
+            roles[word].add(("why", "cue"))
+        if "should" in translations and translations <= reverse[modals["should"]]:
+            roles[word].add(("should", "cue"))
+        if len(translations & normative) > 1:
+            roles[word].add(("should", "noun"))
+
+    # A guideline heading is evidence only if a noun also has a
+    # reversible translation or a computing sense shared with the noun.
+    titles = set()
+    for name in TASK_SOURCES:
+        if name.startswith("pep-"):
+            text = (sources / name).read_text(encoding="utf8")
+            for line in re.findall(r"^([^\n]+)\n[=\-~]+$", text, re.M):
+                titles.update(re.findall("[a-z]+", line.lower()))
+    synonyms = set()
+    with (sources / "moby.txt").open(encoding="latin1") as stream:
+        for line in stream:
+            word, _, others = line.rstrip().partition(",")
+            if word in nouns and normative.issubset(others.split(",")):
+                synonyms.add(word)
+    for word in synonyms:
+        glosses, plurals, technical, exchange = nouns[word]
+        if not titles.intersection([word, *plurals]) or not plurals or "/" in exchange:
+            continue
+        if not pos[word] or pos[word].most_common(1)[0][0] != "NN":
+            continue
+        if technical and technical[0] in glosses:
+            noun(word, "should", technical[0])
+        elif reverse[glosses[0]] == {word} and any(pos[p]["NNS"] for p in plurals):
+            noun(word, "should", glosses[0])
     for word, labels in sorted(roles.items()):
-        if len(labels) == 1:
-            print(word, next(iter(labels)), sep="\t")
+        if len({role for role, _ in labels}) == 1:
+            # The seed's grammatical use wins over an additional noun sense.
+            role, kind = min(labels, key=lambda pair: (pair[1] != "cue", pair))
+            print(word, role, kind, sep="\t")
 
 
-def generate(folder, dictionary, lexical=False, tasks=False):
+def finite_verbs(folder):
+    # A finite verb can follow a subject noun without an intervening
+    # preposition. Exclude ambiguous forms with majority non-finite uses.
+    uses = defaultdict(Counter)
+    for name, digest in TRAINING.items():
+        path = folder / (name + ".conllu")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Unexpected revision of {name}")
+        for line in path.read_text(encoding="utf8").splitlines():
+            fields = line.split("\t")
+            if fields[0].isdecimal() and fields[1].isalpha():
+                uses[fields[1].lower()]["VerbForm=Fin" in fields[5]] += 1
+    for form, counts in sorted(uses.items()):
+        if counts[True] > counts[False] and counts[True] > 1:
+            print(form)
+
+
+def generate(folder, dictionary, lexical=False, tasks=None):
     counts = defaultdict(Counter)
     function_words = set()
     for name, digest in TRAINING.items():
@@ -273,7 +395,7 @@ def generate(folder, dictionary, lexical=False, tasks=False):
             print(word)
         return
     if tasks:
-        return task_roles(dictionary, counts)
+        return task_roles(folder, dictionary, counts, tasks)
     tags = {}
     for word, count in sorted(counts.items()):
         tag, n = count.most_common(1)[0]
@@ -298,6 +420,10 @@ if __name__ == "__main__":
     parser.add_argument("dictionary", type=Path)
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--function-words", action="store_true")
-    output.add_argument("--task-roles", action="store_true")
+    output.add_argument("--task-roles", type=Path, metavar="SOURCE_DIR")
+    output.add_argument("--finite-verbs", action="store_true")
     args = parser.parse_args()
-    generate(args.folder, args.dictionary, args.function_words, args.task_roles)
+    if args.finite_verbs:
+        finite_verbs(args.folder)
+    else:
+        generate(args.folder, args.dictionary, args.function_words, args.task_roles)

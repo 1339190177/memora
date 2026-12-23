@@ -1,18 +1,38 @@
-cause	why
-causes	why
-histories	why
-history	why
-reason	why
-reasons	why
-regulation	should
-regulations	should
-rule	should
-rules	should
-should	should
-why	why
-为什么	why
-历史	why
-原因	why
-应该	should
-理由	why
-规则	should
+cause	why	noun
+causes	why	plural
+convention	should	noun
+conventions	should	plural
+histories	why	plural
+history	why	noun
+introduced	why	verb
+must	should	cue
+policies	should	plural
+policy	should	noun
+reason	why	noun
+reasons	why	plural
+regression	why	noun
+regressions	why	plural
+regulation	should	noun
+regulations	should	plural
+rule	should	noun
+rules	should	plural
+should	should	cue
+why	why	cue
+为什么	why	cue
+为何	why	cue
+历史	why	noun
+原因	why	noun
+合当	should	cue
+合该	should	cue
+回归	why	noun
+应当	should	cue
+应该	should	cue
+必须	should	cue
+政策	should	noun
+理应	should	cue
+理由	why	noun
+约定	should	noun
+规则	should	noun
+规章	should	noun
+规范	should	noun
+该应	should	cue

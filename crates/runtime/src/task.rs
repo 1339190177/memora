@@ -39,37 +39,25 @@ fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
         _ => anyhow::bail!("expected auto, what, why or should"),
     }
     let prose = TaskPlan::intent_prose(q);
-    let words = prose
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect::<std::collections::HashSet<_>>();
-    let contains = |word: &str| {
-        if word.is_ascii() {
-            words.contains(word)
-        } else {
-            prose.contains(word)
-        }
-    };
-    // Retain only the existing cues not recovered by dictionary alignment.
-    let mut history = ["introduced", "regression", "为何", "回归"]
-        .into_iter()
-        .any(contains);
-    let mut rules = [
-        "policy",
-        "convention",
-        "must",
-        "应当",
-        "约定",
-        "规范",
-        "必须",
-    ]
-    .into_iter()
-    .any(contains);
-    for (form, role) in include_str!("../data/task-roles.tsv")
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-    {
-        if contains(form) {
+    let mut history = false;
+    let mut rules = false;
+    for row in include_str!("../data/task-roles.tsv").lines() {
+        let mut fields = row.split('\t');
+        let (Some(form), Some(role), Some(kind)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        for (start, _) in prose.match_indices(form) {
+            let tail = &prose[start + form.len()..];
+            if form.is_ascii()
+                && (prose[..start].ends_with(|c: char| c.is_ascii_alphanumeric())
+                    || tail.starts_with(|c: char| c.is_ascii_alphanumeric()))
+            {
+                continue;
+            }
+            if kind == "noun" && !TaskPlan::task_head(tail) {
+                continue;
+            }
             history |= role == "why";
             rules |= role == "should";
         }
@@ -461,6 +449,62 @@ mod tests {
         ] {
             assert_eq!(intent("auto", q)?, expected, "{q}");
             assert_eq!(intent("why", q)?, "why");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn topic_modifiers_do_not_request_an_evidence_source() -> Result<()> {
+        for text in [
+            "Show regression tests",
+            "Locate regression analysis",
+            "Show the policy parser",
+            "Find the convention checker",
+            "Where is the history buffer?",
+            "查看回归测试",
+            "查看回归分析",
+            "检查规范化逻辑",
+            "查找历史记录表",
+            "Show `policy` and `history`",
+            "Which file parses rule definitions?",
+            "Show policy_loader() and cache.history",
+            "查看 `规范化` 的定义",
+        ] {
+            assert_eq!(intent("auto", text)?, "what", "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retain_positive_history_and_rule_requests_across_languages() -> Result<()> {
+        for text in [
+            "Why did this change?",
+            "Show cache history",
+            "When was cache introduced?",
+            "Trace the regression",
+            "为什么改动缓存？",
+            "为何改动缓存？",
+            "查询缓存历史",
+            "定位缓存回归",
+            "说明缓存失效的原因",
+            "Trace recent regressions",
+        ] {
+            assert_eq!(intent("auto", text)?, "why", "{text}");
+        }
+        for text in [
+            "Should it persist?",
+            "What is the cache policy?",
+            "Which convention applies?",
+            "Must we store it?",
+            "应该使用缓存吗？",
+            "应当保留缓存吗？",
+            "遵循什么约定？",
+            "缓存规范是什么？",
+            "必须使用缓存吗？",
+            "Which policies apply?",
+            "Review coding conventions",
+        ] {
+            assert_eq!(intent("auto", text)?, "should", "{text}");
         }
         Ok(())
     }

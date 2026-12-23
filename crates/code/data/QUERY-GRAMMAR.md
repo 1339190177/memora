@@ -12,7 +12,7 @@ The grammatical annotations are derived from the following [Universal Dependenci
 
 ## Reproduction
 
-Run from the repository root with the pinned ECDICT CSV at `$ECDICT`. The [generator](../../../scripts/build_query_grammar.py) checks all three input hashes. The function-word list uses only the two treebanks. Both generated resources are included at build time.
+Run from the repository root with the pinned ECDICT CSV at `$ECDICT`. The [generator](../../../scripts/build_query_grammar.py) checks the hashes of the requested inputs. The function-word and finite-verb lists use only the two treebanks. The task tables are compiled into the CLI.
 
 ```sh
 dir=$(mktemp -d)
@@ -23,7 +23,17 @@ uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_
 cmp "$dir/generated.tsv" crates/code/data/query-grammar.tsv
 uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_grammar.py "$dir" "$ECDICT" --function-words > "$dir/words.txt"
 cmp "$dir/words.txt" crates/code/data/function-words.txt
-uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_grammar.py "$dir" "$ECDICT" --task-roles > "$dir/tasks.tsv"
+uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_grammar.py "$dir" "$ECDICT" --finite-verbs > "$dir/verbs.txt"
+cmp "$dir/verbs.txt" crates/code/data/finite-verbs.txt
+raw=https://raw.githubusercontent.com
+curl -fsSL "$raw/edvardsr/cc-cedict/ee762cc50ceb279d891d503460eddec065be8668/data/dictionary.json" -o "$dir/cedict.json"
+curl -fsSL "$raw/words/moby/62b916d83a13324094c16c0e7a0fe9c6c8caeb61/words.txt" -o "$dir/moby.txt"
+curl -fsSL "$raw/git/git/v2.50.0/Documentation/git-bisect-lk2009.adoc" -o "$dir/git-bisect-lk2009.adoc"
+curl -fsSL "$raw/torvalds/linux/v6.12/Documentation/admin-guide/reporting-regressions.rst" -o "$dir/reporting-regressions.rst"
+for n in 0008 0387; do
+  curl -fsSL "$raw/python/peps/d4e9da7d3c2412dcafc583e93f0f0b52f57fe8c2/peps/pep-$n.rst" -o "$dir/pep-$n.rst"
+done
+uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_grammar.py "$dir" "$ECDICT" --task-roles "$dir" > "$dir/tasks.tsv"
 cmp "$dir/tasks.tsv" crates/runtime/data/task-roles.tsv
 ```
 
@@ -48,6 +58,12 @@ The full-text query protects parts of compound identifiers, qualified names, cal
 
 ## Task evidence
 
-The [task role table](../../runtime/data/task-roles.tsv) uses the same pinned sources and attribution. Start with the protocol modes `why` and `should` and the associated evidence types `history` and `rule`. Take the primary Chinese gloss for each noun, adverb or auxiliary sense. For a noun in the training vocabulary, require the primary gloss of each noun to occur among the other noun's translations before including its English forms and primary gloss. Discard ambiguous assignments. This test rejects many spurious matches between unrelated senses.
+The [task role table](../../runtime/data/task-roles.tsv) maps each surface form to an evidence mode and a grammatical role. Its seed concepts are the protocol modes `why` and `should` and their evidence types `history` and `rule`. The generator uses the pinned treebanks and ECDICT above. Additional sources supply evidence for the following transformations.
 
-Automatic mode selection uses the affirmative prose projection before restoring identifiers. Both modes together leave the default evidence order intact. Explicit hints take precedence. Eleven legacy cues still contribute to selection in the runtime. Removing all of them lost coverage on the positive controls. The table can miss other paraphrases, and single words can still be ambiguous, particularly when a noun also functions as a verb.
+- [CC-CEDICT contributors](https://www.mdbg.net/chinese/dictionary?page=cc-cedict), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), via the [JSON export](https://github.com/edvardsr/cc-cedict/tree/ee762cc50ceb279d891d503460eddec065be8668). Reverse translations corroborate modal and noun senses. The generated lists are shared under CC BY-SA 4.0.
+- [PEP 8](https://peps.python.org/pep-0008/) and [PEP 387](https://peps.python.org/pep-0387/) contribute guideline heading terms. Require noun usage, agreement with the [Moby and OpenOffice thesaurus](https://github.com/words/moby/tree/62b916d83a13324094c16c0e7a0fe9c6c8caeb61) on the normative seeds, and a reciprocal translation or a computing gloss matching a noun sense.
+- Christian Couder’s [Fighting regressions with git bisect](https://github.com/git/git/blob/v2.50.0/Documentation/git-bisect-lk2009.adoc) and The Linux kernel developers’ [Reporting regressions](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/Documentation/admin-guide/reporting-regressions.rst?h=v6.12) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) supply intersecting title terms and participles found in sentences mentioning commits. Require a computing gloss for title nouns and majority past-tense or participial use for the verbs.
+
+Explicit hints take precedence. Automatic mode selection reads affirmative prose without restoring code names. A singular noun followed by another open-class word may be a modifier. A grammatical boundary or a [finite verb](finite-verbs.txt) supports a noun reading. Finite forms need repeated observations and a strict majority in the training data. Conflicting evidence falls back to neutral order.
+
+The source selection and grammatical tests are engineering choices informed by the old positive and negative examples. The tables contain no benchmark questions. This is a lexical classifier with limited context. Unseen verbs can suppress a genuine request, ambiguous terms can still switch modes, and the heuristic for singular nouns does not apply to plurals. The English and Chinese resources differ in coverage.

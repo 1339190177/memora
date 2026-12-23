@@ -19,7 +19,7 @@ mod heading;
 mod importers;
 mod intent;
 pub(crate) use first::upper_class;
-pub(crate) use intent::{affirmative_prose, history_keys};
+pub(crate) use intent::{affirmative_prose, history_keys, task_head};
 mod language;
 mod literal;
 #[cfg(feature = "local-model")]

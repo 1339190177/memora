@@ -81,6 +81,11 @@ impl TaskPlan {
         crate::search::affirmative_prose(Self::intent_text(query))
     }
 
+    /// Check whether a task noun can stand as the head of its phrase.
+    pub fn task_head(tail: &str) -> bool {
+        crate::search::task_head(tail)
+    }
+
     pub fn head(&self) -> Option<&str> {
         self.plan.head.as_deref()
     }

@@ -275,6 +275,27 @@ pub(crate) fn affirmative_prose(raw: &str) -> String {
     text
 }
 
+/// A noun followed directly by an open-class word may modify that
+/// word. Use the existing grammar for clause and phrase boundaries.
+pub(crate) fn task_head(tail: &str) -> bool {
+    let next = tail.trim_start_matches([' ', '\t']);
+    if !next.starts_with(char::is_alphanumeric) {
+        return true;
+    }
+    let (n, tag) = token(next);
+    matches!(
+        tag,
+        "adp" | "aux" | "cc" | "neg" | "relative" | "wh" | "wh-det"
+    ) || FINITE.contains(&next[..n])
+}
+
+static FINITE: std::sync::LazyLock<std::collections::HashSet<&str>> =
+    std::sync::LazyLock::new(|| {
+        include_str!("../../data/finite-verbs.txt")
+            .lines()
+            .collect()
+    });
+
 /// Use the same exclusions as graph routing, but retain explicitly
 /// named files and identifiers even if they are grammatical words.
 pub(crate) fn history_keys(raw: &str) -> std::collections::BTreeSet<String> {
