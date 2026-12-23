@@ -312,9 +312,80 @@ pub(super) fn consensus(
     }
 }
 
+impl super::Results {
+    /// Only trust the leading implementation when both independent orders
+    /// agree. Require a second semantic measurement and reject near ties.
+    pub(crate) fn leading_definition(&self, q: &str) -> bool {
+        let Some((head, peers)) = self.hits.split_first() else {
+            return false;
+        };
+        if !self.semantic
+            || self.offline
+            || head.location.kind != "function"
+            || head.lexical_rank != Some(1)
+            || !super::Intent::detect(q).implementation_only_or_general()
+        {
+            return false;
+        }
+        let Some(best) = head.similarity else {
+            return false;
+        };
+        let mut compared = false;
+        for other in peers {
+            if other.lexical_rank == Some(1) {
+                return false;
+            }
+            if let Some(score) = other.similarity {
+                compared = true;
+                if !separates(best, score) {
+                    return false;
+                }
+            }
+        }
+        compared && separates(best, 0.)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn budget_agreement_requires_competing_scores_and_implementation_intent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut page = literal::search(dir.path(), &["unused.rs".into()], "test", 4)?;
+        page.semantic = true;
+        page.offline = false;
+        let hit = |rank, score| {
+            let mut h = literal::line_hit("a.rs", "sample", rank, "fn sample() {}".into());
+            h.location.kind = "function".into();
+            h.lexical_rank = Some(rank);
+            h.similarity = Some(score);
+            h
+        };
+        page.hits = vec![hit(1, 0.75)];
+        assert!(!page.leading_definition("Find the implementation"));
+        page.hits.push(hit(2, 0.5));
+        assert!(page.leading_definition("Find the implementation"));
+        for task in [
+            "Who calls it?",
+            "Which tests cover it?",
+            "查看调用方",
+            "只看测试",
+        ] {
+            assert!(!page.leading_definition(task), "{task}");
+        }
+        for peer in [
+            hit(1, 0.5),
+            hit(2, 0.75 - f32::EPSILON),
+            hit(2, 0.85),
+            hit(2, f32::NAN),
+        ] {
+            page.hits[1] = peer;
+            assert!(!page.leading_definition("Find the implementation"));
+        }
+        Ok(())
+    }
+
     #[test]
     fn consensus_requires_a_unique_verified_winner_in_both_orders() {
         let winner = |mut head: Candidate, a, b, functions: &[i64]| {

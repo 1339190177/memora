@@ -7,6 +7,7 @@ pub(super) struct Definition {
     // Call identity uses the full declaration even when the budget
     // selects just a requested branch within it.
     declaration: (usize, usize),
+    consensus: bool,
     start: usize,
     end: usize,
 }
@@ -25,11 +26,13 @@ pub(super) fn ranked(
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|s| crate::search::compound_identifier(s))
         .collect::<HashSet<_>>();
+    let consensus = result.leading_definition(q);
     let mut seen = HashSet::new();
     let mut ranked: Vec<_> = result
         .hits
         .iter()
-        .filter_map(|hit| {
+        .enumerate()
+        .filter_map(|(index, hit)| {
             let loc = &hit.location;
             if loc.kind != "function" {
                 return None;
@@ -64,6 +67,7 @@ pub(super) fn ranked(
                 return Some(Definition {
                     file,
                     declaration: (loc.start, loc.end),
+                    consensus: false,
                     start,
                     end,
                 });
@@ -71,6 +75,7 @@ pub(super) fn ranked(
             Some(Definition {
                 file,
                 declaration: (loc.start, loc.end),
+                consensus: index == 0 && consensus,
                 start: loc.start,
                 end: loc.end,
             })
@@ -256,7 +261,11 @@ impl TaskPlan {
                         break;
                     }
                     reserved = next;
-                    if finish >= target
+                    // A unique winner in both channels competes with the
+                    // first independent block. Keep that block intact even
+                    // if a full definition would otherwise fit on its own.
+                    if candidate.consensus
+                        || finish >= target
                         || reserved.0 > after_bytes
                         || after_tokens.is_some_and(|t| reserved.1 > t)
                     {
@@ -326,6 +335,7 @@ mod tests {
                 .map(|(start, end)| Definition {
                     file: 0,
                     declaration: (start, end),
+                    consensus: false,
                     start,
                     end,
                 })
@@ -363,6 +373,24 @@ mod tests {
             } else {
                 assert_eq!(page.order, original);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn consensus_keeps_a_complete_independent_block_under_both_caps() -> Result<()> {
+        for (bytes, tokens, admit) in [(400, 120, true), (399, 120, false), (400, 119, false)] {
+            let mut page = task();
+            page.functions.truncate(1);
+            page.functions[0].consensus = true;
+            page.prioritize_functions(bytes, Some(tokens), |block| {
+                Ok(if block.entries[0].ranges[0].start == 4 {
+                    (300, 90)
+                } else {
+                    (100, 30)
+                })
+            })?;
+            assert_eq!(page.order[0] == (0, 4), admit);
         }
         Ok(())
     }
