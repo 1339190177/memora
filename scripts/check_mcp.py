@@ -203,6 +203,8 @@ def run(binary, root, server=None):
                 hint = rejected["content"][-1]["text"]
                 example, _ = json.JSONDecoder().raw_decode(hint[hint.index("{"):])
                 assert set(example) == {field} == set(tools[name]["required"])
+                assert example[field] == f"<{field}>", hint
+                assert not any(other in hint for other in tools if other != name), hint
                 example[field] = "normalizeHeaders"
                 retried = call(name, **example)
                 assert not retried.get("isError"), retried

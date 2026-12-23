@@ -724,6 +724,16 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS local_models(id INTEGER PRIMARY KEY, settings TEXT NOT NULL)",
         )?;
+        // The synthetic matrix belongs to the injected encoder. A running
+        // model on the user's default port has a different namespace.
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        memora_model::Settings {
+            embedding: port,
+            ..Default::default()
+        }
+        .save(&db)?;
         let encoder = |_: u16, text: &str| {
             let mut values = vec![0.02; DIM];
             values[text.len() % DIM] = 1.0;
@@ -731,8 +741,7 @@ mod tests {
         };
         let index = index.with_query_encoder(&encoder);
         let task = "保存逻辑在哪里实现数据库写入";
-        let goal =
-            super::super::first::Goal::parse(task, super::super::expand::Intent::detect(task));
+        let goal = super::super::first::Goal::parse(&super::super::Query::parse(task));
         assert!(goal.action.is_some());
         assert!(goal.anchor.is_none());
         let results = index.search(task, 8, true, &[])?;

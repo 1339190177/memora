@@ -166,11 +166,20 @@ fn indirect_definition<'t>(
     if family == Family::Python && node.kind() == "assignment" {
         let left = node.child_by_field_name("left")?;
         let name = text(left, src);
-        return (node.parent()?.parent()?.kind() == "module"
-            && left.kind() == "identifier"
-            && name.bytes().any(|b| b.is_ascii_uppercase())
-            && !name.bytes().any(|b| b.is_ascii_lowercase()))
-        .then_some(("constant", left));
+        if node.parent()?.parent()?.kind() != "module" || left.kind() != "identifier" {
+            return None;
+        }
+        if name.bytes().any(|b| b.is_ascii_uppercase())
+            && !name.bytes().any(|b| b.is_ascii_lowercase())
+        {
+            return Some(("constant", left));
+        }
+        // A mixed-case module binding is an assignment, not a constant.
+        return name
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+            .then_some(("variable", left));
     }
     if !lang::script_fields::supports(family) {
         return None;
@@ -835,7 +844,7 @@ fn trait_impls(root: Node, src: &str) -> Vec<TraitImpl> {
     out
 }
 
-fn identifier_token(kind: &str) -> bool {
+pub(crate) fn identifier_token(kind: &str) -> bool {
     matches!(
         kind,
         "identifier"

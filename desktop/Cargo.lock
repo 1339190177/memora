@@ -5147,6 +5147,7 @@ dependencies = [
 name = "memora-code"
 version = "0.0.2"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "arborium-cobol",
  "blake3",
@@ -5156,12 +5157,14 @@ dependencies = [
  "memora-model",
  "memora-storage",
  "protobuf",
+ "pulldown-cmark",
  "rscue-parser",
  "rusqlite",
  "scip",
  "serde",
  "serde_json",
  "sha1_smol",
+ "tempfile",
  "tiktoken-rs",
  "toml 1.2.3+spec-1.1.0",
  "tree-sitter",
@@ -5313,6 +5316,7 @@ name = "memora-model"
 version = "0.0.2"
 dependencies = [
  "anyhow",
+ "blake3",
  "rusqlite",
  "serde",
  "serde_json",

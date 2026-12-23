@@ -1,8 +1,9 @@
 """Build the embedded lookup table from a pinned ECDICT checkout. No project inputs."""
+import argparse
 import csv
 import hashlib
 import re
-import sys
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
@@ -10,12 +11,37 @@ from pathlib import Path
 SOURCE = "1a6947e04785db63613a92e14903cdae7954f7e84860b10e68e5c7cbb3f9c3cf"
 
 
-def generate(source):
+def digits(rows):
+    """Map frequent English lemmas through Unicode numeric annotations."""
+    entries = {}
+    for row in rows:
+        word = row["word"]
+        if not re.fullmatch("[a-z]+", word) or not int(row["bnc"] or 0):
+            continue
+        for line in row["translation"].split(r"\n"):
+            match = re.match(r"^(num\.|\[计\]) ([一-鿿])(?:,|$)", line)
+            if not match:
+                continue
+            tag, glyph = match.groups()
+            number = unicodedata.numeric(glyph, None)
+            if number is None or not number.is_integer() or not 0 <= number < 10:
+                continue
+            rank = (tag != "num.", int(row["bnc"]), word, glyph)
+            entries[int(number)] = min(rank, entries.get(int(number), rank))
+    if len(entries) != 10:
+        raise ValueError("Incomplete decimal digit coverage")
+    for n, (_, _, word, glyph) in sorted(entries.items()):
+        print(n, word, glyph, sep="\t")
+
+
+def generate(source, *, digit_table=False):
     if hashlib.sha256(source.read_bytes()).hexdigest() != SOURCE:
         raise ValueError("unexpected ecdict.csv revision")
     senses = defaultdict(dict)
     compounds = defaultdict(set)
     with source.open(encoding="utf-8", newline="") as stream:
+        if digit_table:
+            return digits(csv.DictReader(stream))
         for row in csv.DictReader(stream):
             word = row["word"]
             # Learn shared heads from independent computing compounds. Require
@@ -46,4 +72,8 @@ def generate(source):
 
 
 if __name__ == "__main__":
-    generate(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--digits", action="store_true")
+    args = parser.parse_args()
+    generate(args.source, digit_table=args.digits)

@@ -1,5 +1,5 @@
-//! Aggregate independent code clues across verified hits. Keep the first
-//! four files and every symbol, contest only the last top-five position.
+//! Pool independent file evidence within the returned window.
+//! Preserve every symbol and the relative order inside each file.
 use super::{Hit, han, terms};
 use std::collections::{HashMap, HashSet};
 
@@ -20,8 +20,34 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
 }
 
+// Treat the original file order as a prior. A file with k independent
+// signals can overtake a weaker file only when the extra support outweighs
+// the rank difference. Move first hits only and preserve ties.
+fn promote<T>(page: &mut [T], files: impl Iterator<Item = (usize, usize)>) {
+    let mut representatives: Vec<_> = files
+        .enumerate()
+        .map(|(i, (slot, support))| (slot, (1. + support as f64) / (i + 1) as f64))
+        .collect();
+    // Insert later representatives from left to right. Inserting an earlier
+    // item never changes the slot of a representative still to be processed.
+    for i in 1..representatives.len() {
+        let (slot, score) = representatives[i];
+        let target = representatives[..i].partition_point(|&(_, s)| s >= score);
+        if target == i {
+            continue;
+        }
+        let start = representatives[target].0;
+        page[start..=slot].rotate_right(1);
+        representatives[target..=i].rotate_right(1);
+        representatives[target].0 = start;
+        for (pos, _) in &mut representatives[target + 1..=i] {
+            *pos += 1;
+        }
+    }
+}
+
 pub(super) fn rank(task: &str, hits: &mut [Hit]) {
-    if hits.len() <= 5 {
+    if hits.len() < 2 {
         return;
     }
     let mixed = task.chars().any(han);
@@ -67,19 +93,12 @@ pub(super) fn rank(task: &str, hits: &mut [Hit]) {
             }
         }
     }
-    if files.len() <= 5 {
-        return;
-    }
-    let incumbent = &files[4];
-    let mut best = incumbent;
-    for file in &files[5..] {
-        if file.strength() > best.strength() {
-            best = file;
-        }
-    }
-    if best.first != incumbent.first {
-        hits[incumbent.first..=best.first].rotate_right(1);
-    }
+    drop(indices);
+    let support = files
+        .iter()
+        .map(|f| (f.first, f.strength()))
+        .collect::<Vec<_>>();
+    promote(hits, support.into_iter());
 }
 
 // Test whether distinct retrieval channels can corroborate a file even
@@ -91,7 +110,8 @@ pub(super) fn shortlist(
     dense: &HashMap<i64, usize>,
     limit: usize,
 ) {
-    if limit < 6 || ranked.len() <= 5 {
+    let width = limit.min(ranked.len());
+    if width < 2 || ranked[..width].iter().any(|&(_, id)| scores[&id].exact) {
         return;
     }
     let mut support = HashMap::<i64, u8>::new();
@@ -115,26 +135,12 @@ pub(super) fn shortlist(
             }
         }
     }
-    let Some(&(slot, incumbent)) = files.get(4) else {
-        return;
-    };
-    if slot >= limit || scores[&ranked[slot].1].exact {
-        return;
-    }
-    let mut best = slot;
-    let mut strength = support[&incumbent].count_ones().max(1);
-    for &(pos, file) in &files[5..] {
-        let votes = support[&file].count_ones();
-        if pos < limit && votes > strength {
-            best = pos;
-            strength = votes;
-        }
-    }
-    // Later candidates may corroborate a file, never replace a symbol.
-    // A stronger file already on the page can borrow the fifth slot.
-    if best > slot {
-        ranked[slot..=best].rotate_right(1);
-    }
+    // A single channel already contributes to the base ranking.
+    let positions = files
+        .into_iter()
+        .take_while(|(pos, _)| *pos < width)
+        .map(|(pos, file)| (pos, support[&file].count_ones().saturating_sub(1) as usize));
+    promote(&mut ranked[..width], positions);
 }
 
 #[cfg(test)]
@@ -162,8 +168,8 @@ mod tests {
         assert_eq!(ranked, original);
         scores.get_mut(&4).unwrap().exact = false;
         shortlist(&mut ranked, &scores, &HashMap::new(), 7);
-        assert_eq!(&ranked[..4], &original[..4]);
-        assert_eq!(ranked[4].1, 6);
+        assert_eq!(&ranked[..3], &original[..3]);
+        assert_eq!(ranked[3].1, 6);
         assert_eq!(ranked[7], original[7]);
         let mut ids: Vec<_> = ranked.iter().map(|x| x.1).collect();
         ids.sort_unstable();
@@ -217,12 +223,13 @@ mod tests {
         hits[7].snippet = "onSave onDeleteExtra".into();
         let task = "Where are onSave and onDelete connected?";
         rank(task, &mut hits);
-        assert_eq!(order(&hits), (0..9).collect::<Vec<_>>());
+        assert_eq!(order(&hits), [0, 1, 2, 5, 3, 6, 7, 4, 8]);
+        hits = page();
+        hits[5].snippet = "onSave".into();
+        hits[6].snippet = "onSave onSave".into();
         hits[8].snippet = "onDelete".into();
         rank(task, &mut hits);
-        assert_eq!(order(&hits), [0, 1, 2, 3, 4, 6, 5, 7, 8]);
-        rank(task, &mut hits);
-        assert_eq!(order(&hits), [0, 1, 2, 3, 4, 6, 5, 7, 8]);
+        assert_eq!(order(&hits), [0, 1, 2, 6, 5, 3, 4, 7, 8]);
     }
 
     #[test]
@@ -233,7 +240,22 @@ mod tests {
         rank("Where is the label drawn?", &mut hits);
         assert_eq!(order(&hits), (0..9).collect::<Vec<_>>());
         rank("Where is the panel label drawn?", &mut hits);
-        assert_eq!(order(&hits), [0, 1, 2, 3, 4, 7, 5, 6, 8]);
+        assert_eq!(order(&hits), [0, 1, 2, 3, 7, 4, 5, 6, 8]);
+    }
+
+    #[test]
+    fn short_pages_retain_each_symbol_and_preserve_ties() {
+        for size in 2..=32 {
+            let mut page: Vec<_> = (0..size).collect();
+            promote(&mut page, (0..size).map(|i| (i, i)));
+            assert!(page.iter().copied().eq(0..size));
+            promote(
+                &mut page,
+                (0..size).map(|i| (i, if i + 1 == size { size } else { 0 })),
+            );
+            assert_eq!(page[0], size - 1);
+            assert!(page[1..].iter().copied().eq(0..size - 1));
+        }
     }
 
     #[test]
@@ -242,6 +264,6 @@ mod tests {
         hits[6].snippet = "loading".into();
         hits[7].snippet = "State::Loading".into();
         rank("何时进入Loading状态", &mut hits);
-        assert_eq!(order(&hits), [0, 1, 2, 3, 4, 7, 5, 6, 8]);
+        assert_eq!(order(&hits), [0, 1, 2, 3, 7, 4, 5, 6, 8]);
     }
 }

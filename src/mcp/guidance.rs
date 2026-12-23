@@ -59,35 +59,43 @@ pub(super) fn configure(tool: &mut Tool, compact: bool, delegated: bool) {
     }
 }
 
-// Keep discovery and retry instructions identical for clients that hide schemas.
-fn code_only_usage(name: &str) -> Option<&'static str> {
-    match name {
-        "code.context" => Some(
-            r#"Start here for behavior and tests. Send only {"query":"short search terms"}. The checkout is already bound. Read relevant omitted_ranges locally before inferring control flow."#,
-        ),
-        "code.search" => Some(
-            r#"Find more matches with {"query":"search terms"}. Optional limit (integer) and full (boolean). omitted_ranges lists inclusive lines missing from this excerpt."#,
-        ),
-        "code.def" => Some(
-            r#"Look up one exact identifier with {"symbol":"identifier"}. Working-tree snippets are previews. Only code.def accepts revision and file. For a phrase use code.context with {"query":"search terms"}."#,
-        ),
-        _ => None,
+// Derive the minimum request from the bound tool, including for clients
+// that hide the schema. No example queries or preferred entry point.
+fn code_only_usage(tool: &Tool) -> Option<String> {
+    let schema = &tool.input_schema;
+    let fields = schema.get("properties")?.as_object()?;
+    let mut input = serde_json::Map::new();
+    for key in schema.get("required")?.as_array()? {
+        let name = key.as_str()?;
+        // Do not suggest an invalid type if a future contract changes.
+        if fields.get(name)?.get("type")? != "string" {
+            return None;
+        }
+        input.insert(name.into(), Value::String(format!("<{name}>")));
     }
+    let shape = Value::Object(input);
+    Some(format!(
+        "Required input {shape}. Optional fields are listed in tools/list."
+    ))
 }
 
 pub(super) fn configure_code_only(tool: &mut Tool) {
-    if let Some(usage) = code_only_usage(&tool.name) {
+    if let Some(usage) = code_only_usage(tool) {
         let description = tool.description.as_deref().unwrap_or_default();
-        tool.description = Some(format!("{usage} {description}").into());
+        tool.description = Some(format!(
+            "{description} {usage} Excerpts can be incomplete. Check source ranges and omitted_ranges where relevant."
+        ).into());
     }
 }
 
 impl Server {
     pub(super) fn recovery(&self, name: &str) -> String {
         if self.tool_router.get("tool.search").is_none() {
-            return code_only_usage(name)
-                .unwrap_or("Check the input schema in tools/list before retrying.")
-                .into();
+            return self
+                .tool_router
+                .get(name)
+                .and_then(code_only_usage)
+                .unwrap_or_else(|| "Check the input schema in tools/list before retrying.".into());
         }
         if self.tool_router.get(name).is_some() {
             return format!(

@@ -182,7 +182,7 @@ llama-server --offline --no-ui --host 127.0.0.1 --port 18886 \
 
 [Memora 插件](plugins/memora)包含 [memora-graph Skill](plugins/memora/skills/memora-graph/SKILL.md) 和 `mcp --code-only` 服务。三个工具分别提供定义、搜索结果和源码片段。Skill 还可以通过 CLI 查调用方、关联测试和版本差异。索引保存在本地，Agent 可能将检索到的代码发给模型服务商。
 
-跨文件调查可按需查阅[查询模式](plugins/memora/skills/memora-graph/references/query-patterns.md)、[架构分析](plugins/memora/skills/memora-graph/references/architecture-analysis.md)、[变更影响](plugins/memora/skills/memora-graph/references/change-impact.md)和[版本比较](plugins/memora/skills/memora-graph/references/revision-analysis.md)。Skill 按问题目标选择主指南。做[反事实验证](plugins/memora/skills/memora-graph/references/counterfactual-verification.md)时，先定位测试采集实际值的时刻，再核对提议的改动能否改变这个值。
+跨文件调查可按需查阅[查询模式](plugins/memora/skills/memora-graph/references/query-patterns.md)、[架构分析](plugins/memora/skills/memora-graph/references/architecture-analysis.md)、[变更影响](plugins/memora/skills/memora-graph/references/change-impact.md)和[版本比较](plugins/memora/skills/memora-graph/references/revision-analysis.md)。做[反事实验证](plugins/memora/skills/memora-graph/references/counterfactual-verification.md)时，先定位测试采集实际值的时刻，再核对提议的改动能否改变这个值。
 
 在 Memora 仓库根目录执行以下命令。若 Agent 的 PATH 中已有支持 `--code-only` 的 `memora`，可跳过编译和 PATH 设置。
 
@@ -200,7 +200,7 @@ codex plugin add memora@memora-local
 
 使用 Cursor Agent 时，跳过两条 Codex 命令，在目标仓库运行 `"$MEMORA_AGENT"`。启动脚本在临时插件副本里解析指南路径，将参数原样传给 `agent`，沿用现有权限。
 
-如需让 Agent 主动选择分析模式，可在目标仓库安装一次 [Cursor 规则](plugins/memora/rules/repository-analysis.mdc)，之后直接提问。
+在目标仓库安装一次 [Cursor 规则](plugins/memora/rules/repository-analysis.mdc) 即可提供可选的分析指引。该规则不会强制应用到每个请求。
 
 ```sh
 "$MEMORA_AGENT" --install-rule

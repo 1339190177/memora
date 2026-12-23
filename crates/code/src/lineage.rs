@@ -6,6 +6,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+mod rank;
+
 const COMMITS: usize = 32;
 const FILES: usize = 16;
 

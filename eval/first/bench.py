@@ -6,7 +6,7 @@ import sqlite3
 import sys
 from time import perf_counter
 
-from index import HERE, read, run
+from index import HERE, read, run, verify_index
 from sample import sample
 sys.path.append(str(HERE.parent / "p1"))
 from run import inspect, key
@@ -18,11 +18,17 @@ PROVIDERS = ["p1", "first", *PARENT]
 def evaluate(args):
     cases = read(HERE.parent / "p1/paths.tsv" if args.group == "paths" else HERE / "cases.tsv")
     db = sqlite3.connect(args.work / "bench.db")
-    if db.execute("SELECT count(vector) FROM code_chunk").fetchone()[0] != 968:
-        raise RuntimeError("Incomplete source-only index")
+    verify_index(db, args.work)
     if args.group == "blind":
-        assert [(p, s, line) for _, p, s, line, _ in sample(db)] == [
-            (c["path"], c["symbol"], int(c["line"])) for c in cases]
+        labels = [(c["path"], c["symbol"], int(c["line"])) for c in cases]
+        if args.replay:
+            for label in labels:
+                count, = db.execute("""SELECT count(*) FROM code_symbol s JOIN code_file f ON s.file=f.id
+                    WHERE f.path=? AND s.name=? AND s.first_line=? AND s.kind='function'""", label).fetchone()
+                if count != 1:
+                    raise ValueError(f"Unresolved frozen target {label}")
+        else:
+            assert [(p, s, line) for _, p, s, line, _ in sample(db)] == labels
         assert all(c["symbol"].lower() not in c["query"].lower() and c["path"] not in c["query"]
                    for c in cases)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -74,6 +80,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     for name in ["work", "baseline", "first", "fast", "out"]:
         ap.add_argument("--" + name, type=Path, required=name in ("work", "out"))
+    ap.add_argument("--replay", action="store_true",
+                    help="Verify the frozen targets directly when the parser's symbol population has changed")
     ap.add_argument("--group", choices=["paths", "blind"], required=True)
     ap.add_argument("--providers", nargs="+", choices=PROVIDERS, default=PROVIDERS)
     evaluate(ap.parse_args())

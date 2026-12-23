@@ -22,24 +22,48 @@ impl Plan {
         boundaries: &mut Vec<usize>,
         definitions: impl Iterator<Item = usize>,
     ) -> Vec<(usize, usize)> {
-        // Preserve a share of the file slots for direct retrieval before
-        // statement expansion can exhaust the limit. Only consider files
-        // with a search offer. A verified file may have no emittable lines.
-        let mut anchors = HashSet::new();
-        for file in definitions {
-            if anchors.len() == self.limit / 2 {
-                break;
+        // Reciprocal rank fusion (Cormack, Clarke & Büttcher, SIGIR 2009).
+        // Only fuse competing shortlists. One vote per file per channel,
+        // irrespective of how many methods or overlapping spans it contains.
+        let direct: HashSet<_> = self
+            .items
+            .iter()
+            .filter(|e| e.origin == Origin::Search)
+            .map(|e| e.file)
+            .collect();
+        let mut seen = HashSet::new();
+        let functions: Vec<_> = definitions
+            .filter(|file| direct.contains(file) && seen.insert(*file))
+            .take(self.limit)
+            .collect();
+        let mut pool = HashSet::new();
+        if !functions.is_empty() && self.limit > 0 {
+            let mut statements: Vec<_> = self.items.iter().collect();
+            statements.sort_by(|a, b| b.score.total_cmp(&a.score));
+            seen.clear();
+            let statements = statements
+                .into_iter()
+                .map(|e| e.file)
+                .filter(|f| seen.insert(*f))
+                .take(self.limit);
+            // Scale smoothing to the available window. Stable ties retain
+            // statement order, including when there is only one file slot.
+            let mut votes = vec![0.; self.files.len()];
+            let mut files = Vec::new();
+            for channel in [statements.collect::<Vec<_>>(), functions] {
+                for (i, file) in channel.into_iter().enumerate() {
+                    if votes[file] == 0. {
+                        files.push(file);
+                    }
+                    votes[file] += 1. / (self.limit as f64 + i as f64 + 1.);
+                }
             }
-            if self
-                .items
-                .iter()
-                .any(|e| e.file == file && e.origin == Origin::Search)
-            {
-                anchors.insert(file);
+            if files.len() > self.limit {
+                files.sort_by(|&a, &b| votes[b].total_cmp(&votes[a]));
+                pool.extend(files.into_iter().take(self.limit));
             }
         }
-        // Adjacent lines share a single path, handle and JSON header.
-        self.rank(boundaries, 8, 132, anchors)
+        self.rank(boundaries, 8, 132, pool)
     }
 
     fn rank(
@@ -49,6 +73,9 @@ impl Plan {
         gap_bytes: usize,
         mut files: HashSet<usize>,
     ) -> Vec<(usize, usize)> {
+        if self.limit == 0 {
+            return Vec::new();
+        }
         let mut order = vec![];
         let mut symbols = HashSet::new();
         let mut roles = HashSet::new();
@@ -56,6 +83,7 @@ impl Plan {
         let mut remaining = self
             .items
             .iter()
+            .filter(|e| files.len() < self.limit || files.contains(&e.file))
             .map(|e| (e, e.cost, 0f32))
             .collect::<Vec<_>>();
         while !remaining.is_empty() && order.len() < 4096 {
@@ -161,7 +189,7 @@ mod tests {
 
     #[test]
     fn keep_retrieval_and_statement_files_within_one_limit() {
-        let plan = Plan {
+        let mut plan = Plan {
             project: ".".into(),
             head: None,
             id: String::new(),
@@ -200,5 +228,15 @@ mod tests {
             plan.order_blocks(&mut vec![], [0, 1].into_iter()),
             plan.order()
         );
+        // A lower-ranked statement can contribute an independent vote.
+        // Duplicate definitions cannot crowd a consensus file out of a small page.
+        assert_eq!(
+            plan.order_blocks(&mut vec![], [3, 3, 1].into_iter()),
+            [(0, 1), (1, 1)]
+        );
+        plan.limit = 1;
+        assert_eq!(plan.order_blocks(&mut vec![], [3].into_iter()), [(0, 1)]);
+        plan.limit = 0;
+        assert!(plan.order_blocks(&mut vec![], [3].into_iter()).is_empty());
     }
 }

@@ -1,5 +1,5 @@
 //! Fuse independent evidence at the definition and file levels.
-use super::{CodeIndex, Scores, han, terms};
+use super::{CodeIndex, Query, Scores, han, terms};
 use anyhow::Result;
 use rusqlite::params;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -8,23 +8,32 @@ pub(super) fn rr(rank: usize) -> f32 {
     10. / (9. + rank as f32)
 }
 
-// Some test descriptions describe the assertion rather than naming a test.
-// An assertion in a reproducer alone is not a request for a test.
-pub(super) fn describes_test(task: &str) -> bool {
-    let intro = task
-        .trim_start()
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if !intro
-        .split(|c: char| !c.is_alphabetic())
-        .any(|s| matches!(s, "verify" | "verifies" | "validate" | "validates"))
-    {
-        return false;
+// A byte limit or identifier conjunction can add at most one vote.
+// Normalize local IDF by the information of a singleton in the same
+// candidate pool. File nominations must not affect that denominator.
+fn constraint_weight(candidates: usize, matched: usize) -> f32 {
+    if matched == 0 || matched >= candidates {
+        return 1.;
     }
-    task.split(|c: char| !c.is_alphabetic())
-        .any(|s| s.eq_ignore_ascii_case("asserts") || s.eq_ignore_ascii_case("assertions"))
+    let n = candidates as f64;
+    1. + ((n / matched as f64).ln() / n.ln()) as f32
+}
+
+// Hill diversity of order two over the positive retrieval votes.
+// An unrequested role contributes one opposing vote regardless of how
+// many times that role was observed. A lone non-channel hit (e.g. a call
+// site) still supplies one vote. This is a soft prior, never a filter.
+fn role_weight(evidence: &[f32]) -> f32 {
+    let (sum, squares) = evidence
+        .iter()
+        .filter(|&&x| x > 0.)
+        .fold((0., 0.), |(sum, squares), &x| (sum + x, squares + x * x));
+    let support = if squares > 0. {
+        sum * sum / squares
+    } else {
+        1.
+    };
+    support / (support + 1.)
 }
 
 // Count different code clues in the same passage, ignoring repetitions.
@@ -41,30 +50,85 @@ fn clues(task: &str, modules: bool) -> BTreeSet<&str> {
                 || matches!(s.as_bytes()[0], b'\'' | b'"' | b'`')
                     && s.as_bytes().first() == s.as_bytes().last())
     })
-    .take(8)
     .collect()
 }
 
-fn matches_clue(body: &str, clue: &str) -> bool {
-    if let Some(quote) = clue
-        .chars()
-        .next()
-        .filter(|c| matches!(c, '\'' | '"' | '`'))
-    {
-        let key = clue.trim_matches(quote);
-        return !key.is_empty()
-            && body.match_indices(key).any(|(i, _)| {
-                i > 0
-                    && matches!(body.as_bytes()[i - 1], b'\'' | b'"' | b'`')
-                    && body.as_bytes().get(i + key.len()) == body.as_bytes().get(i - 1)
-            });
+// One pass for the whole request. Distinct quotes for the same
+// key are one observation, and overlapping keys retain their boundaries.
+struct Clues<'a> {
+    patterns: Vec<(&'a str, Boundary)>,
+    matcher: Option<aho_corasick::AhoCorasick>,
+}
+
+#[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
+enum Boundary {
+    Quoted,
+    Word,
+    Qualified,
+}
+
+impl<'a> Clues<'a> {
+    fn new(task: &'a str, modules: bool) -> Result<Self> {
+        let patterns = clues(task, modules)
+            .into_iter()
+            .filter_map(|s| {
+                if let Some(quote @ ('\'' | '"' | '`')) = s.chars().next() {
+                    let key = s.trim_matches(quote);
+                    return (!key.is_empty()).then_some((key, Boundary::Quoted));
+                }
+                Some((
+                    s,
+                    if s.contains('.') {
+                        Boundary::Qualified
+                    } else {
+                        Boundary::Word
+                    },
+                ))
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let matcher = if patterns.is_empty() {
+            None
+        } else {
+            Some(aho_corasick::AhoCorasick::new(
+                patterns.iter().map(|p| p.0),
+            )?)
+        };
+        Ok(Self { patterns, matcher })
     }
-    if !clue.contains('.') {
-        return body
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .any(|word| word == clue);
+
+    fn support(&self, body: &str) -> usize {
+        let Some(matcher) = self.matcher.as_ref() else {
+            return 0;
+        };
+        let mut found = HashSet::new();
+        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        for hit in matcher.find_overlapping_iter(body) {
+            let id = hit.pattern().as_usize();
+            if found.contains(&id) {
+                continue;
+            }
+            let i = hit.start();
+            let j = hit.end();
+            let exact = match self.patterns[id].1 {
+                Boundary::Quoted => {
+                    i > 0
+                        && matches!(body.as_bytes()[i - 1], b'\'' | b'"' | b'`')
+                        && body.as_bytes().get(j) == body.as_bytes().get(i - 1)
+                }
+                Boundary::Word => !body[..i].ends_with(ident) && !body[j..].starts_with(ident),
+                Boundary::Qualified => true,
+            };
+            if exact {
+                found.insert(id);
+                if found.len() == self.patterns.len() {
+                    break;
+                }
+            }
+        }
+        found.len()
     }
-    body.contains(clue)
 }
 
 // Only quoted tokenizer output can enter an FTS expression.
@@ -78,7 +142,6 @@ fn anchors(task: &str) -> (String, bool, bool) {
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.'))
         .map(|w| w.trim_matches('.'))
         .filter(|w| !w.is_empty())
-        .take(48)
         .peekable();
     while let Some(token) = tokens.next() {
         let normalized = terms(token)
@@ -127,30 +190,15 @@ fn anchors(task: &str) -> (String, bool, bool) {
     // Latin identifiers inside unsegmented prose often describe variables
     // used together. For prose in English use adjacent content words.
     if mixed {
+        words.retain(|word| !super::function_word(word));
         words.sort();
         words.dedup();
     }
-    if mixed && (2..=5).contains(&words.len()) {
+    if mixed && words.len() > 1 {
         constraints.insert(format!("(\"{}\")", words.join("\" AND \"")));
     } else if !mixed {
         for pair in words.windows(2) {
-            if pair.iter().all(|w| {
-                w.len() >= 4
-                    && !matches!(
-                        w.as_str(),
-                        "when"
-                            | "where"
-                            | "this"
-                            | "that"
-                            | "with"
-                            | "from"
-                            | "what"
-                            | "which"
-                            | "does"
-                            | "have"
-                            | "into"
-                    )
-            }) {
+            if pair.iter().all(|w| w.len() > 1 && !super::function_word(w)) {
                 phrases.insert(format!("\"{} {}\"", pair[0], pair[1]));
             }
         }
@@ -165,11 +213,7 @@ fn anchors(task: &str) -> (String, bool, bool) {
     (
         format!(
             "body : ({})",
-            phrases
-                .into_iter()
-                .take(24)
-                .collect::<Vec<_>>()
-                .join(" OR ")
+            phrases.into_iter().collect::<Vec<_>>().join(" OR ")
         ),
         precise,
         byte_limit,
@@ -180,14 +224,17 @@ impl CodeIndex<'_> {
     pub(super) fn passages(&self, task: &str, query: &str, scores: &mut Scores) -> Result<bool> {
         // Do not fetch passage bodies for the top-k sorter unless we need
         // to verify literals, qualified access or byte-limit context.
-        let literals = clues(task, self.modules);
+        let literals = Clues::new(task, self.modules)?;
         let (anchor, precise, byte_limit) = anchors(task);
         let context = if byte_limit {
             terms(task)
                 .split_whitespace()
-                .filter(|word| word.len() >= 4 && word.bytes().all(|b| b.is_ascii_alphabetic()))
+                .filter(|word| {
+                    word.len() > 1
+                        && !super::function_word(word)
+                        && word.bytes().all(|b| b.is_ascii_alphabetic())
+                })
                 .map(|w| w.trim_end_matches('s').to_owned())
-                .take(16)
                 .collect::<BTreeSet<_>>()
         } else {
             BTreeSet::new()
@@ -199,7 +246,7 @@ impl CodeIndex<'_> {
                 continue;
             }
             let mut rank = 0;
-            let with_body = !literals.is_empty() || (q == anchor && !context.is_empty());
+            let with_body = literals.matcher.is_some() || (q == anchor && !context.is_empty());
             let rows = self.passage_rows(lookup, q, with_body)?;
             timer.lap(
                 if q == query {
@@ -212,13 +259,8 @@ impl CodeIndex<'_> {
             for row in rows {
                 let id = row.symbol;
                 let c = scores.entry(id).or_default();
-                if !literals.is_empty() && c.literal < 2 {
-                    let body = row.body.as_deref().unwrap_or("");
-                    let matched = literals
-                        .iter()
-                        .filter(|s| matches_clue(body, s))
-                        .take(2)
-                        .count();
+                if c.literal < literals.patterns.len() {
+                    let matched = literals.support(row.body.as_deref().unwrap_or(""));
                     if matched > c.literal {
                         c.literal = matched;
                         c.lexical_chunk = Some(row.chunk);
@@ -265,28 +307,47 @@ impl CodeIndex<'_> {
 
     // Search a named file even when all its definitions are outside the
     // global BM25 shortlist. Unqualified basenames must be unambiguous.
-    fn named_files(&self, task: &str, scores: &mut Scores) -> Result<bool> {
+    fn named_files(&self, query: &Query<'_>, scores: &mut Scores) -> Result<bool> {
+        let files = &query.source.files;
+        if files.is_empty() {
+            return Ok(false);
+        }
+        // Resolve all basenames in one pass. Qualified paths use the
+        // unique (project,path) index without scanning the project.
+        let mut unique = HashMap::new();
+        if files.keys().any(|p| !p.contains('/')) {
+            let mut stmt = self
+                .db
+                .prepare_cached("SELECT path FROM code_file WHERE project=?")?;
+            let mut rows = stmt.query([self.project])?;
+            while let Some(row) = rows.next()? {
+                let path = row.get_ref(0)?.as_str()?;
+                let base = path.rsplit('/').next().unwrap();
+                if let Some((key, _)) = files.get_key_value(base) {
+                    unique
+                        .entry(key)
+                        .and_modify(|entry| *entry = None)
+                        .or_insert_with(|| Some(path.to_owned()));
+                }
+            }
+        }
         let mut named = false;
         let mut lookup = self.db.prepare_cached(
-            "SELECT id FROM code_symbol WHERE file=(
-                SELECT min(id) FROM code_file WHERE project=?1 AND
-                    (path=?2 OR (instr(?2,'/')=0 AND substr(path,-length(?2)-1)='/'||?2))
-                HAVING count(*)=1)",
+            "SELECT s.id FROM code_file f JOIN code_symbol s ON s.file=f.id
+             WHERE f.project=? AND f.path=?",
         )?;
-        let heading = super::focus::Focus::split(task).map(|(title, _)| title);
-        for path in task
-            .split(|c: char| han(c) || !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/'))
-            .map(|s| s.trim_start_matches("./").trim_end_matches('.'))
-            .filter(|s| crate::parse::supports(std::path::Path::new(s)))
-            .take(4)
-        {
-            // Paths buried in a patch or traceback support existing evidence.
-            // They must not nominate every definition or disable file diversity.
-            let incidental = heading.is_some_and(|title| !title.contains(path));
+        for (name, &direct) in files {
+            let path = if name.contains('/') {
+                name
+            } else if let Some(Some(path)) = unique.get(name) {
+                path
+            } else {
+                continue;
+            };
             let mut rows = lookup.query(params![self.project, path])?;
             while let Some(r) = rows.next()? {
                 let id = r.get::<_, i64>(0)?;
-                if !incidental {
+                if direct {
                     named = true;
                     scores.entry(id).or_default().named = true;
                 } else if let Some(c) = scores.get_mut(&id) {
@@ -299,7 +360,7 @@ impl CodeIndex<'_> {
 
     pub(super) fn fuse(
         &self,
-        task: &str,
+        query: &Query<'_>,
         scores: &mut Scores,
         ranks: &HashMap<i64, usize>,
         precise: bool,
@@ -307,20 +368,18 @@ impl CodeIndex<'_> {
         limit: usize,
     ) -> Result<HashSet<i64>> {
         let mut timer = crate::IndexTimer::start();
-        if self.named_files(task, scores)? {
+        let weight = if precise {
+            let df = scores.values().filter(|c| c.anchor_rank.is_some()).count();
+            constraint_weight(scores.len(), df)
+        } else {
+            1.
+        };
+        if self.named_files(query, scores)? {
             fusion.disable();
         }
         timer.lap("fusion.names", scores.len());
         // Re-rank the phrase shortlist by semantic relevance within that set.
         // In particular a numeric constant may be common across unrelated APIs.
-        // Reserve more weight for selective byte limits and identifier
-        // conjunctions. Broad phrases are only supporting evidence.
-        let weight = if precise && scores.values().filter(|c| c.anchor_rank.is_some()).count() <= 32
-        {
-            2.0
-        } else {
-            1.0
-        };
         let mut anchored = scores
             .iter()
             .filter_map(|(&id, c)| Some((id, c.anchor_rank?, c.similarity?)))
@@ -335,7 +394,7 @@ impl CodeIndex<'_> {
         // with many near-identical definitions get no extra votes.
         let pending = fusion.pending_phrases(self.db, scores, limit)?;
         let mut shortlist = HashMap::new();
-        let source = super::source::SourcePreference::new(task);
+        let source = &query.source;
         let reranker = (!scores
             .values()
             .any(|c| c.exact || c.named || !c.references.is_empty()))
@@ -352,9 +411,8 @@ impl CodeIndex<'_> {
             ];
             let [symbol, passage, anchor, dense, gloss] = evidence;
             let lexical = symbol + passage;
-            c.score = if c.exact { 10. } else { 0. }
-                + c.boost * 2.5
-                + 0.85 * c.literal as f32
+            c.score = c.boost * 2.5
+                + (1. + c.literal as f32).log2()
                 + c.focus
                 + c.purpose
                 + c.identifier_score
@@ -365,7 +423,7 @@ impl CodeIndex<'_> {
                 + reranker
                     .as_ref()
                     .map_or(lexical, |ranker| ranker.score(c, lexical));
-            if c.score >= 0.08 || c.named {
+            if c.exact || c.score >= 0.08 || c.named {
                 shortlist.insert(id, evidence);
             }
         }
@@ -380,12 +438,7 @@ impl CodeIndex<'_> {
         )?;
         let mut files = HashMap::<i64, [f32; 5]>::new();
         let mut members = Vec::new();
-        let language = super::language::Language::request(task);
-        let wants_tests = source.requests_tests() || describes_test(task);
-        let testing = describes_test(task)
-            && !scores
-                .values()
-                .any(|c| c.named || c.exact || !c.references.is_empty());
+        let language = query.language;
         let mut rows = stmt.query(params![ids, self.project])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
@@ -399,28 +452,20 @@ impl CodeIndex<'_> {
             let is_test = row.get::<_, bool>(3)?;
             let candidate = scores.get_mut(&id).unwrap();
             candidate.test = is_test || super::source::test_path(path);
-            if testing && is_test {
-                candidate.score *= 1.75;
-            }
-            // Test titles are strong semantic matches for behavior questions.
-            // Do not demote a requested test, named file, or explicit hint.
-            if !wants_tests
-                && candidate.test
-                && !candidate.exact
-                && !candidate.named
-                && candidate.references.is_empty()
-            {
-                candidate.score *= 0.65;
-            }
             let evidence = shortlist[&id];
             let pool = files.entry(file).or_default();
             for (best, value) in pool.iter_mut().zip(evidence) {
                 *best = best.max(value);
             }
-            members.push((id, file, source.weight(path), source.evidence(path)));
+            members.push((
+                id,
+                file,
+                source.preferred(path, is_test),
+                source.matches_heading(path),
+            ));
         }
         timer.lap("fusion.members", members.len());
-        for (id, file, source_weight, evidence) in members {
+        for (id, file, preferred, heading) in members {
             let c = scores.get_mut(&id).unwrap();
             c.file = Some(file);
             if c.named {
@@ -428,13 +473,19 @@ impl CodeIndex<'_> {
             }
             c.score += 0.08 * files[&file].iter().sum::<f32>();
             if !c.named && c.references.is_empty() {
-                // Retain the exact-name margin even in generated-only projects.
-                if c.exact {
-                    c.score -= 3. * (1. - source_weight);
-                    continue;
+                // Count a matching heading once, at most as strongly as
+                // the best retrieval channel for this file.
+                if heading && !c.exact {
+                    c.score += files[&file].iter().copied().fold(0., f32::max);
                 }
-                c.score *= source_weight;
-                c.score += evidence * source_weight;
+                if !preferred {
+                    c.score *= role_weight(&shortlist[&id]);
+                }
+            }
+            // The role prior resolves competing matches without shrinking
+            // the exact-identifier margin, even in generated-only trees.
+            if c.exact {
+                c.score += 10.;
             }
         }
         Ok(pending)
@@ -500,6 +551,154 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlapping_clues_vote_once_per_key_and_respect_token_boundaries() -> Result<()> {
+        let clues = Clues::new("API `payload` 'payload' obj.value obj.value.key", true)?;
+        assert_eq!(clues.support("MY_API API2 甲API payload 'payload\""), 0);
+        assert_eq!(
+            clues.support("API API 'payload' \"payload\" obj.value.key"),
+            4
+        );
+        assert_eq!(clues.support("API API"), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn main_and_behavior_terms_keep_the_tail_of_a_bounded_request() -> Result<()> {
+        let raw = format!("{} tokenization", "filler ".repeat(100));
+        let main = super::super::query(&raw);
+        assert!(main.contains("\"tokenization\""));
+        assert_eq!(
+            super::super::query_terms(&terms(&raw)).last(),
+            Some("tokenization")
+        );
+        let long = (0..800).map(|i| format!("r{i} ")).collect::<String>();
+        assert!(long.len() < 4096);
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE VIRTUAL TABLE sample USING fts5(body); INSERT INTO sample VALUES ('r799');",
+        )?;
+        for query in [long.clone(), format!("查找 {long}")] {
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM sample WHERE sample MATCH ?",
+                [super::super::query(&query)],
+                |r| r.get(0),
+            )?;
+            assert_eq!(count, 1);
+            let (anchor, _, _) = anchors(&query);
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM sample WHERE sample MATCH ?",
+                [anchor],
+                |r| r.get(0),
+            )?;
+            assert_eq!(count, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_clues_do_not_hide_a_late_independent_match() {
+        let task = format!("{} ledger.commit `payment`", "ledger.start ".repeat(30));
+        let found = clues(&task, true);
+        assert_eq!(found.len(), 3);
+        assert!(found.contains("ledger.commit"));
+    }
+
+    #[test]
+    fn quantity_after_long_prose_is_still_a_constraint() {
+        let task = format!("{} limit 128 KiB", "读取 buffer ".repeat(70));
+        let (q, precise, bytes) = anchors(&task);
+        assert!(precise && bytes);
+        assert!(q.contains("\"131072\""));
+        assert!(q.contains("\"128 1024\""));
+    }
+
+    #[test]
+    fn anchors_keep_identifiers_regardless_of_dedup_order() -> Result<()> {
+        let task = (0..300).map(|i| format!("key_{i} ")).collect::<String>() + "zzLastIdentifier";
+        let (q, _, _) = anchors(&task);
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE VIRTUAL TABLE sample USING fts5(body);
+            INSERT INTO sample VALUES ('zz last identifier');",
+        )?;
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM sample WHERE sample MATCH ?",
+            [q],
+            |r| r.get(0),
+        )?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn short_content_pairs_and_grammatical_terms_use_the_same_lexical_filter() {
+        let (q, _, _) = anchors("which API key should expire");
+        assert!(q.contains("\"api key\""), "{q}");
+        assert!(!q.contains("which"));
+    }
+
+    #[test]
+    fn mixed_identifier_conjunction_has_no_five_word_cliff() {
+        let (q, precise, _) = anchors("追踪 queue sender packet stream target client");
+        assert!(precise, "{q}");
+        assert_eq!(q.matches(" AND ").count(), 5);
+    }
+
+    #[test]
+    fn constraint_rarity_is_relative_to_the_retrieved_pool() {
+        assert_eq!(constraint_weight(0, 0), 1.);
+        assert_eq!(constraint_weight(1, 1), 1.);
+        assert_eq!(constraint_weight(64, 64), 1.);
+        assert_eq!(constraint_weight(64, 1), 2.);
+        assert_eq!(constraint_weight(64, 8), 1.5);
+        for n in [16, 64, 1024] {
+            for count in 1..n {
+                assert!(constraint_weight(n, count) > constraint_weight(n, count + 1));
+            }
+        }
+        assert!(constraint_weight(64, 32) < constraint_weight(256, 32));
+    }
+
+    #[test]
+    fn path_evidence_uses_positive_requests_and_unique_names() -> Result<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE code_file(id INTEGER PRIMARY KEY, project, path);
+             CREATE TABLE code_symbol(id INTEGER PRIMARY KEY, file);
+             INSERT INTO code_file VALUES (1,'repo','src/api.rs'), (2,'repo','gen/api.rs'),
+               (3,'repo','src/view.rs'), (4,'repo','a.rs'), (5,'repo','b.rs'),
+               (6,'repo','src/账单.rs');
+             INSERT INTO code_symbol SELECT id,id FROM code_file;",
+        )?;
+        let index = CodeIndex::new(&db, "repo");
+        let nominated = |task: &str| -> Result<Vec<i64>> {
+            let mut scores = Scores::new();
+            index.named_files(&Query::parse(task), &mut scores)?;
+            let mut ids: Vec<_> = scores.keys().copied().collect();
+            ids.sort();
+            Ok(ids)
+        };
+        for task in [
+            "src/api.rs without gen/api.rs",
+            "不要 `gen/api.rs`，只看 `src/api.rs`",
+            "./src/api.rs [link](gen/api.rs)",
+            "src/api.rs\n\n> gen/api.rs",
+            "src/api.rs\n\n~~~\ngen/api.rs\n~~~",
+            "src/api.rs `open(\"gen/api.rs\")`",
+            "src/api.rs `api.rs`",
+        ] {
+            assert_eq!(nominated(task)?, [1], "{task}");
+        }
+        assert_eq!(nominated("view.rs")?, [3]);
+        assert_eq!(nominated("查看 `src/账单.rs`")?, [6]);
+        assert_eq!(
+            nominated("src/api.rs gen/api.rs view.rs a.rs b.rs")?,
+            [1, 2, 3, 4, 5]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn dense_and_gloss_can_each_nominate_a_file_without_lexical_hits() -> Result<()> {
         let db = rusqlite::Connection::open_in_memory()?;
         db.execute_batch(
@@ -514,7 +713,7 @@ mod tests {
         scores.entry(2).or_default().gloss = Some(1);
         let mut fusion = crate::search::fusion::Fusion::new(1., false);
         CodeIndex::new(&db, "repo").fuse(
-            "find records",
+            &Query::parse("find records"),
             &mut scores,
             &HashMap::from([(1, 1)]),
             false,
@@ -528,17 +727,52 @@ mod tests {
     }
 
     #[test]
-    fn assertions_need_verification_intent() {
-        assert!(describes_test(
-            "Verify consistency across configurations.\nAsserts that counts match."
-        ));
-        assert!(!describes_test("Verify an incoming request token."));
-        assert!(!describes_test(
-            "Fix the import crash.\nThe test asserts that counts match."
-        ));
-        assert!(!describes_test(
-            "Validate user input. Handle an AssertionError."
-        ));
+    fn role_prior_follows_channel_diversity_and_is_scale_invariant() {
+        let single = role_weight(&[1., 0.]);
+        assert_eq!(role_weight(&[]), single);
+        assert_eq!(role_weight(&[0., 2.]), single);
+        let pair = role_weight(&[1., 1.]);
+        assert!(single < role_weight(&[1., 0.1]));
+        assert!(role_weight(&[1., 0.1]) < pair && pair < 1.);
+        assert_eq!(pair, role_weight(&[0.5, 0., 0.5]));
+    }
+
+    #[test]
+    fn incidental_assertions_do_not_override_identical_retrieval_evidence() -> Result<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE code_file(id INTEGER PRIMARY KEY, project, path);
+             CREATE TABLE code_symbol(id INTEGER PRIMARY KEY, file, is_test);
+             INSERT INTO code_file VALUES (1,'repo','src/a.rs');
+             INSERT INTO code_symbol VALUES (1,1,0), (2,1,1);",
+        )?;
+        let score = |task: &str| -> Result<_> {
+            let mut scores = Scores::new();
+            for id in [1, 2] {
+                scores.entry(id).or_default().lexical = Some(1);
+            }
+            CodeIndex::new(&db, "repo").fuse(
+                &Query::parse(task),
+                &mut scores,
+                &HashMap::new(),
+                false,
+                &mut super::super::fusion::Fusion::new(0., false),
+                2,
+            )?;
+            Ok((scores[&1].score, scores[&2].score))
+        };
+        let plain = score("Verify a request token")?;
+        assert_eq!(
+            plain,
+            score("Verify a request token. The API asserts validity.")?
+        );
+        assert_eq!(plain, score("Verify `test` and `asserts`")?);
+        assert_eq!(
+            plain,
+            score("Verify a request token.\n\n> Which test asserts validity?")?
+        );
+        assert!(score("Which test verifies a request token?")?.1 > plain.1);
+        Ok(())
     }
 
     #[test]

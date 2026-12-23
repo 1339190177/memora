@@ -66,6 +66,8 @@ jobs:
           python3 scripts/check_mcp.py
           python3 -B eval/toolsearch/profiles.py target/debug/memora
           python3 -B -m unittest discover -s eval/toolsearch -p test_efficiency.py
+          python3 -B -m unittest discover -s eval/evidence/budget/task -p test_stages.py
+          python3 -B -m unittest discover -s eval/plugins -p test_routing.py
           python3 eval/indexing/bm25_guard.py --binary target/debug/memora --modes warm --rounds 1 --timeout 3 --out "$RUNNER_TEMP/bm25.csv"
           python3 scripts/check_handoff_rules.py
           python3 scripts/check_domain_discovery.py

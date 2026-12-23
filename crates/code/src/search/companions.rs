@@ -9,16 +9,110 @@ fn identifiers(line: &str) -> impl Iterator<Item = &str> {
         .filter(|s| !s.is_empty())
 }
 
+// Walk the complete, verified syntax tree so a chunk boundary inside a
+// block comment or multiline string cannot turn text into code. Only keep
+// positions of requested names. A syntax hit does not establish binding.
+#[derive(Default)]
+struct Uses {
+    sites: HashMap<String, Vec<(usize, bool)>>,
+    guarded_returns: Vec<usize>,
+}
+
+impl Uses {
+    fn parse(path: &Path, src: &str, keys: &HashSet<&str>) -> Option<Self> {
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&crate::parse::grammar(path)?).ok()?;
+        let tree = parser.parse(src, None)?;
+        let mut cursor = tree.walk();
+        let mut uses = Self::default();
+        loop {
+            let node = cursor.node();
+            if matches!(node.kind(), "return_expression" | "return_statement") {
+                let mut parent = node.parent();
+                while let Some(ancestor) = parent {
+                    if crate::parse::function_boundary(ancestor) {
+                        break;
+                    }
+                    if ancestor.child_by_field_name("condition").is_some() {
+                        uses.guarded_returns.push(node.start_position().row + 1);
+                        break;
+                    }
+                    parent = ancestor.parent();
+                }
+            }
+            if (crate::parse::identifier_token(node.kind())
+                || matches!(node.kind(), "constant" | "simple_identifier"))
+                && !node.is_missing()
+            {
+                let name = &src[node.byte_range()];
+                if keys.contains(name)
+                    && let Some(decision) = use_context(node)
+                {
+                    uses.sites
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push((node.start_position().row + 1, decision));
+                }
+            }
+            if !node.is_extra() && !node.is_error() && cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return Some(uses);
+                }
+            }
+        }
+    }
+
+    // A conditional exit in the same passage breaks ties between uses.
+    // It does not prove that this particular value controls the exit.
+    fn guarded_return(&self, start: usize, end: usize) -> bool {
+        let at = self.guarded_returns.partition_point(|&n| n < start);
+        self.guarded_returns.get(at).is_some_and(|&n| n <= end)
+    }
+
+    fn in_range(&self, key: &str, start: usize, end: usize) -> Option<bool> {
+        let sites = self.sites.get(key)?;
+        sites[sites.partition_point(|s| s.0 < start)..]
+            .iter()
+            .take_while(|s| s.0 <= end)
+            .map(|s| s.1)
+            .max()
+    }
+}
+
+fn use_context(mut node: tree_sitter::Node<'_>) -> Option<bool> {
+    while let Some(parent) = node.parent() {
+        if parent.child_by_field_name("name") == Some(node)
+            && crate::parse::function_boundary(parent)
+        {
+            return None;
+        }
+        if parent.child_by_field_name("condition") == Some(node)
+            || parent.child_by_field_name("index") == Some(node)
+            || matches!(parent.kind(), "return_expression" | "return_statement")
+        {
+            return Some(true);
+        }
+        if crate::parse::function_boundary(parent) {
+            break;
+        }
+        node = parent;
+    }
+    Some(false)
+}
+
 impl CodeIndex<'_> {
     pub(super) fn companions(
         &self,
-        task: &str,
+        request: &Query<'_>,
         hits: &mut Vec<Hit>,
         verified: &mut Verified,
         limit: usize,
         protected: &[Location],
     ) -> Result<()> {
-        let testing = Intent::detect(task) == Intent::Tests;
+        let testing = request.intent.has(Intent::TESTS);
         if hits.len() == limit && replaceable(hits, testing, protected).is_none() {
             return Ok(());
         }
@@ -58,7 +152,13 @@ impl CodeIndex<'_> {
              WHERE f.project=? AND c.id=? AND s.is_test=0 AND s.kind='function'",
         )?;
         let lookup = self.document_lookup()?;
-        for key in prioritized.into_iter().filter(|c| known.insert(*c)).take(5) {
+        let keys = prioritized
+            .into_iter()
+            .filter(|c| known.insert(*c))
+            .take(5)
+            .collect::<Vec<_>>();
+        let mut files = HashMap::new();
+        for key in keys {
             let phrase = terms(key);
             if phrase.trim().is_empty() {
                 continue;
@@ -71,14 +171,7 @@ impl CodeIndex<'_> {
                 .take(64)
             {
                 let Some(body) = row.body else { continue };
-                let relevant = body.lines().any(|line| {
-                    let t = line.trim_start();
-                    if t.starts_with("//") || t.starts_with('#') || t.starts_with('*') {
-                        return false;
-                    }
-                    identifiers(line).any(|s| s == key)
-                });
-                if !relevant
+                if !identifiers(&body).any(|s| s == key)
                     || memora_storage::sensitive(&body)
                     || body.lines().any(memora_storage::sensitive)
                 {
@@ -89,7 +182,8 @@ impl CodeIndex<'_> {
                 let loc = location(r)?;
                 let start = r.get::<_, i64>(6)? as usize;
                 let end = r.get::<_, i64>(7)? as usize;
-                if source::test_path(&loc.path)
+                if request.excludes(&loc.path)
+                    || source::test_path(&loc.path)
                     || generated(&loc.path)
                     || additions
                         .iter()
@@ -102,19 +196,27 @@ impl CodeIndex<'_> {
                 {
                     continue;
                 }
-                let score = usize::from(
+                if !files.contains_key(&loc.path) {
+                    let uses =
+                        verified_source(verified, Path::new(self.project), &loc.path, r.get(5)?)?
+                            .and_then(|src| Uses::parse(Path::new(&loc.path), &src, &known))
+                            .unwrap_or_default();
+                    files.insert(loc.path.clone(), uses);
+                }
+                let Some(decision) = files[&loc.path].in_range(key, start, end) else {
+                    continue;
+                };
+                // A continuation of a known definition outranks a same-file
+                // mention, followed by a value used for a decision or output.
+                // Equal evidence retains the existing passage retrieval order.
+                let score = (
                     hits.iter()
-                        .any(|h| h.location.name == loc.name && h.location.path == loc.path),
-                ) * 6
-                    + usize::from(body.lines().any(|l| {
-                        l.contains(key)
-                            && (l.contains("return ") || l.contains("if ") || l.contains('['))
-                    })) * 2
-                    + usize::from(hits.iter().take(3).any(|h| h.location.path == loc.path)) * 3
-                    + usize::from(body.contains("return ") && body.contains("if "));
-                if best.as_ref().is_some_and(|(s, _)| *s >= score)
-                    || !verify(verified, Path::new(self.project), &loc.path, r.get(5)?)?
-                {
+                        .any(|h| h.location.path == loc.path && h.location.start == loc.start),
+                    hits.iter().any(|h| h.location.path == loc.path),
+                    decision,
+                    files[&loc.path].guarded_return(start, end),
+                );
+                if best.as_ref().is_some_and(|(s, _)| *s >= score) {
                     continue;
                 }
                 best = Some((
@@ -218,11 +320,88 @@ mod tests {
     }
 
     #[test]
+    fn only_real_conditional_exits_break_ties() {
+        for (path, source) in [
+            (
+                "lib.rs",
+                "fn f() { log(LIMIT); /* if x { return; } */\nif ready() { return; }\nreturn; }",
+            ),
+            (
+                "lib.py",
+                "def f():\n    log(LIMIT) # if ready: return\n    if ready: return\n    return",
+            ),
+            (
+                "lib.js",
+                "function f() { log('if (ready) return');\nif (ready) return;\nreturn; }",
+            ),
+        ] {
+            let uses = Uses::parse(Path::new(path), source, &HashSet::from(["LIMIT"])).unwrap();
+            let end = source.lines().count();
+            assert!(!uses.guarded_return(1, end - 2), "{path}");
+            assert!(uses.guarded_return(end - 1, end - 1), "{path}");
+            assert!(!uses.guarded_return(end, end), "{path}");
+        }
+    }
+
+    #[test]
+    fn companion_uses_include_language_specific_identifiers() {
+        for (path, source) in [
+            ("lib.rb", "def read\n  LIMIT\nend"),
+            ("lib.swift", "func read() -> Int { return LIMIT }"),
+            ("lib.kt", "fun read(): Int { return LIMIT }"),
+        ] {
+            let uses = Uses::parse(Path::new(path), source, &HashSet::from(["LIMIT"])).unwrap();
+            assert!(
+                uses.in_range("LIMIT", 1, source.lines().count()).is_some(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn syntax_distinguishes_decisions_from_literals_and_plain_mentions() {
+        for (path, source) in [
+            (
+                "lib.rs",
+                "fn f(){ let s = r#\"if LIMIT\"#;\nlog(LIMIT);\nif LIMIT > 0 {} }",
+            ),
+            (
+                "lib.py",
+                "def f():\n    print('return LIMIT')\n    log(LIMIT)\n    return LIMIT",
+            ),
+            (
+                "lib.js",
+                "function f(){ /* if LIMIT */\nlog(LIMIT);\nreturn LIMIT; }",
+            ),
+        ] {
+            let evidence = Uses::parse(Path::new(path), source, &HashSet::from(["LIMIT"])).unwrap();
+            let end = source.lines().count();
+            assert_eq!(evidence.in_range("LIMIT", 1, end - 2), None, "{path}");
+            assert_eq!(
+                evidence.in_range("LIMIT", end - 1, end - 1),
+                Some(false),
+                "{path}"
+            );
+            assert_eq!(evidence.in_range("LIMIT", end, end), Some(true), "{path}");
+        }
+    }
+
+    #[test]
     fn use_must_be_visible_current_and_in_this_project() -> Result<()> {
         let db = rusqlite::Connection::open_in_memory()?;
         let a = project(&[
             ("defaults.py", "BUFFER_LIMIT = 30\n"),
             ("reader.py", "def read_packet():\n    return BUFFER_LIMIT\n"),
+            (
+                "comment.py",
+                "def mention():\n    return 0  # if BUFFER_LIMIT[0]\n",
+            ),
+            (
+                "string.py",
+                "def example():\n    return 'if BUFFER_LIMIT[0]'\n",
+            ),
+            ("doc.rs", "fn example() { /* return BUFFER_LIMIT */ }"),
+            ("note.js", "function example() { return 'BUFFER_LIMIT'; }"),
             (
                 "test_reader.py",
                 "def test_read():\n    assert BUFFER_LIMIT\n",
@@ -243,9 +422,20 @@ mod tests {
         let follow = |paths: &[&str]| -> Result<Vec<Hit>> {
             let mut hits = vec![hit.clone()];
             let mut check = Verified::new(paths.iter().map(|s| s.to_string()).collect());
-            index.companions("where is the buffer used", &mut hits, &mut check, 8, &[])?;
+            index.companions(
+                &Query::parse("where is the buffer used"),
+                &mut hits,
+                &mut check,
+                8,
+                &[],
+            )?;
             Ok(hits)
         };
+        for path in ["comment.py", "string.py", "doc.rs", "note.js"] {
+            assert_eq!(follow(&[path])?.len(), 1, "{path}");
+            let results = follow(&[path, "reader.py"])?;
+            assert_eq!(results[1].location.path, "reader.py");
+        }
         let visible = ["reader.py", "test_reader.py", "other.py"];
         let result = follow(&visible)?;
         assert_eq!(result.len(), 2);

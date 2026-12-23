@@ -66,7 +66,7 @@ impl<'a> QueryPlan<'a> {
             !q.is_empty() && q.len() <= 4096 && !memora_storage::sensitive(q),
             "invalid or sensitive query"
         );
-        let intent = task::intent(request.intent, q)?;
+        let intent = task::intent(request.intent, q)?.mode();
         sources.sort_by_key(|source| match (intent, source) {
             ("why", EvidenceSource::History) | ("should", EvidenceSource::ApprovedMemory) => 0,
             (_, EvidenceSource::Code) => 1,
