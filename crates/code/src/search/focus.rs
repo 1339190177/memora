@@ -11,113 +11,94 @@ pub(super) struct Focus<'a> {
     clues: String,
 }
 
-fn prefix(s: &str, n: usize) -> &str {
-    &s[..s.floor_char_boundary(n.min(s.len()))]
-}
-
 impl<'a> Focus<'a> {
     pub(super) fn split(task: &'a str) -> Option<(&'a str, impl Iterator<Item = &'a str>)> {
-        if task.len() < 512 {
-            return None;
-        }
         let mut lines = task
             .lines()
             .flat_map(|line| line.split("\\n"))
             .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with("<!--"));
-        let title = lines.find(|s| s.len() >= 12)?;
-        // Long paragraphs and numbered outlines do not have a distinct title.
-        if title.len() > 240 || title.starts_with("1. ") || title.starts_with("1) ") {
+            .filter(|s| !s.starts_with("<!--"));
+        let first = lines.find(|s| !s.is_empty())?;
+        let markdown = first
+            .trim_start_matches('#')
+            .starts_with(char::is_whitespace);
+        let title = if markdown && first.ends_with([':', '：']) {
+            lines.find(|s| !s.is_empty())?
+        } else {
+            first
+        };
+        // A plain multi-line question may name a file on any line.
+        // Only infer a heading from document structure.
+        let mut body = lines.peekable();
+        if !markdown
+            && !body.peek()?.is_empty()
+            && !body.clone().any(|s| {
+                s.starts_with("--- ")
+                    || s.starts_with("```")
+                    || (s.starts_with('#')
+                        && s.trim_start_matches('#').starts_with(char::is_whitespace))
+            })
+        {
             return None;
         }
-        Some((title, lines))
+        let mut body = body
+            .filter(|s| !s.is_empty() && !s.starts_with("- [x]") && !s.starts_with("- [ ]"))
+            .peekable();
+        body.peek()?;
+        Some((title, body))
     }
 
     pub(super) fn parse(task: &'a str) -> Option<Self> {
         let (title, lines) = Self::split(task)?;
-        let mut identifiers = Vec::new();
-        let mut detail = String::new();
-        let mut error = None;
-        for line in lines {
-            if line.starts_with("- [x]") || line.starts_with("- [ ]") {
-                continue;
-            }
-            let lower = line.to_ascii_lowercase();
-            if [
-                "error:",
-                "exception:",
-                "panic:",
-                "panicked at",
-                "failed:",
-                "报错",
-                "异常",
-            ]
-            .iter()
-            .any(|s| lower.contains(s))
-            {
-                error = Some(prefix(line, 160));
-            }
-            if detail.len() < 240 && line.len() >= 24 {
-                detail.push(' ');
-                detail.push_str(prefix(line, 240 - detail.len()));
-            }
-            for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-                if identifiers.len() == 6 {
-                    break;
-                }
-                let identifier =
-                    word.contains('_') || word.bytes().skip(1).any(|b| b.is_ascii_uppercase());
-                if (4..=48).contains(&word.len())
-                    && identifier
-                    && !title.contains(word)
-                    && !identifiers.contains(&word)
-                {
-                    identifiers.push(word);
-                }
-            }
+        let mut seen = BTreeSet::from([title]);
+        let mut identifiers = BTreeSet::new();
+        let mut details = Vec::new();
+        for line in lines.filter(|line| seen.insert(line)) {
+            details.push(line);
+            identifiers.extend(
+                line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .filter(|word| super::intent::compound_identifier(word)),
+            );
         }
-        let clues = format!("{} {}", error.unwrap_or_default(), identifiers.join(" "));
+        if details.is_empty() {
+            return None;
+        }
         Some(Self {
             title,
-            detail,
-            clues,
+            detail: details.join("\n"),
+            clues: identifiers.into_iter().collect::<Vec<_>>().join(" "),
         })
     }
 
     #[cfg(any(test, feature = "local-model"))]
     pub(super) fn dense(&self) -> String {
-        format!("{}{}\n{}", self.title, self.detail, self.clues)
+        format!("{}\n{}", self.title, self.detail)
     }
 
     pub(super) fn retrieve(&self, index: &CodeIndex<'_>, scores: &mut Scores) -> Result<()> {
         let lookup = index.document_lookup()?;
-        let support = if self.clues.trim().is_empty() {
-            self.detail.as_str()
+        let support = if self.clues.is_empty() {
+            &self.detail
         } else {
-            self.clues.as_str()
+            &self.clues
         };
-        for (text, weight) in [(self.title, 1.25), (support, 0.4)] {
+        let mut seen = BTreeSet::new();
+        for text in [self.title, support] {
             let q = query(text);
-            if q.is_empty() {
+            if q.is_empty() || !seen.insert(q.clone()) {
                 continue;
             }
+            // One vote per distinct channel. BM25 already uses the
+            // project index to discriminate rare terms from common ones.
             for (i, id) in index.definition_ids(lookup, &q)?.into_iter().enumerate() {
-                scores.entry(id).or_default().focus += weight * (10. / (10 + i) as f32);
+                scores.entry(id).or_default().focus += super::recall::rr(i + 1);
             }
         }
         Ok(())
     }
 
     pub(super) fn stems(&self) -> BTreeSet<String> {
-        terms(self.title)
-            .split_whitespace()
-            .filter(|w| {
-                w.len() >= 5
-                    && !matches!(
-                        *w,
-                        "index" | "tests" | "error" | "utils" | "using" | "issue"
-                    )
-            })
+        super::query_terms(&terms(self.title))
             .map(str::to_owned)
             .collect()
     }
@@ -127,18 +108,45 @@ impl<'a> Focus<'a> {
 mod tests {
     use super::*;
     #[test]
+    fn short_heading_and_unique_tail_survive_repeated_logs() {
+        for body in ["a_b c_d e_f g_h i_j k_l m_n", "同步失败，重试"] {
+            for log in [
+                format!("{body}\n{body}\nrestoreCache()"),
+                format!("restoreCache()\n{body}\n{body}"),
+            ] {
+                let text = format!("# 同步\n{log}");
+                let focus = Focus::parse(&text).unwrap();
+                assert!(focus.clues.contains("restoreCache"));
+                assert!(focus.detail.matches(body).count() <= 1);
+            }
+        }
+    }
+
+    #[test]
     fn keeps_late_diagnostic_after_reproduction_noise() {
         let text = format!(
             "## Title:\nMissing account preferences\n{}\nReadError: invalid token\nloadCache()",
-            "ignored body ".repeat(180)
+            "ignored body\n".repeat(180)
         );
         let focus = Focus::parse(&text).unwrap();
         assert_eq!(focus.title, "Missing account preferences");
-        assert!(focus.detail.len() <= 240);
+        assert_eq!(focus.detail.matches("ignored body").count(), 1);
         assert!(focus.dense().contains("ReadError: invalid token"));
         assert!(focus.clues.contains("loadCache"));
         assert!(Focus::parse("simple query").is_none());
         assert!(Focus::parse(&"界".repeat(190)).is_none());
-        assert_eq!(prefix("文字", 5), "文");
+        assert!(
+            Focus::parse(
+                "Find client
+See queue.py"
+            )
+            .is_none()
+        );
+        let long = format!(
+            "# {}
+末尾 restoreCache()",
+            "标题".repeat(150)
+        );
+        assert!(Focus::parse(&long).unwrap().clues.contains("restoreCache"));
     }
 }
