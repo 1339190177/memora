@@ -179,12 +179,7 @@ pub(crate) fn safe_mapping(path: &str, src: &str) -> bool {
     if !path.ends_with(".py") || !src.contains(':') {
         return true;
     }
-    let lower = src.to_ascii_lowercase();
-    !memora_storage::CREDENTIAL_KEYS.iter().any(|key| {
-        lower
-            .match_indices(key)
-            .any(|(i, _)| lower[i + key.len()..].starts_with(['\'', '"']))
-    }) || credentials::safe_python(src)
+    credentials::safe_mapping(src)
 }
 
 pub(crate) fn admissible(path: &str, src: &str) -> bool {
@@ -638,6 +633,20 @@ impl CodeIndex<'_> {
 #[cfg(test)]
 mod admission_tests {
     use super::admissible;
+
+    #[test]
+    fn mapping_gate_does_not_reject_unrelated_bindings_or_schema_types() {
+        for src in [
+            r#"if "password" in opts:
+    password = read_value()"#,
+            r#"schema = {"password": str}
+password = prompt()"#,
+            r#"msg = "password"
+flag: bool = True"#,
+        ] {
+            assert!(super::safe_mapping("config.py", src), "{src}");
+        }
+    }
 
     #[test]
     fn python_mapping_credentials_require_reference_values() {

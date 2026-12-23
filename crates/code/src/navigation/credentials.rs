@@ -57,9 +57,37 @@ fn forwarding(node: Node<'_>, offset: usize) -> bool {
         && rhs.named_children(&mut values).all(reference)
 }
 
+fn quoted_key(rest: &str) -> bool {
+    rest.starts_with(['\'', '"'])
+        && rest
+            .trim_start_matches(['\'', '"'])
+            .trim_start()
+            .starts_with(':')
+}
+
+/// The source reader checks only dictionary entries. Other bindings
+/// remain subject to the stricter evidence admission policy below.
+pub(super) fn safe_mapping(src: &str) -> bool {
+    let lower = src.to_ascii_lowercase();
+    if !memora_storage::CREDENTIAL_KEYS.iter().any(|key| {
+        lower
+            .match_indices(key)
+            .any(|(i, _)| quoted_key(&lower[i + key.len()..]))
+    }) {
+        return true;
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_python::LANGUAGE.into())
+        .is_ok()
+        && parser.parse(src, None).is_some_and(|tree| {
+            !tree.root_node().has_error() && safe_bindings(tree.root_node(), &lower, true)
+        })
+}
+
 // A type annotation or destructuring can separate the target from '='.
 // Inspect all binding targets before accepting a forwarding call.
-fn safe_bindings(root: Node<'_>, lower: &str) -> bool {
+fn safe_bindings(root: Node<'_>, lower: &str, mappings_only: bool) -> bool {
     let mut nodes = vec![root];
     while let Some(n) = nodes.pop() {
         let pair = match n.kind() {
@@ -69,6 +97,7 @@ fn safe_bindings(root: Node<'_>, lower: &str) -> bool {
             {
                 Some(("key", "value"))
             }
+            _ if mappings_only => None,
             "assignment" | "augmented_assignment" => Some(("left", "right")),
             "typed_default_parameter" | "default_parameter" | "named_expression" => {
                 Some(("name", "value"))
@@ -110,7 +139,7 @@ pub(super) fn safe_python(src: &str) -> bool {
             let assignment = trimmed.starts_with('=') && !trimmed.starts_with("==");
             // A quoted key ends before its colon. Let the syntax tree
             // distinguish mapping entries from comments and ordinary strings.
-            let quoted = rest.starts_with(['\'', '"']);
+            let quoted = quoted_key(rest);
             if !assignment && !quoted && !trimmed.starts_with([':', ',']) {
                 continue;
             }
@@ -123,7 +152,7 @@ pub(super) fn safe_python(src: &str) -> bool {
                 }
                 tree = parser.parse(src, None);
                 if !tree.as_ref().is_some_and(|t| {
-                    !t.root_node().has_error() && safe_bindings(t.root_node(), &lower)
+                    !t.root_node().has_error() && safe_bindings(t.root_node(), &lower, false)
                 }) {
                     return false;
                 }
