@@ -261,12 +261,20 @@ impl<'a> Query<'a> {
         let mut retrieval = std::borrow::Cow::Borrowed(raw);
         let mut excluded_languages = Vec::new();
         for span in negatives {
-            if let Some(lang) = Language::request(&prose[span.clone()]) {
+            // Negation can describe the desired behavior. Exclude a span
+            // from recall only with evidence of a named object or scope.
+            let language = Language::request(&prose[span.clone()]);
+            let object = raw[span.clone()]
+                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '/' | '.'))
+                .any(|word| compound_identifier(word) || file_name(word).is_some());
+            if let Some(lang) = language {
                 excluded_languages.push(lang);
             }
             let blank = " ".repeat(span.len());
             prose.replace_range(span.clone(), &blank);
-            retrieval.to_mut().replace_range(span, &blank);
+            if language.is_some() || object || raw[span.clone()].contains('`') {
+                retrieval.to_mut().replace_range(span, &blank);
+            }
         }
         let language = Language::request(&prose);
         excluded_languages.retain(|lang| Some(*lang) != language);
@@ -662,6 +670,17 @@ mod tests {
             query.source.files.keys().collect::<Vec<_>>(),
             ["src/new.rs"]
         );
+    }
+
+    #[test]
+    fn negative_predicates_can_describe_positive_search_targets() {
+        for q in [
+            "Records that have not been processed yet",
+            "找出没有被处理过的记录",
+            "Show entries that aren't visible",
+        ] {
+            assert_eq!(Query::parse(q).retrieval, q);
+        }
     }
 
     #[test]
