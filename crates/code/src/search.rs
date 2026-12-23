@@ -319,7 +319,6 @@ pub(super) fn query_terms(normalized: &str) -> impl Iterator<Item = &str> {
     normalized
         .split_whitespace()
         .filter(|t| t.len() > 1 && !function_word(t))
-        .take(64)
 }
 
 pub(super) fn query(task: &str) -> String {
@@ -346,16 +345,10 @@ pub(super) fn query(task: &str) -> String {
     let mut words = normalized
         .split_whitespace()
         .filter(|t| t.len() > 1 && (!function_word(t) || protected.contains(*t)))
-        .take(64)
         .collect::<BTreeSet<_>>();
     if words.is_empty() {
         // A bare name can also be a grammatical word.
-        words.extend(
-            normalized
-                .split_whitespace()
-                .filter(|t| t.len() > 1)
-                .take(64),
-        );
+        words.extend(normalized.split_whitespace().filter(|t| t.len() > 1));
     }
     words
         .into_iter()

@@ -50,30 +50,85 @@ fn clues(task: &str, modules: bool) -> BTreeSet<&str> {
                 || matches!(s.as_bytes()[0], b'\'' | b'"' | b'`')
                     && s.as_bytes().first() == s.as_bytes().last())
     })
-    .take(8)
     .collect()
 }
 
-fn matches_clue(body: &str, clue: &str) -> bool {
-    if let Some(quote) = clue
-        .chars()
-        .next()
-        .filter(|c| matches!(c, '\'' | '"' | '`'))
-    {
-        let key = clue.trim_matches(quote);
-        return !key.is_empty()
-            && body.match_indices(key).any(|(i, _)| {
-                i > 0
-                    && matches!(body.as_bytes()[i - 1], b'\'' | b'"' | b'`')
-                    && body.as_bytes().get(i + key.len()) == body.as_bytes().get(i - 1)
-            });
+// One pass for the whole request. Distinct quotes for the same
+// key are one observation, and overlapping keys retain their boundaries.
+struct Clues<'a> {
+    patterns: Vec<(&'a str, Boundary)>,
+    matcher: Option<aho_corasick::AhoCorasick>,
+}
+
+#[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
+enum Boundary {
+    Quoted,
+    Word,
+    Qualified,
+}
+
+impl<'a> Clues<'a> {
+    fn new(task: &'a str, modules: bool) -> Result<Self> {
+        let patterns = clues(task, modules)
+            .into_iter()
+            .filter_map(|s| {
+                if let Some(quote @ ('\'' | '"' | '`')) = s.chars().next() {
+                    let key = s.trim_matches(quote);
+                    return (!key.is_empty()).then_some((key, Boundary::Quoted));
+                }
+                Some((
+                    s,
+                    if s.contains('.') {
+                        Boundary::Qualified
+                    } else {
+                        Boundary::Word
+                    },
+                ))
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let matcher = if patterns.is_empty() {
+            None
+        } else {
+            Some(aho_corasick::AhoCorasick::new(
+                patterns.iter().map(|p| p.0),
+            )?)
+        };
+        Ok(Self { patterns, matcher })
     }
-    if !clue.contains('.') {
-        return body
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .any(|word| word == clue);
+
+    fn support(&self, body: &str) -> usize {
+        let Some(matcher) = self.matcher.as_ref() else {
+            return 0;
+        };
+        let mut found = HashSet::new();
+        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        for hit in matcher.find_overlapping_iter(body) {
+            let id = hit.pattern().as_usize();
+            if found.contains(&id) {
+                continue;
+            }
+            let i = hit.start();
+            let j = hit.end();
+            let exact = match self.patterns[id].1 {
+                Boundary::Quoted => {
+                    i > 0
+                        && matches!(body.as_bytes()[i - 1], b'\'' | b'"' | b'`')
+                        && body.as_bytes().get(j) == body.as_bytes().get(i - 1)
+                }
+                Boundary::Word => !body[..i].ends_with(ident) && !body[j..].starts_with(ident),
+                Boundary::Qualified => true,
+            };
+            if exact {
+                found.insert(id);
+                if found.len() == self.patterns.len() {
+                    break;
+                }
+            }
+        }
+        found.len()
     }
-    body.contains(clue)
 }
 
 // Only quoted tokenizer output can enter an FTS expression.
@@ -87,7 +142,6 @@ fn anchors(task: &str) -> (String, bool, bool) {
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.'))
         .map(|w| w.trim_matches('.'))
         .filter(|w| !w.is_empty())
-        .take(48)
         .peekable();
     while let Some(token) = tokens.next() {
         let normalized = terms(token)
@@ -136,30 +190,15 @@ fn anchors(task: &str) -> (String, bool, bool) {
     // Latin identifiers inside unsegmented prose often describe variables
     // used together. For prose in English use adjacent content words.
     if mixed {
+        words.retain(|word| !super::function_word(word));
         words.sort();
         words.dedup();
     }
-    if mixed && (2..=5).contains(&words.len()) {
+    if mixed && words.len() > 1 {
         constraints.insert(format!("(\"{}\")", words.join("\" AND \"")));
     } else if !mixed {
         for pair in words.windows(2) {
-            if pair.iter().all(|w| {
-                w.len() >= 4
-                    && !matches!(
-                        w.as_str(),
-                        "when"
-                            | "where"
-                            | "this"
-                            | "that"
-                            | "with"
-                            | "from"
-                            | "what"
-                            | "which"
-                            | "does"
-                            | "have"
-                            | "into"
-                    )
-            }) {
+            if pair.iter().all(|w| w.len() > 1 && !super::function_word(w)) {
                 phrases.insert(format!("\"{} {}\"", pair[0], pair[1]));
             }
         }
@@ -174,11 +213,7 @@ fn anchors(task: &str) -> (String, bool, bool) {
     (
         format!(
             "body : ({})",
-            phrases
-                .into_iter()
-                .take(24)
-                .collect::<Vec<_>>()
-                .join(" OR ")
+            phrases.into_iter().collect::<Vec<_>>().join(" OR ")
         ),
         precise,
         byte_limit,
@@ -189,14 +224,17 @@ impl CodeIndex<'_> {
     pub(super) fn passages(&self, task: &str, query: &str, scores: &mut Scores) -> Result<bool> {
         // Do not fetch passage bodies for the top-k sorter unless we need
         // to verify literals, qualified access or byte-limit context.
-        let literals = clues(task, self.modules);
+        let literals = Clues::new(task, self.modules)?;
         let (anchor, precise, byte_limit) = anchors(task);
         let context = if byte_limit {
             terms(task)
                 .split_whitespace()
-                .filter(|word| word.len() >= 4 && word.bytes().all(|b| b.is_ascii_alphabetic()))
+                .filter(|word| {
+                    word.len() > 1
+                        && !super::function_word(word)
+                        && word.bytes().all(|b| b.is_ascii_alphabetic())
+                })
                 .map(|w| w.trim_end_matches('s').to_owned())
-                .take(16)
                 .collect::<BTreeSet<_>>()
         } else {
             BTreeSet::new()
@@ -208,7 +246,7 @@ impl CodeIndex<'_> {
                 continue;
             }
             let mut rank = 0;
-            let with_body = !literals.is_empty() || (q == anchor && !context.is_empty());
+            let with_body = literals.matcher.is_some() || (q == anchor && !context.is_empty());
             let rows = self.passage_rows(lookup, q, with_body)?;
             timer.lap(
                 if q == query {
@@ -221,13 +259,8 @@ impl CodeIndex<'_> {
             for row in rows {
                 let id = row.symbol;
                 let c = scores.entry(id).or_default();
-                if !literals.is_empty() && c.literal < 2 {
-                    let body = row.body.as_deref().unwrap_or("");
-                    let matched = literals
-                        .iter()
-                        .filter(|s| matches_clue(body, s))
-                        .take(2)
-                        .count();
+                if c.literal < literals.patterns.len() {
+                    let matched = literals.support(row.body.as_deref().unwrap_or(""));
                     if matched > c.literal {
                         c.literal = matched;
                         c.lexical_chunk = Some(row.chunk);
@@ -379,7 +412,7 @@ impl CodeIndex<'_> {
             let [symbol, passage, anchor, dense, gloss] = evidence;
             let lexical = symbol + passage;
             c.score = c.boost * 2.5
-                + 0.85 * c.literal as f32
+                + (1. + c.literal as f32).log2()
                 + c.focus
                 + c.purpose
                 + c.identifier_score
@@ -516,6 +549,100 @@ pub(super) fn reserve_files(ranked: &mut [(f32, i64)], scores: &Scores, limit: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_clues_vote_once_per_key_and_respect_token_boundaries() -> Result<()> {
+        let clues = Clues::new("API `payload` 'payload' obj.value obj.value.key", true)?;
+        assert_eq!(clues.support("MY_API API2 甲API payload 'payload\""), 0);
+        assert_eq!(
+            clues.support("API API 'payload' \"payload\" obj.value.key"),
+            4
+        );
+        assert_eq!(clues.support("API API"), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn main_and_behavior_terms_keep_the_tail_of_a_bounded_request() -> Result<()> {
+        let raw = format!("{} tokenization", "filler ".repeat(100));
+        let main = super::super::query(&raw);
+        assert!(main.contains("\"tokenization\""));
+        assert_eq!(
+            super::super::query_terms(&terms(&raw)).last(),
+            Some("tokenization")
+        );
+        let long = (0..800).map(|i| format!("r{i} ")).collect::<String>();
+        assert!(long.len() < 4096);
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE VIRTUAL TABLE sample USING fts5(body); INSERT INTO sample VALUES ('r799');",
+        )?;
+        for query in [long.clone(), format!("查找 {long}")] {
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM sample WHERE sample MATCH ?",
+                [super::super::query(&query)],
+                |r| r.get(0),
+            )?;
+            assert_eq!(count, 1);
+            let (anchor, _, _) = anchors(&query);
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM sample WHERE sample MATCH ?",
+                [anchor],
+                |r| r.get(0),
+            )?;
+            assert_eq!(count, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_clues_do_not_hide_a_late_independent_match() {
+        let task = format!("{} ledger.commit `payment`", "ledger.start ".repeat(30));
+        let found = clues(&task, true);
+        assert_eq!(found.len(), 3);
+        assert!(found.contains("ledger.commit"));
+    }
+
+    #[test]
+    fn quantity_after_long_prose_is_still_a_constraint() {
+        let task = format!("{} limit 128 KiB", "读取 buffer ".repeat(70));
+        let (q, precise, bytes) = anchors(&task);
+        assert!(precise && bytes);
+        assert!(q.contains("\"131072\""));
+        assert!(q.contains("\"128 1024\""));
+    }
+
+    #[test]
+    fn anchors_keep_identifiers_regardless_of_dedup_order() -> Result<()> {
+        let task = (0..300).map(|i| format!("key_{i} ")).collect::<String>() + "zzLastIdentifier";
+        let (q, _, _) = anchors(&task);
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE VIRTUAL TABLE sample USING fts5(body);
+            INSERT INTO sample VALUES ('zz last identifier');",
+        )?;
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM sample WHERE sample MATCH ?",
+            [q],
+            |r| r.get(0),
+        )?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn short_content_pairs_and_grammatical_terms_use_the_same_lexical_filter() {
+        let (q, _, _) = anchors("which API key should expire");
+        assert!(q.contains("\"api key\""), "{q}");
+        assert!(!q.contains("which"));
+    }
+
+    #[test]
+    fn mixed_identifier_conjunction_has_no_five_word_cliff() {
+        let (q, precise, _) = anchors("追踪 queue sender packet stream target client");
+        assert!(precise, "{q}");
+        assert_eq!(q.matches(" AND ").count(), 5);
+    }
 
     #[test]
     fn constraint_rarity_is_relative_to_the_retrieved_pool() {
