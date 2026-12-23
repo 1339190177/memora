@@ -20,7 +20,7 @@ fn choose(items: &[(usize, usize)]) -> u32 {
     best[CAP].1
 }
 
-fn weight(cost: usize, free: usize) -> usize {
+fn scaled_cost(cost: usize, free: usize) -> usize {
     if cost > free {
         CAP + 1
     } else if cost == 0 {
@@ -56,8 +56,11 @@ impl Plan {
             let coords = &order[block.clone()];
             let mut touching = BTreeSet::new();
             let mut useful = 0;
+            let mut raw_bytes = 0;
             for &(file, line) in coords {
-                useful += usize::from(!self.files[file].lines[line - 1].trim().is_empty());
+                let text = &self.files[file].lines[line - 1];
+                raw_bytes += text.len();
+                useful += usize::from(!text.trim().is_empty());
                 for step in [-1isize, 1] {
                     let mut n = line;
                     while let Some(next) = n.checked_add_signed(step) {
@@ -68,6 +71,10 @@ impl Plan {
                     }
                 }
             }
+            // A disconnected record cannot save any existing headers.
+            if touching.is_empty() && (raw_bytes > bytes || tokens == Some(0)) {
+                continue;
+            }
             let mut affected = touching.into_iter().collect::<Vec<_>>();
             let before = if affected.is_empty() {
                 (0, 0)
@@ -76,9 +83,9 @@ impl Plan {
             };
             affected.extend_from_slice(coords);
             let after = charge(self.render(&affected)?)?;
-            let mut weight = weight(after.0.saturating_sub(before.0), bytes);
+            let mut weight = scaled_cost(after.0.saturating_sub(before.0), bytes);
             if let Some(limit) = tokens {
-                weight = weight.max(self::weight(after.1.saturating_sub(before.1), limit));
+                weight = weight.max(scaled_cost(after.1.saturating_sub(before.1), limit));
             }
             let gain = (LOOKAHEAD - weights.len()) * (1 + useful.min(6));
             weights.push((weight, gain));

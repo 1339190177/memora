@@ -116,47 +116,33 @@ impl CodeIndex<'_> {
         if hits.len() == limit && replaceable(hits, testing, protected).is_none() {
             return Ok(());
         }
-        let mut clues = Vec::new();
+        // Use declarations from the verified page, including short and
+        // lowercase names. Prefer explicit names, then preserve retrieval
+        // order so common types cannot crowd out specific fields.
+        let requested = identifiers(&request.retrieval).collect::<HashSet<_>>();
         let mut known = HashSet::new();
-        for hit in hits.iter().take(4) {
-            let loc = &hit.location;
-            let name = loc.name.rsplit("::").next().unwrap_or_default();
-            if matches!(loc.kind.as_str(), "constant" | "field" | "type")
-                && name.len() >= 5
-                && literal::identifier(name)
-            {
-                clues.push(name);
-            }
-        }
-        let mut additions = Vec::new();
-        let mut prioritized = Vec::new();
-        if let Some(first) = hits.first() {
-            prioritized.extend(
-                identifiers(&first.snippet)
-                    .filter(|s| {
-                        (8..=128).contains(&s.len())
-                            && s.starts_with(|c: char| c.is_ascii_uppercase())
-                            && (s.contains('_')
-                                || s.chars().filter(char::is_ascii_uppercase).count() >= 3)
-                    })
-                    .take(2),
-            );
-        }
-        prioritized.extend(clues);
-        if prioritized.is_empty() {
+        let mut keys = hits
+            .iter()
+            .filter_map(|hit| {
+                let loc = &hit.location;
+                let name = loc.name.rsplit("::").next()?;
+                (matches!(loc.kind.as_str(), "constant" | "field" | "type")
+                    && literal::identifier(name)
+                    && known.insert(name))
+                .then_some(name)
+            })
+            .collect::<Vec<_>>();
+        if keys.is_empty() {
             return Ok(());
         }
+        keys.sort_by_key(|name| !requested.contains(name));
+        let mut additions = Vec::new();
         let mut find = self.db.prepare_cached(
             "SELECT f.path,s.qualified,s.kind,s.first_line,s.last_line,f.digest,c.first_line,c.last_line
              FROM code_chunk c JOIN code_symbol s ON s.id=c.symbol JOIN code_file f ON f.id=s.file
              WHERE f.project=? AND c.id=? AND s.is_test=0 AND s.kind='function'",
         )?;
         let lookup = self.document_lookup()?;
-        let keys = prioritized
-            .into_iter()
-            .filter(|c| known.insert(*c))
-            .take(5)
-            .collect::<Vec<_>>();
         let mut files = HashMap::new();
         for key in keys {
             let phrase = terms(key);
@@ -165,11 +151,7 @@ impl CodeIndex<'_> {
             }
             let query = format!("body:\"{}\"", phrase.trim());
             let mut best = None;
-            for row in self
-                .passage_rows(lookup, &query, true)?
-                .into_iter()
-                .take(64)
-            {
+            for row in self.passage_rows(lookup, &query, true)? {
                 let Some(body) = row.body else { continue };
                 if !identifiers(&body).any(|s| s == key)
                     || memora_storage::sensitive(&body)
@@ -384,6 +366,36 @@ mod tests {
             );
             assert_eq!(evidence.in_range("LIMIT", end, end), Some(true), "{path}");
         }
+    }
+
+    #[test]
+    fn short_declaration_after_repeated_hits_can_nominate_a_use() -> Result<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        let dir = project(&[
+            ("config.py", "TTL = 30\n"),
+            ("cache.py", "def valid(age):\n    return age < TTL\n"),
+        ])?;
+        let root = dir.path().canonicalize()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        index.refresh()?;
+        let decl = index
+            .search("TTL", 8, false, &[])?
+            .hits
+            .into_iter()
+            .find(|h| h.location.kind == "constant")
+            .unwrap();
+        let mut hits = vec![literal::line_hit("other.py", "sample", 1, "# unused".into()); 5];
+        hits.push(decl);
+        let mut check = Verified::new(vec!["cache.py".into(), "config.py".into()]);
+        index.companions(
+            &Query::parse("where does TTL apply"),
+            &mut hits,
+            &mut check,
+            8,
+            &[],
+        )?;
+        assert_eq!(hits.last().unwrap().location.path, "cache.py");
+        Ok(())
     }
 
     #[test]
