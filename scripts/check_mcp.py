@@ -1057,8 +1057,14 @@ def run(binary, root, server=None):
         assert anchored[0]["memory_id"] == rule
         result = read("recall", **hints)
         assert {"text", "selected", "over_budget", "bytes"} <= set(result)
-        assert set(result) <= {"text", "selected", "over_budget", "bytes", "drift"}
+        assert set(result) <= {"text", "selected", "over_budget", "bytes", "drift", "demotions"}
         assert result["selected"] == [rule]
+        if "demotions" in result:
+            assert result["demotions"], result
+            for item in result["demotions"]:
+                assert {"id", "demotion", "health", "reasons"} <= set(item), item
+                assert item["demotion"] > 0 and item["reasons"], item
+            assert any(item["id"] == rule for item in result["demotions"]), result
         assert read("recall", task="lookup", symbols=["MemoryStore"])["selected"] == [rule]
         assert read("recall", task="lookup", files=["src/other.rs"], symbols=["Store"])["selected"] == []
         read("recall", True, include_pending=True, **hints)
