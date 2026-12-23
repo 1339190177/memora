@@ -234,6 +234,140 @@ mod tests {
     }
 
     #[test]
+    fn knowledge_reads_decisions_through_memory_api_and_respects_review_gates() -> Result<()> {
+        let sources = [include_str!("extract.rs"), include_str!("store.rs")];
+        for source in sources {
+            assert!(
+                !source.contains("FROM memory") && !source.contains("FROM supported_memory"),
+                "knowledge must read memories through memora-memory, not raw SQL"
+            );
+        }
+
+        let dir = tempfile::tempdir()?;
+        write_project(dir.path());
+        let mut memory = MemoryStore::open(":memory:", dir.path())?;
+        let pending = memory.propose(
+            "local",
+            Proposal {
+                kind: Kind::Decision,
+                content: "Pending ledger retry identity stays a candidate".into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            1,
+        )?;
+        let approved = memory.propose(
+            "local",
+            Proposal {
+                kind: Kind::Decision,
+                content: "Approved ledger retry identity enters default recall".into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            1,
+        )?;
+        memory.review(approved, Review::Approve, "local", 2)?;
+        let rejected = memory.propose(
+            "local",
+            Proposal {
+                kind: Kind::Constraint,
+                content: "Rejected ledger constraint must not become an approved rule".into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            1,
+        )?;
+        memory.review(rejected, Review::Reject, "local", 2)?;
+        let revoked = memory.propose(
+            "local",
+            Proposal {
+                kind: Kind::Procedural,
+                content: "Revoked ledger workflow must leave default knowledge recall".into(),
+                topic: None,
+                valid_until: None,
+                replaces: None,
+            },
+            1,
+        )?;
+        memory.review(revoked, Review::Approve, "local", 2)?;
+        memory.review(revoked, Review::Revoke, "local", 3)?;
+
+        let listed =
+            memora_memory::knowledge_read::list_extractable(memory.connection(), memory.project())?;
+        assert!(
+            listed
+                .iter()
+                .any(|row| row.id == approved && row.approved_for_knowledge(4))
+        );
+        assert!(
+            listed
+                .iter()
+                .any(|row| row.id == pending && !row.approved_for_knowledge(4))
+        );
+        assert!(
+            listed
+                .iter()
+                .any(|row| row.id == rejected && !row.currently_valid(4))
+        );
+        assert!(
+            listed
+                .iter()
+                .any(|row| row.id == revoked && !row.currently_valid(4))
+        );
+
+        {
+            let store = KnowledgeStore::new(memory.connection(), memory.project())?;
+            build(&store, 4)?;
+            let nodes = store.nodes(true, 4)?;
+            let pending_node = nodes
+                .iter()
+                .find(|n| n.memory_id == Some(pending))
+                .expect("pending decision extracted as a candidate");
+            assert_ne!(pending_node.provenance.review_state, ReviewState::Approved);
+            let approved_node = nodes
+                .iter()
+                .find(|n| n.memory_id == Some(approved))
+                .expect("approved decision extracted");
+            assert_eq!(approved_node.provenance.review_state, ReviewState::Approved);
+            let rejected_node = nodes
+                .iter()
+                .find(|n| n.memory_id == Some(rejected))
+                .expect("rejected constraint remains inspectable");
+            assert_ne!(rejected_node.provenance.review_state, ReviewState::Approved);
+            let revoked_node = nodes
+                .iter()
+                .find(|n| n.memory_id == Some(revoked))
+                .expect("revoked workflow remains inspectable");
+            assert_ne!(revoked_node.provenance.review_state, ReviewState::Approved);
+
+            let recalled = store.search("ledger retry identity", false, 8, 4)?;
+            assert!(recalled.iter().any(|n| n.memory_id == Some(approved)));
+            assert!(recalled.iter().all(|n| n.memory_id != Some(pending)));
+            assert!(recalled.iter().all(|n| n.memory_id != Some(rejected)));
+            assert!(
+                store
+                    .search("Revoked ledger workflow", false, 8, 4)?
+                    .iter()
+                    .all(|n| n.memory_id != Some(revoked))
+            );
+        }
+
+        memory.review(approved, Review::Revoke, "local", 5)?;
+        let store = KnowledgeStore::new(memory.connection(), memory.project())?;
+        assert!(
+            store
+                .search("Approved ledger retry identity", false, 8, 6)?
+                .iter()
+                .all(|n| n.memory_id != Some(approved)),
+            "revoking the source memory must drop the node from default recall"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn capability_realized_by_reaches_implementation() -> Result<()> {
         let dir = tempfile::tempdir()?;
         write_project(dir.path());

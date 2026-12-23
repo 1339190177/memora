@@ -149,6 +149,20 @@ impl MemoraService {
         ContextEngine::for_store(&self.store)
     }
 
+    pub fn inspect(
+        &self,
+        request: &ContextRequest,
+        now: i64,
+    ) -> Result<memora_context::RecallTrace> {
+        lifecycle::refresh(&self.store, now)?;
+        self.engine().inspect(request, now)
+    }
+
+    pub fn explain(&self, id: i64, now: i64) -> Result<memora_memory::Explanation> {
+        lifecycle::refresh(&self.store, now)?;
+        self.store.explain(id, now)
+    }
+
     pub fn context(&self, request: &ContextRequest, now: i64) -> Result<Context> {
         lifecycle::refresh(&self.store, now)?;
         let mut context = self.engine().recall(request, now)?;
@@ -172,11 +186,39 @@ impl MemoraService {
             .into_iter()
             .map(|item| serde_json::to_value(item).unwrap_or(serde_json::Value::Null))
             .collect();
+        context.demotions = self.recall_demotions(&context.selected, now)?;
         let head = hook::head_commit(self.project());
         for id in &context.selected {
             let _ = self.record_vitality(*id, surface, head.as_deref(), &request.task, now);
         }
         Ok(())
+    }
+
+    fn recall_demotions(
+        &self,
+        selected: &[i64],
+        now: i64,
+    ) -> Result<Vec<memora_context::RecallDemotion>> {
+        let mut demotions = Vec::new();
+        for id in selected {
+            let memory = self.store.explain(*id, now)?.memory;
+            let confirmed_at = memory.valid_from.unwrap_or(memory.observed_at);
+            let (demotion, health, _, _, reasons) = memora_memory::lifecycle::ranking_signals(
+                self.store.connection(),
+                *id,
+                confirmed_at,
+                now,
+            )?;
+            if demotion > 0 {
+                demotions.push(memora_context::RecallDemotion {
+                    id: *id,
+                    demotion,
+                    health,
+                    reasons,
+                });
+            }
+        }
+        Ok(demotions)
     }
 
     pub fn knowledge(&self) -> Result<KnowledgeStore<'_>> {

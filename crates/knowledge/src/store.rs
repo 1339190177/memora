@@ -632,52 +632,7 @@ impl<'a> KnowledgeStore<'a> {
     }
 
     fn memory_currently_valid(&self, memory_id: i64, now: i64) -> Result<bool> {
-        let has_supported: bool = self
-            .db
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE type='view' AND name='supported_memory'",
-                [],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        if has_supported {
-            let row = self.db.query_row(
-                "SELECT state, valid_until, sources, missing_support
-                 FROM supported_memory WHERE project=? AND id=?",
-                params![self.project, memory_id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<i64>>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, i64>(3)?,
-                    ))
-                },
-            );
-            return Ok(match row {
-                Ok((state, valid_until, sources, missing)) => {
-                    state == "active"
-                        && valid_until.is_none_or(|until| until > now)
-                        && sources > 0
-                        && missing == 0
-                }
-                Err(rusqlite::Error::QueryReturnedNoRows) => false,
-                Err(err) => return Err(err.into()),
-            });
-        }
-        let row = self.db.query_row(
-            "SELECT state, valid_until FROM memory WHERE project=? AND id=?",
-            params![self.project, memory_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
-        );
-        Ok(match row {
-            Ok((state, valid_until)) => {
-                state == "active" && valid_until.is_none_or(|until| until > now)
-            }
-            Err(rusqlite::Error::QueryReturnedNoRows) => false,
-            Err(err) => return Err(err.into()),
-        })
+        memora_memory::knowledge_read::currently_valid(self.db, self.project, memory_id, now)
     }
 
     /// A receipt pertains to one exact version, including its evidence.

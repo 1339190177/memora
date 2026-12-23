@@ -1840,7 +1840,17 @@ impl Server {
                 .filter(|e| e.live)
                 .map(|e| e.agent)
                 .collect();
-            Ok(serde_json::json!({"memory":e.memory,"agents":agents}))
+            Ok(serde_json::json!({
+                "memory": e.memory,
+                "agents": agents,
+                "lifecycle": e.lifecycle.as_ref().map(|snapshot| serde_json::json!({
+                    "health": snapshot.health,
+                    "vitality": snapshot.vitality,
+                    "drift": snapshot.drift,
+                    "demotion": snapshot.demotion,
+                    "reasons": snapshot.reasons,
+                })),
+            }))
         })
     }
     #[tool(

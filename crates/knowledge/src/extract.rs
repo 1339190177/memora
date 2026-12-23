@@ -506,71 +506,24 @@ fn read_crates(root: &Path, project: &str, extracted: &mut Extracted) -> Result<
 }
 
 fn read_memories(store: &KnowledgeStore<'_>, now: i64, extracted: &mut Extracted) -> Result<()> {
-    let db = store.connection();
-    let has_memory: bool = db
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory'",
-            [],
-            |_| Ok(true),
-        )
-        .optional()?
-        .unwrap_or(false);
-    if !has_memory {
-        return Ok(());
-    }
-    let has_supported: bool = db
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='view' AND name='supported_memory'",
-            [],
-            |_| Ok(true),
-        )
-        .optional()?
-        .unwrap_or(false);
-    let sql = if has_supported {
-        "SELECT m.id, m.kind, m.content, m.state, m.valid_until, m.sources, m.missing_support
-         FROM supported_memory m
-         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural','closed_negative')
-         ORDER BY m.id"
-    } else {
-        "SELECT m.id, m.kind, m.content, m.state, m.valid_until, 1, 0
-         FROM memory m
-         WHERE m.project=? AND m.kind IN ('decision','constraint','procedural','closed_negative')
-         ORDER BY m.id"
-    };
-    let mut stmt = db.prepare(sql)?;
-    let rows = stmt.query_map([store.project()], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, Option<i64>>(4)?,
-            r.get::<_, i64>(5)?,
-            r.get::<_, i64>(6)?,
-        ))
-    })?;
-    for row in rows {
-        let (id, kind, content, state, valid_until, sources, missing_support) = row?;
+    let memories =
+        memora_memory::knowledge_read::list_extractable(store.connection(), store.project())?;
+    for memory in memories {
+        let id = memory.id;
+        let kind = memora_memory::store::name(memory.kind);
+        let content = memory.content.clone();
         if memora_storage::sensitive(&content) {
             extracted.skipped_sensitive += 1;
             continue;
         }
         extracted.sources += 1;
-        let node_kind = match kind.as_str() {
-            "constraint" | "closed_negative" => NodeKind::Rule,
-            "procedural" => NodeKind::Workflow,
+        let node_kind = match memory.kind {
+            memora_memory::Kind::Constraint | memora_memory::Kind::ClosedNegative => NodeKind::Rule,
+            memora_memory::Kind::Procedural => NodeKind::Workflow,
             _ => NodeKind::Decision,
         };
-        let expired = valid_until.is_some_and(|until| until <= now);
-        let stale = sources == 0 || missing_support != 0;
-        let approved = state == "active" && !expired && !stale;
-        let effective = if expired {
-            "expired"
-        } else if stale && matches!(state.as_str(), "active" | "pending") {
-            "stale"
-        } else {
-            state.as_str()
-        };
+        let approved = memory.approved_for_knowledge(now);
+        let effective = memory.effective_state(now);
         let name = clip(&content, 80);
         let digest = content_digest(&[&id.to_string(), &kind, &content, effective]);
         let node = Node {

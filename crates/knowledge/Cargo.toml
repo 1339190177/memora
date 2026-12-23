@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+memora-memory = { path = "../memory" }
 memora-storage = { path = "../storage" }
 anyhow = "1"
 blake3 = "1"
@@ -17,6 +18,5 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
-memora-memory = { path = "../memory" }
 tempfile = "3"
 zip = { version = "2", default-features = false, features = ["deflate"] }

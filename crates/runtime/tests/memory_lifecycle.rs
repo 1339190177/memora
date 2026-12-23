@@ -50,15 +50,7 @@ fn vitality_and_drift_demote_recall_without_hiding_records() -> Result<()> {
     )?;
     let later = 12 + STALE_AFTER;
     service.record_vitality(fresh, "memory.recall", None, "retry bounded", later - 10)?;
-    let context = service.recall(&ContextRequest::new("retry bounded", 4096), later)?;
-    assert!(context.selected.contains(&fresh), "{context:?}");
-    assert!(
-        context.selected.first() == Some(&fresh) || context.selected.contains(&stale),
-        "{context:?}"
-    );
-    let trace = service
-        .engine()
-        .inspect(&ContextRequest::new("retry bounded", 4096), later)?;
+    let trace = service.inspect(&ContextRequest::new("retry bounded", 4096), later)?;
     let fresh_rank = trace
         .candidates
         .iter()
@@ -76,12 +68,39 @@ fn vitality_and_drift_demote_recall_without_hiding_records() -> Result<()> {
         .find(|item| item.id == stale)
         .expect("stale signal");
     assert!(stale_signal.signals.demotion > 0);
+    assert!(
+        stale_signal
+            .signals
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("vitality")),
+        "{:?}",
+        stale_signal.signals.reasons
+    );
+    let explained = service.explain(stale, later)?;
+    let lifecycle = explained.lifecycle.expect("demoted memory explanation");
+    assert!(lifecycle.demotion > 0, "{lifecycle:?}");
+    assert!(
+        lifecycle
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("vitality")),
+        "{lifecycle:?}"
+    );
+    let context = service.recall(&ContextRequest::new("retry bounded", 4096), later)?;
+    assert!(context.selected.contains(&fresh), "{context:?}");
+    assert!(context.selected.contains(&stale), "{context:?}");
+    assert!(
+        context
+            .demotions
+            .iter()
+            .any(|item| item.id == stale && item.demotion > 0 && !item.reasons.is_empty()),
+        "{context:?}"
+    );
 
     fs::remove_file(dir.path().join("retry.rs"))?;
     let _ = service.lifecycle_status(None, later)?;
-    let drifted = service
-        .engine()
-        .inspect(&ContextRequest::new("retry bounded", 4096), later)?;
+    let drifted = service.inspect(&ContextRequest::new("retry bounded", 4096), later)?;
     let drifted_fresh = drifted
         .candidates
         .iter()
@@ -276,6 +295,68 @@ fn reapproval_does_not_clear_unresolved_drift_review() -> Result<()> {
     assert_eq!(pending, 1);
     let sweep = service.lifecycle_sweep("local", 24)?;
     assert_eq!(sweep.reviews.len(), 1, "{sweep:?}");
+    Ok(())
+}
+
+#[test]
+fn explain_refreshes_lifecycle_after_drift_and_aging() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("retry.rs"), "fn retry() {}\n")?;
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(
+        &mut service,
+        "Keep explain current after locus drift and aging",
+        10,
+    )?;
+    service.bind_locus(
+        id,
+        &CodeLocus {
+            path: "retry.rs".into(),
+            symbol_name: "retry".into(),
+            ..Default::default()
+        },
+    )?;
+    let fresh = service.explain(id, 12)?;
+    assert!(
+        fresh
+            .lifecycle
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.demotion == 0),
+        "{fresh:?}"
+    );
+
+    fs::remove_file(dir.path().join("retry.rs"))?;
+    let drifted = service.explain(id, 12)?;
+    let drifted_lifecycle = drifted.lifecycle.expect("drifted explain");
+    assert!(drifted_lifecycle.demotion > 0, "{drifted_lifecycle:?}");
+    assert!(
+        drifted_lifecycle
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("drift") || reason.contains("missing")),
+        "{drifted_lifecycle:?}"
+    );
+
+    fs::write(dir.path().join("retry.rs"), "fn retry() {}\n")?;
+    service.bind_locus(
+        id,
+        &CodeLocus {
+            path: "retry.rs".into(),
+            symbol_name: "retry".into(),
+            ..Default::default()
+        },
+    )?;
+    let later = 12 + STALE_AFTER;
+    let aged = service.explain(id, later)?;
+    let aged_lifecycle = aged.lifecycle.expect("aged explain");
+    assert!(aged_lifecycle.demotion > 0, "{aged_lifecycle:?}");
+    assert!(
+        aged_lifecycle
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("vitality")),
+        "{aged_lifecycle:?}"
+    );
     Ok(())
 }
 

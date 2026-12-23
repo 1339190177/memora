@@ -22,6 +22,17 @@ pub struct Context {
     pub drift: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excerpts: Vec<MemoryExcerpt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub demotions: Vec<RecallDemotion>,
+}
+
+/// Demotion attached to a recalled memory so callers can see why ranking dropped.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecallDemotion {
+    pub id: i64,
+    pub demotion: i32,
+    pub health: String,
+    pub reasons: Vec<String>,
 }
 
 struct Included<'a> {
@@ -202,6 +213,7 @@ impl Context {
             bytes,
             drift: Vec::new(),
             excerpts,
+            demotions: Vec::new(),
         }
     }
 }

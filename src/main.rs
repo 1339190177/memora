@@ -1831,7 +1831,7 @@ fn main() -> Result<()> {
                 limit: None,
             };
             if trace {
-                output(service.engine().inspect(&request, t)?)
+                output(service.inspect(&request, t)?)
             } else {
                 output(service.context(&request, t)?)
             }
