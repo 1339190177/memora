@@ -6,15 +6,54 @@ use tree_sitter::{Node, Parser};
 
 pub(super) const TARGET: usize = 72;
 type Span = (usize, usize);
+pub(super) struct Condition {
+    pub owner: usize,
+    pub start: usize,
+    pub end: usize,
+    first: tree_sitter::Point,
+    last: tree_sitter::Point,
+}
+
+// Only a guaranteed transfer of control can guard a subsequent sibling.
+// Walk through the final statement of a block, never into a nested branch.
+fn exits(mut n: Node<'_>) -> bool {
+    loop {
+        match n.kind() {
+            "return_statement"
+            | "return_expression"
+            | "throw_statement"
+            | "raise_statement"
+            | "break_statement"
+            | "break_expression"
+            | "continue_statement"
+            | "continue_expression" => return true,
+            "block" | "statement_block" | "compound_statement" | "expression_statement" => {
+                let Some(last) = n
+                    .named_children(&mut n.walk())
+                    .filter(|c| !c.is_extra())
+                    .last()
+                else {
+                    return false;
+                };
+                n = last;
+            }
+            _ => return false,
+        }
+    }
+}
+
 pub(in crate::navigation) struct Layout {
     pub(super) statements: Vec<statements::Statement>,
     pub(super) chunks: Vec<Span>,
     pub(super) links: Vec<(usize, usize)>,
     pub(super) prefix: Vec<usize>,
-    pub(super) bindings: Vec<(usize, usize, usize)>,
-    pub(super) conditions: Vec<(usize, usize, usize)>,
+    pub(super) bindings: Vec<(usize, usize, usize, usize, bool)>,
+    pub(super) conditions: Vec<Condition>,
     pub(super) identifiers: Vec<(usize, usize, usize)>,
     pub(super) guards: Vec<(usize, usize)>,
+    pub(super) initializers: HashMap<(String, String), Vec<usize>>,
+    pub(super) tuples: HashMap<(String, usize), String>,
+    pub(super) projections: HashMap<usize, usize>,
     pub(super) comments: Vec<bool>,
 }
 #[derive(Default)]
@@ -36,9 +75,12 @@ impl Layouts {
         cache.push_front((f.path.clone(), f.hash.clone(), layout.clone()));
         let mut units = 0;
         cache.retain(|(_, _, l)| {
-            units += 3 * (l.bindings.len() + l.identifiers.len())
+            units += l.tuples.len() * 7
+                + l.projections.len() * 2
+                + 5 * l.bindings.len()
+                + 3 * l.identifiers.len()
                 + 2 * l.guards.len()
-                + 3 * l.conditions.len()
+                + 6 * l.conditions.len()
                 + 4 * l.statements.len()
                 + l.prefix.len()
                 + 2 * (l.chunks.len() + l.links.len());
@@ -60,6 +102,9 @@ impl Layout {
             conditions: vec![],
             identifiers: vec![],
             guards: vec![],
+            initializers: HashMap::new(),
+            tuples: HashMap::new(),
+            projections: HashMap::new(),
             comments: vec![false; f.lines.len()],
         };
         for line in &f.lines {
@@ -86,6 +131,39 @@ impl Layout {
                 } else {
                     parent
                 };
+                if n.kind() == "struct_item"
+                    && let Some(name) = n.child_by_field_name("name")
+                    && let Some(body) = n
+                        .child_by_field_name("body")
+                        .filter(|b| b.kind() == "ordered_field_declaration_list")
+                {
+                    let owner = &src[name.byte_range()];
+                    for (i, ty) in body
+                        .children_by_field_name("type", &mut body.walk())
+                        .enumerate()
+                    {
+                        if ty.kind() == "type_identifier" {
+                            out.tuples
+                                .insert((owner.to_owned(), i), src[ty.byte_range()].to_owned());
+                        }
+                    }
+                }
+                if n.kind() == "call_expression"
+                    && let Some(receiver) = n
+                        .child_by_field_name("function")
+                        .and_then(|call| call.child_by_field_name("value"))
+                    && receiver
+                        .child_by_field_name("value")
+                        .is_some_and(|v| v.kind() == "self")
+                    && let Some(field) = receiver.child_by_field_name("field")
+                    && let Ok(idx) = src[field.byte_range()].parse::<usize>()
+                {
+                    let line = n.start_position().row + 1;
+                    out.projections
+                        .entry(line)
+                        .and_modify(|old| *old = usize::MAX)
+                        .or_insert(idx);
+                }
                 if owner != 0
                     && let Some(stmt) = statements::Statement::read(n, owner)
                 {
@@ -102,7 +180,27 @@ impl Layout {
                     let a = target.start_position();
                     let b = target.end_position();
                     if a.row == b.row {
-                        out.bindings.push((a.row + 1, a.column, b.column));
+                        if n.kind() == "field_initializer"
+                            && let Some(ty) = n
+                                .parent()
+                                .and_then(|x| x.parent())
+                                .and_then(|x| x.child_by_field_name("name"))
+                        {
+                            out.initializers
+                                .entry((
+                                    src[ty.byte_range()].to_owned(),
+                                    src[target.byte_range()].to_owned(),
+                                ))
+                                .or_default()
+                                .push(a.row + 1);
+                        }
+                        out.bindings.push((
+                            a.row + 1,
+                            a.column,
+                            b.column,
+                            owner,
+                            n.kind() == "field_initializer",
+                        ));
                     }
                 }
                 if owner != 0
@@ -123,10 +221,19 @@ impl Layout {
                     let start = n.start_position().row + 1;
                     let end = n.end_position().row + 1;
                     let stop = condition.end_position().row + 1;
-                    if end <= f.lines.len() && out.cost(start, end) <= TARGET {
-                        out.conditions.push((start, stop, end));
-                    } else if stop <= f.lines.len() && out.cost(start, stop) <= TARGET {
-                        out.conditions.push((start, stop, stop));
+                    if stop <= f.lines.len() && out.cost(start, stop) <= TARGET {
+                        let end = if end <= f.lines.len() && out.cost(start, end) <= TARGET {
+                            end
+                        } else {
+                            stop
+                        };
+                        out.conditions.push(Condition {
+                            owner,
+                            start,
+                            end,
+                            first: condition.start_position(),
+                            last: condition.end_position(),
+                        });
                     }
                     if stop > start && stop <= f.lines.len() && out.cost(start, stop) <= TARGET {
                         out.guards.push((start, stop));
@@ -135,9 +242,58 @@ impl Layout {
                         .parent()
                         .filter(|p| p.kind() == "expression_statement")
                         .unwrap_or(n);
-                    if let Some(next) = stmt.next_named_sibling().filter(|c| !c.is_extra()) {
+                    if matches!(n.kind(), "if_statement" | "if_expression")
+                        && n.child_by_field_name("alternative").is_none()
+                        && let Some(body) = n.child_by_field_name("consequence")
+                        && let Some(next) = std::iter::successors(stmt.next_named_sibling(), |c| {
+                            c.next_named_sibling()
+                        })
+                        .find(|c| !c.is_extra() && !c.kind().contains("comment"))
+                    {
                         let line = next.start_position().row + 1;
-                        if line > end && line <= f.lines.len() && out.cost(start, line) <= TARGET {
+                        // A branch that assigns a value consumed immediately
+                        // afterwards also controls the result.
+                        let assigned = body
+                            .named_children(&mut body.walk())
+                            .filter_map(|stmt| {
+                                let assign = if stmt.kind() == "expression_statement" {
+                                    stmt.named_child(0)?
+                                } else {
+                                    stmt
+                                };
+                                let lhs = assign.child_by_field_name("left")?;
+                                (lhs.kind() == "identifier").then(|| &src[lhs.byte_range()])
+                            })
+                            .collect::<HashSet<_>>();
+                        let feeds = if assigned.is_empty()
+                            || line > f.lines.len()
+                            || out.cost(start, line) > TARGET
+                        {
+                            false
+                        } else {
+                            let mut stack = vec![next];
+                            let mut found = false;
+                            while let Some(node) = stack.pop() {
+                                if node.start_position().row + 1 != line
+                                    || crate::parse::function_boundary(node)
+                                {
+                                    continue;
+                                }
+                                if node.kind() == "identifier"
+                                    && assigned.contains(&src[node.byte_range()])
+                                {
+                                    found = true;
+                                    break;
+                                }
+                                stack.extend(node.named_children(&mut node.walk()));
+                            }
+                            found
+                        };
+                        if (feeds || exits(body))
+                            && line > end
+                            && line <= f.lines.len()
+                            && out.cost(start, line) <= TARGET
+                        {
                             out.guards.push((start, line));
                         }
                     }
@@ -172,6 +328,22 @@ impl Layout {
             out.fallback(1, f.lines.len());
         }
         out
+    }
+
+    pub(super) fn inputs<'a>(
+        &'a self,
+        f: &'a File,
+        condition: &'a Condition,
+    ) -> impl Iterator<Item = &'a str> {
+        let first = condition.first;
+        let last = condition.last;
+        let i = self
+            .identifiers
+            .partition_point(|&(n, a, _)| (n, a) < (first.row + 1, first.column));
+        self.identifiers[i..]
+            .iter()
+            .take_while(move |&&(n, _, b)| (n, b) <= (last.row + 1, last.column))
+            .filter_map(|&(n, a, b)| f.lines.get(n - 1)?.get(a..b))
     }
 
     pub(super) fn names<'a>(
@@ -262,13 +434,33 @@ mod tests {
         let f=File{path:"sample.py".into(),hash:String::new(),lines:
             "def handle(job, flag):\n    if job.ready and flag:\n        send('other')\n    return job\n".lines().map(str::to_owned).collect()};
         let tree = Layout::new(&f);
-        assert_eq!(tree.conditions, [(2, 2, 3)]);
-        assert_eq!(tree.guards, [(2, 4)]);
+        assert_eq!(tree.conditions[0].end, 3);
+        assert!(tree.guards.is_empty());
         assert_eq!(
-            tree.names(&f, 2, 2).collect::<Vec<_>>(),
+            tree.inputs(&f, &tree.conditions[0]).collect::<Vec<_>>(),
             ["job", "ready", "flag"]
         );
         assert_eq!(tree.names(&f, 3, 3).collect::<Vec<_>>(), ["send"]);
+    }
+
+    #[test]
+    fn inline_body_and_ordinary_branches_do_not_vote_as_guards() {
+        let f = File {
+            path: "a.py".into(),
+            hash: String::new(),
+            lines: "def run(ok):\n    if ok: send(payload)\n    return 1"
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+        };
+        let l = Layout::new(&f);
+        assert_eq!(l.inputs(&f, &l.conditions[0]).collect::<Vec<_>>(), ["ok"]);
+        assert!(l.guards.is_empty());
+        let l = layout(
+            "def run(ok):\n    if not ok:\n        # bail\n        return\n    # continue\n    send()",
+            "a.py",
+        );
+        assert_eq!(l.guards, [(2, 6)]);
     }
 
     #[test]
@@ -279,7 +471,7 @@ mod tests {
         let mut names = tree
             .bindings
             .iter()
-            .map(|&(n, a, b)| &lines[n - 1][a..b])
+            .map(|&(n, a, b, ..)| &lines[n - 1][a..b])
             .collect::<Vec<_>>();
         names.sort();
         assert_eq!(names, ["résumé", "total"]);
@@ -289,7 +481,7 @@ mod tests {
     fn multiline_conditions_and_following_functions_stay_separate() {
         let src = "def done(task):\n    if (task.started\n        and task.finished):\n        return True\ndef later():\n    unrelated()";
         let tree = layout(src, "sample.py");
-        assert_eq!(tree.conditions, [(2, 3, 4)]);
+        assert_eq!(tree.conditions[0].end, 4);
         assert_eq!(tree.guards, [(2, 3)]);
     }
 

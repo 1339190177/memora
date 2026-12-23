@@ -1,39 +1,39 @@
-//! Follow a property from a forwarding method to the site which consumes
-//! it. Both files must already have passed the plan's visibility checks.
-//! No edges inferred by name are persisted or exposed as resolved calls.
-use super::{candidates::Seed, *};
+//! Resolve forwarding within verified sources only. The graph's symbol ID
+//! wins over spelling, including when the resolved destination isn't visible.
+use super::{
+    candidates::{Facts, Seed},
+    *,
+};
 
-const LINKS: &str = "
-SELECT s.name, s.qualified, c.line, t.qualified, target.path, target.digest,
-       r.name, r.kind, r.line, s.id
-FROM code_file f
-JOIN code_symbol s ON s.file=f.id
-JOIN code_call c ON c.caller=s.id AND c.name=s.name
-JOIN code_symbol t ON t.id=c.target AND t.name=c.name
-JOIN code_file target ON target.id=t.file
-JOIN code_rel r ON r.src=t.id AND r.kind IN ('READS_FIELD','WRITES_FIELD')
-WHERE f.project=?1 AND f.path=?2 AND f.digest=?3 AND target.project=f.project
-AND t.id!=s.id AND c.forwarded IS NULL AND c.declared IS NULL
-AND s.is_test=0 AND t.is_test=0
-ORDER BY s.id,c.line,r.line,r.name";
-
-// Same-name field reads are potential accessors. A call with the same
-// name on the same line is also evidence of an option passed downstream.
-const READS: &str = "
-SELECT s.name,s.first_line,s.last_line,r.name,r.line,
-    EXISTS (SELECT 1 FROM code_call c WHERE c.caller=s.id AND c.line=r.line AND c.name=r.name)
+const CALLS: &str = "
+SELECT s.id,s.qualified,s.first_line,s.last_line,c.line,c.name,c.target,c.confidence,c.resolution,
+       t.qualified,tf.path,tf.digest,t.first_line,t.last_line,c.receiver
 FROM code_file f JOIN code_symbol s ON s.file=f.id
-JOIN code_rel r ON r.src=s.id AND r.kind='READS_FIELD'
+JOIN code_call c ON c.caller=s.id
+LEFT JOIN code_symbol t ON t.id=c.target AND t.is_test=0
+LEFT JOIN code_file tf ON tf.id=t.file AND tf.project=f.project
+WHERE f.project=?1 AND f.path=?2 AND f.digest=?3
+AND c.forwarded IS NULL AND c.declared IS NULL
+ORDER BY s.id,c.line,c.col";
+
+const FIELDS: &str = "
+SELECT s.id,s.qualified,s.first_line,s.last_line,r.name,r.line,r.kind,r.target,r.confidence, EXISTS (SELECT 1 FROM code_call c WHERE c.caller=s.id AND c.line=r.line AND c.name=r.name)
+FROM code_file f JOIN code_symbol s ON s.file=f.id
+JOIN code_rel r ON r.src=s.id AND r.kind IN ('READS_FIELD','WRITES_FIELD')
 WHERE f.project=?1 AND f.path=?2 AND f.digest=?3 AND s.is_test=0
-AND s.kind='function' AND (s.name=r.name OR EXISTS (
- SELECT 1 FROM code_call c WHERE c.caller=s.id AND c.line=r.line AND c.name=r.name))
 ORDER BY s.id,r.line,r.name";
 
-fn related_names(a: &str, b: &str) -> bool {
-    let left = crate::search::terms(a);
-    let right = crate::search::terms(b);
-    left.split_whitespace()
-        .any(|part| right.split_whitespace().any(|s| s == part))
+fn split(s: &str) -> (&str, &str) {
+    s.rsplit_once("::").unwrap_or(("", s))
+}
+
+struct Site {
+    file: usize,
+    line: usize,
+    scope: usize,
+    caller: i64,
+    confidence: f32,
+    support: [f32; 2],
 }
 
 impl Plan {
@@ -44,270 +44,421 @@ impl Plan {
         q: &str,
         layouts: &Layouts,
     ) -> Result<()> {
-        let search = seeds.iter().filter(|s| s.origin == Origin::Search);
-        let Some(top) = search.clone().next() else {
-            return Ok(());
-        };
-        let direct: HashSet<_> = search
-            .clone()
-            .map(|s| (s.file, s.symbol.as_str()))
-            .collect();
-        let mut calls = index.db.prepare_cached(
-            "
-            SELECT c.name,c.target FROM code_file f JOIN code_symbol s ON s.file=f.id
-            JOIN code_call c ON c.caller=s.id
-            WHERE f.project=? AND f.path=? AND f.digest=? AND s.name=?
-            AND c.line BETWEEN ? AND ? ORDER BY c.line,c.col",
-        )?;
-        let mut called = HashSet::new();
-        let mut roots = HashSet::new();
+        let mut hits = HashMap::<(usize, &str), Vec<&Seed>>::new();
         let mut files = BTreeSet::new();
-        for (rank, s) in search.enumerate() {
-            files.insert(s.file);
-            let f = &self.files[s.file];
-            let mut rows = calls.query(params![
-                self.project,
-                f.path,
-                f.hash,
-                s.symbol,
-                s.start as i64,
-                s.end as i64
-            ])?;
-            while let Some(row) = rows.next()? {
-                called.insert(row.get::<_, String>(0)?);
-                if rank == 0
-                    && let Some(id) = row.get::<_, Option<i64>>(1)?
-                {
-                    roots.insert(id);
-                }
-            }
+        for seed in seeds.iter().filter(|s| s.origin == Origin::Search) {
+            hits.entry((seed.file, &seed.symbol))
+                .or_default()
+                .push(seed);
+            files.insert(seed.file);
         }
+        if files.is_empty() {
+            return Ok(());
+        }
+        // Calibrate each hit from its own verified definition excerpts.
+        // Alternative windows into that definition cast a single vote.
+        let mut excerpts = HashMap::<(usize, &str), Vec<&Evidence>>::new();
+        for e in self.items.iter().filter(|e| e.origin == Origin::Search) {
+            excerpts.entry((e.file, &e.symbol)).or_default().push(e);
+        }
+        let support = |file, name: &str, start: usize, end: usize| {
+            hits.get(&(file, name))
+                .into_iter()
+                .flatten()
+                .filter(|s| s.start >= start && s.end <= end)
+                .map(|s| s.score)
+                .chain(
+                    excerpts
+                        .get(&(file, name))
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e.start >= start && e.end <= end)
+                        .map(|e| e.score),
+                )
+                .fold(0., f32::max)
+        };
         let prose = crate::search::affirmative_prose(q);
         let explicit: HashSet<_> = prose
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|w| !w.is_empty())
             .collect();
-        let upper = self
-            .items
+        let mentioned = |name: &str| explicit.contains(name.to_ascii_lowercase().as_str());
+        let paths = self
+            .files
             .iter()
-            .filter(|e| e.origin != Origin::Explicit && e.score.is_finite())
-            .map(|e| e.score)
-            .fold(top.score, f32::max);
-        let mut links = index.db.prepare_cached(LINKS)?;
-        let mut reads = index.db.prepare_cached(READS)?;
-        let mut joint = index.db.prepare_cached(
+            .enumerate()
+            .map(|(i, f)| ((f.path.as_str(), f.hash.as_str()), i))
+            .collect::<HashMap<_, _>>();
+        let mut facts = Facts::default();
+        let mut calls = index.db.prepare_cached(CALLS)?;
+        let mut fields = index.db.prepare_cached(FIELDS)?;
+        let mut edges = HashMap::<i64, Vec<Site>>::new();
+        let mut receivers = HashSet::new();
+        let mut incoming = HashMap::<i64, f32>::new();
+        let mut targets = files.clone();
+        let weight = |file: usize, name: &str| {
+            hits.get(&(file, name))
+                .into_iter()
+                .flatten()
+                .map(|s| s.score)
+                .fold(0., f32::max)
+        };
+        let mut lookup = index.db.prepare_cached(
             "
-          SELECT s.id, a.name, a.line
-          FROM code_file f JOIN code_symbol s ON s.file=f.id
-          JOIN code_rel a ON a.src=s.id AND a.kind='READS_FIELD'
-          WHERE f.project=?1 AND f.path=?2 AND f.digest=?3 AND s.is_test=0
-          ORDER BY s.id,a.line,a.name",
+            SELECT s.id,f.path,f.digest FROM code_symbol s JOIN code_file f ON s.file=f.id
+            WHERE s.name=? AND s.qualified=? AND s.kind='function' AND s.is_test=0 AND f.project=?
+            LIMIT 2",
         )?;
-        let mut edges = index.db.prepare_cached(
+        let mut tuple_calls = Vec::new();
+        let mut evidence = HashMap::<i64, f32>::new();
+        let mut receiver_fields = HashMap::<(i64, usize), f32>::new();
+        let mut resolved_sites = HashMap::<i64, Vec<(usize, usize, usize, f32)>>::new();
+        let mut data = index.db.prepare_cached(
             "
-            SELECT s.qualified, s.name, t.name, c.line
+            SELECT s.id,s.name,s.first_line,s.last_line,r.line,t.name,t.first_line,t.last_line
             FROM code_file f JOIN code_symbol s ON s.file=f.id
-            JOIN code_call c ON c.caller=s.id JOIN code_symbol t ON t.id=c.target
-            WHERE f.project=? AND f.path=? AND f.digest=? AND t.file=f.id AND t.id!=s.id
-            AND s.is_test=0 AND t.is_test=0 AND c.forwarded IS NULL AND c.declared IS NULL
-            ORDER BY s.id,c.line,t.id",
+            LEFT JOIN code_rel r ON r.src=s.id AND r.kind='READS_FIELD'
+            LEFT JOIN code_symbol t ON t.id=r.target AND t.file=s.file
+            WHERE f.project=? AND f.path=? AND f.digest=? AND s.is_test=0",
         )?;
-        let mut wrapped = index.db.prepare_cached(
-            "
-          SELECT s.qualified,t.name,c.line,d.line FROM code_file f
-          JOIN code_symbol s ON s.file=f.id
-          JOIN code_call c ON c.caller=s.id
-          JOIN code_symbol t ON c.target=t.id AND t.file=f.id AND t.id!=s.id
-          JOIN code_call d ON d.caller=t.id AND d.name=t.name AND d.receiver!=''
-          WHERE f.project=? AND f.path=? AND f.digest=? AND s.is_test=0 AND t.is_test=0
-          ORDER BY s.id,t.id,c.line,d.line",
-        )?;
-        let mut offers = Vec::new();
-        let mut accessors = HashMap::new();
+        for &file in &files {
+            let src = &self.files[file];
+            let mut rows = data.query(params![self.project, src.path, src.hash])?;
+            while let Some(row) = rows.next()? {
+                let id = row.get::<_, i64>(0)?;
+                let score = support(
+                    file,
+                    row.get_ref(1)?.as_str()?,
+                    row.get::<_, u32>(2)? as usize,
+                    row.get::<_, u32>(3)? as usize,
+                );
+                if score > 0. {
+                    evidence.insert(id, score);
+                }
+                if let Some(name) = row.get_ref(5)?.as_str_or_null()? {
+                    let score = support(
+                        file,
+                        name,
+                        row.get::<_, u32>(6)? as usize,
+                        row.get::<_, u32>(7)? as usize,
+                    );
+                    if score > 0. {
+                        let v = receiver_fields
+                            .entry((id, row.get::<_, u32>(4)? as usize))
+                            .or_default();
+                        *v = v.max(score);
+                    }
+                }
+            }
+        }
         for file in files {
             let src = &self.files[file];
-            if file == top.file {
-                let mut rows = wrapped.query(params![self.project, src.path, src.hash])?;
-                while let Some(row) = rows.next()? {
-                    let Some((_owner, _)) = row.get_ref(0)?.as_str()?.rsplit_once("::") else {
-                        continue;
-                    };
-                    let name = row.get_ref(1)?.as_str()?;
-                    if !direct.iter().any(|&(i, n)| i != file && n == name)
-                        || !related_names(name, &top.symbol)
-                    {
-                        continue;
-                    }
-                    for k in [2, 3] {
-                        let start = row.get::<_, u32>(k)? as usize;
-                        let end = if k == 2 {
-                            structural::guard_end(layouts, src, start)
-                        } else {
-                            start
-                        };
-                        offers.push(Seed {
-                            file,
-                            start,
-                            end,
-                            symbol: name.into(),
-                            origin: Origin::Companion,
-                            role: Role::Call,
-                            confidence: 1.,
-                            score: upper,
-                        });
-                    }
-                }
-            }
-            let mut rows = edges.query(params![self.project, src.path, src.hash])?;
+            let mut rows = calls.query(params![self.project, src.path, src.hash])?;
             while let Some(row) = rows.next()? {
-                let Some((owner, _)) = row.get_ref(0)?.as_str()?.rsplit_once("::") else {
+                let id = row.get::<_, i64>(0)?;
+                let (owner, name) = split(row.get_ref(1)?.as_str()?);
+                let scope = row.get::<_, u32>(2)? as usize;
+                let line = row.get::<_, u32>(4)? as usize;
+                let callee = row.get_ref(5)?.as_str()?;
+                let a = support(file, name, scope, row.get::<_, u32>(3)? as usize);
+                let Some(target) = row.get::<_, Option<i64>>(6)? else {
+                    if !owner.is_empty()
+                        && (a > 0.
+                            || weight(file, owner) > 0.
+                            || name == callee && hits.keys().any(|&(f, n)| f != file && n == name))
+                        && row.get_ref(14)?.as_str()? == "*"
+                        && let Some(ty) = structural::tuple_receiver(layouts, src, owner, line)
+                    {
+                        let mut found = lookup.query(params![
+                            callee,
+                            format!("{ty}::{callee}"),
+                            self.project
+                        ])?;
+                        if let Some(t) = found.next()?
+                            && let Some(&dest) =
+                                paths.get(&(t.get_ref(1)?.as_str()?, t.get_ref(2)?.as_str()?))
+                        {
+                            let target = t.get::<_, i64>(0)?;
+                            if found.next()?.is_none() && target != id {
+                                let class = weight(file, owner).hypot(weight(dest, &ty));
+                                receivers.insert(target);
+                                let b = evidence.get(&target).copied().unwrap_or_default();
+                                if a > 0. || b > 0. && class > 0. {
+                                    targets.insert(dest);
+                                    tuple_calls.push((
+                                        file,
+                                        scope,
+                                        line,
+                                        id,
+                                        callee.to_owned(),
+                                        [a.max(weight(dest, &ty)), b.max(weight(file, owner))],
+                                    ));
+                                    edges.entry(target).or_default().push(Site {
+                                        file,
+                                        line,
+                                        scope,
+                                        caller: id,
+                                        confidence: 1.,
+                                        support: [a, b.hypot(class)],
+                                    });
+                                }
+                            }
+                        }
+                    }
                     continue;
                 };
-                let caller = row.get_ref(1)?.as_str()?;
-                let callee = row.get_ref(2)?.as_str()?;
-                let line = row.get::<_, u32>(3)? as usize;
-                if !direct.contains(&(file, caller)) || !direct.contains(&(file, callee)) {
+                if target == id || row.get_ref(10)?.as_str_or_null()?.is_none() {
                     continue;
                 }
-                let parts = crate::search::terms(owner);
-                let name = crate::search::terms(callee);
-                if parts.split_whitespace().any(|w| explicit.contains(w))
-                    && name.split_whitespace().any(|w| explicit.contains(w))
-                {
-                    offers.push(Seed {
-                        file,
-                        start: line,
-                        end: line,
-                        symbol: callee.into(),
-                        origin: Origin::Companion,
-                        role: Role::Call,
-                        confidence: 1.,
-                        score: upper,
-                    });
-                }
-            }
-            let mut rows = links.query(params![self.project, src.path, src.hash])?;
-            while let Some(row) = rows.next()? {
-                let path = row.get_ref(4)?.as_str()?;
-                let digest = row.get_ref(5)?.as_str()?;
-                let Some(dest) = self
-                    .files
-                    .iter()
-                    .position(|f| f.path == path && f.hash == digest)
+                let Some(&dest) =
+                    paths.get(&(row.get_ref(10)?.as_str()?, row.get_ref(11)?.as_str()?))
                 else {
                     continue;
                 };
-                let name = row.get_ref(0)?.as_str()?;
-                let field = row.get_ref(6)?.as_str()?;
-                let owner = |column| -> Result<Option<&str>> {
-                    Ok(row
-                        .get_ref(column)?
-                        .as_str()?
-                        .rsplit_once("::")
-                        .map(|p| p.0))
-                };
-                let owners = owner(1)?.zip(owner(3)?).is_some_and(|(a, b)| {
-                    a != b
-                        && explicit.contains(a.to_ascii_lowercase().as_str())
-                        && explicit.contains(b.to_ascii_lowercase().as_str())
-                });
-                let rooted = roots.contains(&row.get::<_, i64>(9)?);
-                let property =
-                    direct.contains(&(dest, field)) && field != name && related_names(name, field);
-                if !(owners && name == field
-                    || property
-                    || rooted && name != field && related_names(name, field))
+                let confidence = row.get::<_, Option<f32>>(7)?.unwrap_or_default();
+                if crate::relation_provenance(
+                    row.get_ref(8)?.as_str_or_null()?,
+                    Some(confidence.into()),
+                ) == crate::Provenance::Ambiguous
                 {
                     continue;
                 }
-                let score = if rooted { upper } else { top.score };
-                let role = if row.get_ref(7)?.as_str()? == "WRITES_FIELD" {
+                let (other, method) = split(row.get_ref(9)?.as_str()?);
+                let b = support(
+                    dest,
+                    method,
+                    row.get::<_, u32>(12)? as usize,
+                    row.get::<_, u32>(13)? as usize,
+                );
+                resolved_sites
+                    .entry(target)
+                    .or_default()
+                    .push((file, scope, line, confidence));
+                if a > 0. {
+                    let v = incoming.entry(target).or_default();
+                    *v = v.max(a * confidence);
+                }
+                if file == dest && a > 0. && b > 0. && !owner.is_empty() {
+                    let matches = |s: &str| {
+                        crate::search::terms(s)
+                            .split_whitespace()
+                            .any(|w| explicit.contains(w))
+                    };
+                    if matches(owner) && matches(callee) {
+                        facts.record(
+                            scope,
+                            Seed {
+                                file,
+                                start: line,
+                                end: line,
+                                role: Role::Call,
+                                symbol: callee.into(),
+                                score: 0.,
+                                confidence,
+                                origin: Origin::Companion,
+                            },
+                            [a, b],
+                        );
+                    }
+                }
+                if method != callee {
+                    continue;
+                }
+                let owners = owner != other && mentioned(owner) && mentioned(other);
+                if a > 0. || b > 0. || owners || name == callee {
+                    targets.insert(dest);
+                    let support = if owners {
+                        // Both type names can be hits even if neither method is.
+                        let class = |i, n: &str| {
+                            hits.get(&(i, n))
+                                .into_iter()
+                                .flatten()
+                                .map(|s| s.score)
+                                .fold(0., f32::max)
+                        };
+                        [a.max(class(file, owner)), b.max(class(dest, other))]
+                    } else {
+                        [a, b]
+                    };
+                    edges.entry(target).or_default().push(Site {
+                        file,
+                        line,
+                        scope,
+                        caller: id,
+                        confidence,
+                        support,
+                    });
+                }
+            }
+        }
+        for (file, scope, line, id, method, pair) in tuple_calls {
+            if let Some(sites) = resolved_sites.get(&id) {
+                for &(i, caller, n, confidence) in sites {
+                    if i != file {
+                        continue;
+                    }
+                    let end = structural::guard_end(layouts, &self.files[i], n);
+                    if end == n {
+                        continue;
+                    }
+                    for (scope, start, end) in [(scope, line, line), (caller, n, end)] {
+                        facts.record(
+                            scope,
+                            Seed {
+                                file,
+                                start,
+                                end,
+                                role: Role::Call,
+                                symbol: method.clone(),
+                                score: 0.,
+                                confidence,
+                                origin: Origin::Companion,
+                            },
+                            pair,
+                        );
+                    }
+                }
+            }
+        }
+        for file in targets {
+            let src = &self.files[file];
+            let mut rows = fields.query(params![self.project, src.path, src.hash])?;
+            while let Some(row) = rows.next()? {
+                let id = row.get::<_, i64>(0)?;
+                let (_, method) = split(row.get_ref(1)?.as_str()?);
+                let scope = row.get::<_, u32>(2)? as usize;
+                let end = row.get::<_, u32>(3)? as usize;
+                let field = row.get_ref(4)?.as_str()?;
+                let line = row.get::<_, u32>(5)? as usize;
+                let role = if row.get_ref(6)?.as_str()? == "WRITES_FIELD" {
                     Role::Write
                 } else {
                     Role::Read
                 };
-                for (file, start, role) in [
-                    (file, row.get::<_, i64>(2)? as usize, Role::Call),
-                    (dest, row.get::<_, i64>(8)? as usize, role),
-                ] {
-                    offers.push(Seed {
-                        file,
-                        start,
-                        end: start,
-                        symbol: name.into(),
-                        origin: Origin::Companion,
-                        role,
-                        confidence: 1.,
-                        score,
-                    });
-                }
-            }
-            let mut rows = joint.query(params![self.project, src.path, src.hash])?;
-            // Group by statement, without the quadratic self join on fields.
-            let mut previous: Option<(i64, usize, Option<String>)> = None;
-            while let Some(row) = rows.next()? {
-                let name = row.get_ref(1)?.as_str()?;
-                if !direct.contains(&(file, name)) {
-                    continue;
-                }
-                let id = row.get::<_, i64>(0)?;
-                let start = row.get::<_, u32>(2)? as usize;
-                if let Some((last, line, first)) = &previous
-                    && *last == id
-                    && *line == start
-                {
-                    if let Some(symbol) = first.clone() {
-                        offers.push(Seed {
+                let field_hit = row
+                    .get::<_, Option<i64>>(7)?
+                    .and_then(|id| evidence.get(&id).copied())
+                    .unwrap_or_default();
+                if row.get::<_, bool>(9)? && field_hit > 0. {
+                    facts.record(
+                        scope,
+                        Seed {
                             file,
-                            start,
-                            end: start,
-                            symbol,
-                            role: Role::Read,
+                            start: line,
+                            end: line,
+                            role,
+                            symbol: field.into(),
+                            score: 0.,
+                            confidence: row.get::<_, Option<f32>>(8)?.unwrap_or_default(),
                             origin: Origin::Companion,
-                            confidence: 1.,
-                            score: upper,
-                        });
-                        previous = Some((id, start, None));
+                        },
+                        [
+                            field_hit,
+                            weight(file, method)
+                                .max(weight(file, split(row.get_ref(1)?.as_str()?).0)),
+                        ],
+                    );
+                }
+                for edge in edges.get(&id).into_iter().flatten() {
+                    let mut pair = edge.support;
+                    let root = *incoming.get(&edge.caller).unwrap_or(&0.);
+                    let receiver = *receiver_fields
+                        .get(&(edge.caller, edge.line))
+                        .unwrap_or(&0.);
+                    pair[0] = pair[0].max(root).max(receiver);
+                    pair[1] = pair[1].max(field_hit);
+                    if method != field
+                        && !crate::search::terms(method).split_whitespace().any(|w| {
+                            crate::search::terms(field)
+                                .split_whitespace()
+                                .any(|s| s == w)
+                        })
+                    {
+                        continue;
                     }
-                } else {
-                    previous = Some((id, start, Some(name.to_owned())));
+                    if method != field && root > 0. && pair[1] == 0. {
+                        // The hit calling this wrapper corroborates the matching
+                        // field, even if the field itself was not indexed as a hit.
+                        let parts = crate::search::terms(field);
+                        let terms = parts.split_whitespace().collect::<HashSet<_>>();
+                        pair[1] = hits
+                            .iter()
+                            .filter(|((i, n), _)| *i == file && *n != field)
+                            .map(|((_, n), v)| {
+                                let parts = crate::search::terms(n);
+                                let words = parts.split_whitespace().collect::<HashSet<_>>();
+                                let similarity = terms.intersection(&words).count() as f32
+                                    / terms.union(&words).count().max(1) as f32;
+                                similarity * v.iter().map(|s| s.score).fold(0., f32::max)
+                            })
+                            .fold(0., f32::max);
+                    }
+                    if method != field && pair.contains(&0.) {
+                        continue;
+                    }
+                    let seed = Seed {
+                        file,
+                        start: line,
+                        end: line,
+                        role,
+                        symbol: field.into(),
+                        confidence: edge.confidence,
+                        origin: Origin::Companion,
+                        score: 0.,
+                    };
+                    if method == field && role == Role::Read {
+                        if receivers.contains(&id) {
+                            for n in structural::initializers(
+                                layouts,
+                                src,
+                                split(row.get_ref(1)?.as_str()?).0,
+                                field,
+                            ) {
+                                facts.record(
+                                    scope,
+                                    Seed {
+                                        start: n,
+                                        end: n,
+                                        symbol: field.into(),
+                                        role: Role::Write,
+                                        ..seed
+                                    },
+                                    pair,
+                                );
+                            }
+                        }
+                        facts.record(
+                            scope,
+                            Seed {
+                                start: scope,
+                                end,
+                                symbol: seed.symbol.clone(),
+                                role: Role::Definition,
+                                ..seed
+                            },
+                            pair,
+                        );
+                    }
+                    facts.record(scope, seed, pair);
+                    facts.record(
+                        edge.scope,
+                        Seed {
+                            file: edge.file,
+                            start: edge.line,
+                            end: edge.line,
+                            role: Role::Call,
+                            symbol: method.into(),
+                            confidence: edge.confidence,
+                            origin: Origin::Companion,
+                            score: 0.,
+                        },
+                        pair,
+                    );
                 }
             }
-            let mut rows = reads.query(params![self.project, src.path, src.hash])?;
-            while let Some(row) = rows.next()? {
-                let name = row.get_ref(3)?.as_str()?;
-                let line = row.get::<_, i64>(4)? as usize;
-                let seed = Seed {
-                    file,
-                    start: line,
-                    end: line,
-                    symbol: name.into(),
-                    origin: Origin::Companion,
-                    role: Role::Read,
-                    confidence: 1.,
-                    score: top.score,
-                };
-                if row.get::<_, bool>(5)? && direct.contains(&(file, name)) {
-                    offers.push(seed);
-                } else if name == row.get_ref(0)?.as_str()? && called.contains(name) {
-                    let start = row.get::<_, i64>(1)? as usize;
-                    let end = row.get::<_, i64>(2)? as usize;
-                    accessors
-                        .entry(name.to_owned())
-                        .and_modify(|entry| *entry = None)
-                        .or_insert(Some((seed, start, end)));
-                }
-            }
         }
-        let mut accessors = accessors.into_values().flatten().collect::<Vec<_>>();
-        accessors.sort_by_key(|(s, _, _)| (s.file, s.start));
-        for (mut seed, start, end) in accessors {
-            seed.score = upper;
-            self.offer(&seed, start, end, seed.score);
-            offers.push(seed);
-        }
-        for seed in offers {
-            self.offer(&seed, seed.start, seed.end, seed.score);
-        }
+
+        facts.emit(self, seeds.len() * 2);
         Ok(())
     }
 }
@@ -340,7 +491,6 @@ mod tests {
         let db = rusqlite::Connection::open_in_memory()?;
         let index = CodeIndex::new(&db, project);
         index.refresh()?;
-        db.execute("UPDATE code_call SET target=(SELECT id FROM code_symbol WHERE qualified='Config::compact' AND kind='function') WHERE name='compact'",[])?;
         let run = |q: &str, visible: bool| -> Result<Vec<(usize, usize)>> {
             let mut plan = Plan {
                 head: None,
@@ -370,11 +520,120 @@ mod tests {
             plan.forwarding(&index, &[seed], q, &Layouts::default())?;
             Ok(plan.items.iter().map(|e| (e.file, e.start)).collect())
         };
-        assert_eq!(run("View 如何转发给 Config", true)?, [(0, 4), (1, 4)]);
+        assert_eq!(run("View 如何转发给 Config", true)?, [(1, 4), (0, 4)]);
         assert!(run("View without Config", true)?.is_empty());
         assert!(run("View via Config", false)?.is_empty());
         std::fs::write(root.join("config.rs"), "struct Config;")?;
         assert!(run("View via Config", true)?.is_empty());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+    fn empty() -> Plan {
+        Plan {
+            head: None,
+            id: String::new(),
+            project: String::new(),
+            files: vec![],
+            items: vec![],
+            limit: 12,
+            semantic: false,
+            offline: false,
+        }
+    }
+    fn seed(file: usize, name: &str, start: usize, end: usize) -> Seed {
+        Seed {
+            file,
+            start,
+            end,
+            symbol: name.into(),
+            origin: Origin::Search,
+            role: Role::Definition,
+            score: 100.,
+            confidence: 1.,
+        }
+    }
+    #[test]
+    fn unrelated_accessor() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        std::fs::write(
+            root.join("main.rs"),
+            "fn size() -> usize { 7 }\nfn render() -> usize { size() }",
+        )?;
+        std::fs::write(
+            root.join("other.rs"),
+            "struct Cache { size: usize }\nimpl Cache {\n fn size(&self) -> usize {\n self.size\n }\n fn reset(&mut self) { self.size = 0; }\n}",
+        )?;
+        for args in [&["init", "-q"][..], &["add", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let project = root.to_str().unwrap();
+        let index = CodeIndex::new(&db, project);
+        index.refresh()?;
+        let target:String=db.query_row("SELECT f.path||':'||t.qualified FROM code_call c JOIN code_symbol t ON t.id=c.target JOIN code_file f ON t.file=f.id WHERE c.name='size'",[],|r|r.get(0))?;
+        assert_eq!(target, "main.rs:size");
+        let mut p = empty();
+        p.project = project.into();
+        let allowed = HashSet::from(["main.rs".to_string(), "other.rs".to_string()]);
+        p.file(&allowed, "main.rs", None)?.unwrap();
+        p.file(&allowed, "other.rs", None)?.unwrap();
+        let mut other = seed(1, "reset", 6, 6);
+        other.score = 40.;
+        p.forwarding(
+            &index,
+            &[seed(0, "render", 2, 2), other],
+            "render",
+            &Layouts::default(),
+        )?;
+        assert!(p.items.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn inline_body() {
+        let mut p = empty();
+        for (path, src) in [
+            (
+                "sample.py",
+                "def run(ok):\n    if ok: send(payload)\n    return 1\ndef send(data): pass",
+            ),
+            ("external.py", "def payload(): pass"),
+        ] {
+            p.files.push(File {
+                path: path.into(),
+                hash: "x".into(),
+                lines: src.lines().map(str::to_owned).collect(),
+            });
+        }
+        p.offer(&seed(0, "send", 4, 4), 4, 4, 100.);
+        p.offer(&seed(1, "payload", 1, 1), 1, 1, 80.);
+        p.statements(&Layouts::default(), "send payload");
+        assert!(!p.items.iter().any(|e| e.file == 0 && e.start == 2));
+    }
+    #[test]
+    fn unrelated_guard() {
+        let mut p = empty();
+        p.files.push(File {
+            path: "sample.py".into(),
+            hash: "x".into(),
+            lines: "def run(verbose):\n    if verbose:\n        log()\n    return compute()"
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+        });
+        p.offer(&seed(0, "compute", 4, 4), 4, 4, 100.);
+        p.statements(&Layouts::default(), "compute");
+
+        assert_eq!(p.items[0].start, 4);
     }
 }

@@ -8,13 +8,34 @@ mod rank;
 mod statements;
 pub(in crate::navigation) use blocks::Layouts;
 
+pub(super) fn initializers(cache: &Layouts, src: &File, owner: &str, field: &str) -> Vec<usize> {
+    cache
+        .get(src)
+        .initializers
+        .get(&(owner.into(), field.into()))
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub(super) fn tuple_receiver(
+    cache: &Layouts,
+    src: &File,
+    owner: &str,
+    line: usize,
+) -> Option<String> {
+    let l = cache.get(src);
+    l.tuples
+        .get(&(owner.into(), *l.projections.get(&line)?))
+        .cloned()
+}
+
 pub(super) fn guard_end(cache: &Layouts, src: &File, line: usize) -> usize {
     cache
         .get(src)
         .conditions
         .iter()
-        .find(|p| p.0 == line)
-        .map_or(line, |p| p.2)
+        .find(|p| p.start == line)
+        .map_or(line, |p| p.end)
 }
 
 fn compact_tests(lower: &str) -> bool {

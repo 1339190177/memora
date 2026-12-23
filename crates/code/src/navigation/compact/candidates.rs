@@ -359,3 +359,53 @@ impl Plan {
         }
     }
 }
+
+// A pair of independent anchors contributes its Euclidean norm. An
+// uncertain edge transmits only its measured fraction of that support.
+// Keep the best span per scoped fact, irrespective of repeated mentions.
+#[derive(Default)]
+pub(super) struct Facts {
+    seeds: Vec<Seed>,
+    slots: HashMap<(usize, usize, Role, String), usize>,
+}
+
+impl Facts {
+    pub(super) fn record(&mut self, scope: usize, mut seed: Seed, support: [f32; 2]) {
+        seed.score = support[0].hypot(support[1]) * seed.confidence;
+        if !seed.score.is_finite() || seed.score <= 0. {
+            return;
+        }
+        let key = (seed.file, scope, seed.role, seed.symbol.clone());
+        match self.slots.entry(key) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(self.seeds.len());
+                self.seeds.push(seed);
+            }
+            std::collections::hash_map::Entry::Occupied(e) => {
+                let prev = &mut self.seeds[*e.get()];
+                if seed.score > prev.score {
+                    *prev = seed;
+                }
+            }
+        }
+    }
+    pub(super) fn emit(mut self, plan: &mut Plan, limit: usize) {
+        // A verified structural relation contributes one independent
+        // vote at the RMS scale of direct hits, attenuated by confidence.
+        let mut direct = std::collections::BTreeMap::new();
+        for e in plan.items.iter().filter(|e| e.origin == Origin::Search) {
+            let score = direct.entry((e.file, &e.symbol)).or_insert(0f32);
+            *score = score.max(e.score);
+        }
+        if !direct.is_empty() {
+            let scale = (direct.values().map(|v| v * v).sum::<f32>() / direct.len() as f32).sqrt();
+            for s in &mut self.seeds {
+                s.score = s.score.hypot(scale * s.confidence);
+            }
+        }
+        self.seeds.sort_by(|a, b| b.score.total_cmp(&a.score));
+        for s in self.seeds.into_iter().take(limit) {
+            plan.offer(&s, s.start, s.end, s.score);
+        }
+    }
+}

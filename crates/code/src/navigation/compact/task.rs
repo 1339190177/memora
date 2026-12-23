@@ -601,3 +601,43 @@ mod tests {
         Ok(())
     }
 }
+
+#[test]
+fn repeated_dead_assignments_do_not_expand_the_task_pool() -> Result<()> {
+    for count in [100, 900, 1800] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let mut src = String::from(
+            "def calculate_cache_size(items):\n    return sum(map(len, items))\n\ndef unrelated():\n",
+        );
+        for i in 0..count {
+            src.push_str(&format!("    cache = {i}\n"));
+        }
+        std::fs::write(root.join("store.py"), src)?;
+        for args in [&["init", "-q"][..], &["add", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = || CodeIndex::new(&db, root.to_str().unwrap());
+        index().refresh()?;
+        let session = NavigationSession::default();
+        for q in [
+            "how does store calculate cache size",
+            "store 如何计算 cache 大小",
+        ] {
+            let p = session.task_plan(index(), q, false, None)?;
+            assert!(p.symbols.iter().any(|s| s == "calculate_cache_size"));
+            assert!(!p.plan.items.iter().any(|i| i.symbol == "cache"
+                && i.role == Role::Write
+                && i.start >= 5
+                && i.score >= 100.));
+        }
+    }
+    Ok(())
+}
