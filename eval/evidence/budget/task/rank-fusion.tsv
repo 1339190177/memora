@@ -1,13 +1,13 @@
 suite	variant	key	cap	base	candidate	auggie	base_tokens	candidate_tokens	base_stages	candidate_stages
 rust	task-2048	rust1en	2048	11	11	11	2043	2043	++	++
-rust	task-4096	rust1en	4096	11	11	11	4060	4060	++	++
+rust	task-4096	rust1en	4096	11	11	11	4060	4059	++	++
 rust	task-8192	rust1en	8192	11	11	11	8183	8183	++	++
 rust	task-2048	rust1zh	2048	11	11	11	2008	2009	++	++
 rust	task-4096	rust1zh	4096	11	11	11	4095	4056	++	++
 rust	task-8192	rust1zh	8192	11	11	11	8108	8150	++	++
 rust	task-4096	rust2en	4096	11	11	11	4056	4096	++	++
 rust	task-8192	rust2en	8192	11	11	11	8190	8192	++	++
-rust	task-2048	rust2en	2048	11	11	11	2003	2040	++	++
+rust	task-2048	rust2en	2048	11	11	11	2003	2047	++	++
 rust	task-4096	rust2zh	4096	11	11	11	4044	4045	++	++
 rust	task-8192	rust2zh	8192	11	11	11	7758	8161	++	++
 rust	task-2048	rust2zh	2048	11	11	11	2045	2042	++	++
@@ -15,7 +15,7 @@ rust	task-8192	rust3en	8192	11	11	11	8153	8147	++	++
 rust	task-2048	rust3en	2048	01	01	00	2045	2045	B+	B+
 rust	task-4096	rust3en	4096	01	01	11	4066	4096	B+	B+
 rust	task-8192	rust3zh	8192	11	11	11	8186	8192	++	++
-rust	task-2048	rust3zh	2048	00	00	11	2047	2045	BB	BB
+rust	task-2048	rust3zh	2048	00	00	11	2047	2048	BB	BB
 rust	task-4096	rust3zh	4096	00	00	11	4056	4056	BB	BB
 rust	task-2048	rust4en	2048	00	00	00	2032	2042	BB	BB
 rust	task-4096	rust4en	4096	11	11	11	4086	4084	++	++
@@ -53,15 +53,15 @@ rust	task-4096	rust9en	4096	11	11	11	4092	4088	++	++
 rust	task-8192	rust9zh	8192	11	11	11	8139	8190	++	++
 rust	task-2048	rust9zh	2048	11	11	11	2009	2027	++	++
 rust	task-4096	rust9zh	4096	11	11	11	4095	4095	++	++
-rust	task-2048	rust10en	2048	11	11	00	2042	1957	++	++
-rust	task-4096	rust10en	4096	11	11	11	4020	4020	++	++
+rust	task-2048	rust10en	2048	11	00	00	2042	1956	++	BB
+rust	task-4096	rust10en	4096	11	11	11	4020	3937	++	++
 rust	task-8192	rust10en	8192	11	11	11	8168	8168	++	++
 rust	task-2048	rust10zh	2048	00	00	00	2046	2046	BB	BB
 rust	task-4096	rust10zh	4096	11	11	00	4095	4095	++	++
 rust	task-8192	rust10zh	8192	11	11	11	7189	7073	++	++
 rust	task-4096	rust11en	4096	111	111	100	4071	4096	+++	+++
 rust	task-8192	rust11en	8192	111	111	101	8183	8153	+++	+++
-rust	task-2048	rust11en	2048	111	111	100	2009	2009	+++	+++
+rust	task-2048	rust11en	2048	111	111	100	2009	2034	+++	+++
 rust	task-4096	rust11zh	4096	111	111	100	4094	4055	+++	+++
 rust	task-8192	rust11zh	8192	111	111	100	8190	8189	+++	+++
 rust	task-2048	rust11zh	2048	111	111	100	2027	2027	+++	+++
@@ -71,18 +71,18 @@ rust	task-4096	rust12en	4096	111	111	110	4091	4095	+++	+++
 rust	task-8192	rust12zh	8192	111	111	111	8192	8192	+++	+++
 rust	task-2048	rust12zh	2048	001	001	010	2043	2043	BB+	BB+
 rust	task-4096	rust12zh	4096	111	111	111	4095	4013	+++	+++
-rust	task-2048	rust13en	2048	001	001	100	2009	2018	BC+	BC+
+rust	task-2048	rust13en	2048	001	001	100	2009	2046	BC+	BC+
 rust	task-4096	rust13en	4096	001	001	101	4096	4081	BC+	BC+
 rust	task-8192	rust13en	8192	101	101	101	8189	8189	+C+	+C+
 rust	task-2048	rust13zh	2048	000	000	000	2047	2048	BBB	BBB
 rust	task-4096	rust13zh	4096	110	111	100	4096	4094	++B	+++
 rust	task-8192	rust13zh	8192	111	111	110	8187	8187	+++	+++
-rust	task-4096	rust14en	4096	110	110	111	4087	4089	++B	++B
+rust	task-4096	rust14en	4096	110	100	111	4087	4092	++B	+BB
 rust	task-8192	rust14en	8192	110	110	111	8192	8153	++B	++B
 rust	task-2048	rust14en	2048	100	100	010	2029	2007	+BB	+BB
 rust	task-4096	rust14zh	4096	000	010	110	4049	4092	BBB	B+B
 rust	task-8192	rust14zh	8192	111	111	110	8154	8167	+++	+++
-rust	task-2048	rust14zh	2048	000	000	100	2045	2045	BBB	BBB
+rust	task-2048	rust14zh	2048	000	000	100	2045	2025	BBB	BBB
 rust	task-8192	rust15en	8192	111	111	110	8188	8188	+++	+++
 rust	task-2048	rust15en	2048	111	111	000	2040	2040	+++	+++
 rust	task-4096	rust15en	4096	111	111	100	4092	4096	+++	+++
@@ -97,8 +97,8 @@ rust	task-4096	rust16zh	4096	111	110	100	4095	4094	+++	++B
 rust	task-8192	rust16zh	8192	111	111	101	8187	8189	+++	+++
 rust	task-4096	rust17en	4096	111	111	100	4093	4094	+++	+++
 rust	task-8192	rust17en	8192	111	111	111	8153	8113	+++	+++
-rust	task-2048	rust17en	2048	111	111	100	2047	2047	+++	+++
-rust	task-4096	rust17zh	4096	111	111	100	4085	3960	+++	+++
+rust	task-2048	rust17en	2048	111	111	100	2047	2044	+++	+++
+rust	task-4096	rust17zh	4096	111	111	100	4085	4083	+++	+++
 rust	task-8192	rust17zh	8192	111	111	110	8160	8192	+++	+++
 rust	task-2048	rust17zh	2048	111	111	100	2048	2048	+++	+++
 rust	task-8192	rust18en	8192	111	111	111	8190	8192	+++	+++
@@ -123,10 +123,10 @@ rust	task-8192	rust21en	8192	111	111	110	8192	8192	+++	+++
 rust	task-2048	rust21en	2048	111	111	100	1978	2043	+++	+++
 rust	task-4096	rust21en	4096	111	111	100	4096	4093	+++	+++
 rust	task-8192	rust21zh	8192	111	111	100	8126	8184	+++	+++
-rust	task-2048	rust21zh	2048	111	111	100	1992	2047	+++	+++
+rust	task-2048	rust21zh	2048	111	111	100	1992	2007	+++	+++
 rust	task-4096	rust21zh	4096	111	111	100	4095	4092	+++	+++
-rust	task-2048	rust22en	2048	111	111	010	2047	2048	+++	+++
-rust	task-4096	rust22en	4096	111	111	110	4095	4093	+++	+++
+rust	task-2048	rust22en	2048	111	111	010	2047	1980	+++	+++
+rust	task-4096	rust22en	4096	111	111	110	4095	4033	+++	+++
 rust	task-8192	rust22en	8192	111	111	111	8145	8186	+++	+++
 rust	task-2048	rust22zh	2048	000	000	010	2029	2025	BCC	BCC
 rust	task-4096	rust22zh	4096	100	100	110	4087	4034	+CC	+CC
@@ -152,7 +152,7 @@ rust	task-8192	rust25zh	8192	111	111	111	8191	8139	+++	+++
 rust	task-4096	rust26en	4096	111	111	111	4095	4080	+++	+++
 rust	task-8192	rust26en	8192	111	111	111	8192	8190	+++	+++
 rust	task-2048	rust26en	2048	111	111	100	2015	2015	+++	+++
-rust	task-4096	rust26zh	4096	111	111	010	4039	4093	+++	+++
+rust	task-4096	rust26zh	4096	111	111	010	4039	4096	+++	+++
 rust	task-8192	rust26zh	8192	111	111	111	8192	8189	+++	+++
 rust	task-2048	rust26zh	2048	011	011	000	2048	2032	B++	B++
 rust	task-8192	rust27en	8192	111	111	111	8192	8116	+++	+++
@@ -169,7 +169,7 @@ rust	task-4096	rust28zh	4096	111	011	010	4055	4087	+++	B++
 rust	task-8192	rust28zh	8192	111	111	111	8191	8187	+++	+++
 rust	task-4096	rust29en	4096	111	111	100	4096	4096	+++	+++
 rust	task-8192	rust29en	8192	111	111	110	8139	8172	+++	+++
-rust	task-2048	rust29en	2048	110	110	100	2043	2029	++B	++B
+rust	task-2048	rust29en	2048	110	110	100	2043	2045	++B	++B
 rust	task-4096	rust29zh	4096	111	111	100	4056	4059	+++	+++
 rust	task-8192	rust29zh	8192	111	111	110	8186	8160	+++	+++
 rust	task-2048	rust29zh	2048	111	111	100	2044	2044	+++	+++
@@ -197,7 +197,7 @@ rust	task-4096	rust33en	4096	111	111	111	4091	4093	+++	+++
 rust	task-8192	rust33zh	8192	111	111	111	8188	8188	+++	+++
 rust	task-2048	rust33zh	2048	111	111	011	2033	2042	+++	+++
 rust	task-4096	rust33zh	4096	111	111	111	4094	4096	+++	+++
-rust	task-2048	rust34en	2048	000	000	100	2035	2038	CCB	CCB
+rust	task-2048	rust34en	2048	000	000	100	2035	2027	CCB	CCB
 rust	task-4096	rust34en	4096	001	000	101	4090	4092	CC+	CCB
 rust	task-8192	rust34en	8192	001	001	101	8153	8191	CC+	CC+
 rust	task-2048	rust34zh	2048	000	000	100	2048	2043	BCB	BCC
@@ -205,7 +205,7 @@ rust	task-4096	rust34zh	4096	000	000	101	4047	4093	BCB	BCC
 rust	task-8192	rust34zh	8192	001	000	101	8166	8189	BC+	BCC
 rust	task-4096	rust35en	4096	111	111	110	4092	4089	+++	+++
 rust	task-8192	rust35en	8192	111	111	111	8192	8191	+++	+++
-rust	task-2048	rust35en	2048	010	010	110	1981	2047	B+B	B+B
+rust	task-2048	rust35en	2048	010	000	110	1981	1969	B+B	BBB
 rust	task-4096	rust35zh	4096	001	001	111	4086	4094	CC+	CC+
 rust	task-8192	rust35zh	8192	001	001	111	8188	8191	CC+	CC+
 rust	task-2048	rust35zh	2048	001	000	110	1999	2046	CC+	CCB
@@ -213,12 +213,12 @@ rust	task-8192	rust36en	8192	111	111	111	8141	8190	+++	+++
 rust	task-2048	rust36en	2048	111	111	100	2038	1992	+++	+++
 rust	task-4096	rust36en	4096	111	111	100	4096	4086	+++	+++
 rust	task-8192	rust36zh	8192	111	111	100	7556	7967	+++	+++
-rust	task-2048	rust36zh	2048	011	011	000	1995	2039	B++	B++
+rust	task-2048	rust36zh	2048	011	001	000	1995	2006	B++	BB+
 rust	task-4096	rust36zh	4096	011	011	000	4096	4079	B++	B++
-rust	task-2048	rust37en	2048	111	111	100	2047	2046	+++	+++
+rust	task-2048	rust37en	2048	111	111	100	2047	2047	+++	+++
 rust	task-4096	rust37en	4096	111	111	100	4046	4046	+++	+++
 rust	task-8192	rust37en	8192	111	111	111	8191	8190	+++	+++
-rust	task-2048	rust37zh	2048	011	011	100	2045	2044	B++	B++
+rust	task-2048	rust37zh	2048	011	011	100	2045	2048	B++	B++
 rust	task-4096	rust37zh	4096	111	111	111	4072	4056	+++	+++
 rust	task-8192	rust37zh	8192	111	111	111	8150	8159	+++	+++
 rust	task-4096	rust38en	4096	110	110	110	4064	4096	++C	++C
@@ -228,10 +228,10 @@ rust	task-4096	rust38zh	4096	110	110	110	4095	4095	++C	++C
 rust	task-8192	rust38zh	8192	110	110	110	7472	6846	++C	++C
 rust	task-2048	rust38zh	2048	11-	11-	110	2048	2047	++C	++C
 rust	task-8192	rust39en	8192	111	111	111	8188	8192	+++	+++
-rust	task-2048	rust39en	2048	000	000	011	2047	2047	BBB	BBB
+rust	task-2048	rust39en	2048	000	000	011	2047	2045	BBB	BBB
 rust	task-4096	rust39en	4096	100	000	111	4093	4096	+BB	BBB
 rust	task-8192	rust39zh	8192	111	111	111	8170	8175	+++	+++
-rust	task-2048	rust39zh	2048	010	010	011	2044	2014	B+B	B+B
+rust	task-2048	rust39zh	2048	010	010	011	2044	2045	B+B	B+B
 rust	task-4096	rust39zh	4096	110	111	111	4094	4095	++B	+++
 rust	task-2048	rust40en	2048	111	111	110	2045	2045	+++	+++
 rust	task-4096	rust40en	4096	111	111	110	4096	4095	+++	+++
@@ -242,32 +242,32 @@ rust	task-8192	rust40zh	8192	110	110	111	8137	8143	++C	++C
 rust	task-4096	rust41en	4096	111	111	111	4095	4096	+++	+++
 rust	task-8192	rust41en	8192	111	111	111	8155	8160	+++	+++
 rust	task-2048	rust41en	2048	111	111	111	2047	2047	+++	+++
-rust	task-4096	rust41zh	4096	111	111	111	4058	4058	+++	+++
+rust	task-4096	rust41zh	4096	111	111	111	4058	4059	+++	+++
 rust	task-8192	rust41zh	8192	111	111	111	8178	8178	+++	+++
 rust	task-2048	rust41zh	2048	111	111	111	1973	2003	+++	+++
 rust	task-8192	rust42en	8192	111	111	111	8192	8192	+++	+++
 rust	task-2048	rust42en	2048	111	111	111	2048	2041	+++	+++
-rust	task-4096	rust42en	4096	111	111	111	4094	4079	+++	+++
+rust	task-4096	rust42en	4096	111	111	111	4094	4088	+++	+++
 rust	task-8192	rust42zh	8192	111	111	111	8176	8160	+++	+++
-rust	task-2048	rust42zh	2048	111	111	111	2043	2045	+++	+++
+rust	task-2048	rust42zh	2048	111	111	111	2043	2008	+++	+++
 rust	task-4096	rust42zh	4096	111	111	111	4096	4095	+++	+++
-rust	task-2048	rust43en	2048	111	111	111	2039	2042	+++	+++
-rust	task-4096	rust43en	4096	111	111	111	4096	4057	+++	+++
+rust	task-2048	rust43en	2048	111	111	111	2039	2005	+++	+++
+rust	task-4096	rust43en	4096	111	111	111	4096	4094	+++	+++
 rust	task-8192	rust43en	8192	111	111	111	8191	8135	+++	+++
 rust	task-2048	rust43zh	2048	111	111	111	2044	2044	+++	+++
 rust	task-4096	rust43zh	4096	111	111	111	4082	4091	+++	+++
 rust	task-8192	rust43zh	8192	111	111	111	8181	8187	+++	+++
 rust	task-4096	rust44en	4096	111	111	111	4093	4093	+++	+++
 rust	task-8192	rust44en	8192	111	111	111	8152	8191	+++	+++
-rust	task-2048	rust44en	2048	111	111	111	2048	2041	+++	+++
+rust	task-2048	rust44en	2048	111	111	111	2048	2048	+++	+++
 rust	task-4096	rust44zh	4096	111	111	111	4095	4059	+++	+++
 rust	task-8192	rust44zh	8192	111	111	111	8190	8147	+++	+++
 rust	task-2048	rust44zh	2048	111	111	111	2028	2039	+++	+++
 rust	task-8192	rust45en	8192	111	111	111	8144	8191	+++	+++
-rust	task-2048	rust45en	2048	111	111	100	2043	2043	+++	+++
-rust	task-4096	rust45en	4096	111	111	111	4043	4057	+++	+++
+rust	task-2048	rust45en	2048	111	111	100	2043	2048	+++	+++
+rust	task-4096	rust45en	4096	111	111	111	4043	4092	+++	+++
 rust	task-8192	rust45zh	8192	111	111	111	8157	8146	+++	+++
-rust	task-2048	rust45zh	2048	111	111	100	2048	2045	+++	+++
+rust	task-2048	rust45zh	2048	111	111	100	2048	2044	+++	+++
 rust	task-4096	rust45zh	4096	111	111	111	4056	4095	+++	+++
 rust	task-2048	rust46en	2048	111	111	111	2045	2045	+++	+++
 rust	task-4096	rust46en	4096	111	111	111	4094	4094	+++	+++
@@ -277,7 +277,7 @@ rust	task-4096	rust46zh	4096	111	111	111	4062	4096	+++	+++
 rust	task-8192	rust46zh	8192	111	111	111	8183	8190	+++	+++
 rust	task-4096	rust47en	4096	111	111	111	4014	4013	+++	+++
 rust	task-8192	rust47en	8192	111	111	111	8191	8192	+++	+++
-rust	task-2048	rust47en	2048	111	111	111	2048	2048	+++	+++
+rust	task-2048	rust47en	2048	111	111	111	2048	2047	+++	+++
 rust	task-4096	rust47zh	4096	111	111	111	4069	4093	+++	+++
 rust	task-8192	rust47zh	8192	111	111	111	8185	8174	+++	+++
 rust	task-2048	rust47zh	2048	111	111	100	2010	2010	+++	+++
@@ -301,30 +301,30 @@ rust	task-8192	rust50zh	8192	111	111	111	8158	8054	+++	+++
 rust	task-2048	rust50zh	2048	110	110	111	2040	2048	++B	++B
 rust	task-8192	rust51en	8192	111	111	111	8069	8069	+++	+++
 rust	task-2048	rust51en	2048	111	111	100	2048	2048	+++	+++
-rust	task-4096	rust51en	4096	111	111	111	4092	4092	+++	+++
+rust	task-4096	rust51en	4096	111	111	111	4092	4090	+++	+++
 rust	task-8192	rust51zh	8192	111	111	111	8121	8119	+++	+++
-rust	task-2048	rust51zh	2048	111	111	111	2009	2041	+++	+++
+rust	task-2048	rust51zh	2048	111	111	111	2009	2024	+++	+++
 rust	task-4096	rust51zh	4096	111	111	111	4081	4084	+++	+++
 rust	task-2048	rust52en	2048	100	111	000	2006	2007	+BB	+++
 rust	task-4096	rust52en	4096	111	111	000	4067	3993	+++	+++
 rust	task-8192	rust52en	8192	111	111	011	8190	8191	+++	+++
-rust	task-2048	rust52zh	2048	111	111	011	2023	2015	+++	+++
+rust	task-2048	rust52zh	2048	111	111	011	2023	2011	+++	+++
 rust	task-4096	rust52zh	4096	111	111	011	4085	4096	+++	+++
 rust	task-8192	rust52zh	8192	111	111	011	8192	8192	+++	+++
 rust	task-4096	rust53en	4096	111	111	111	4085	4095	+++	+++
 rust	task-8192	rust53en	8192	111	111	111	8189	8192	+++	+++
 rust	task-2048	rust53en	2048	111	111	111	2038	2038	+++	+++
 rust	task-4096	rust53zh	4096	111	111	111	4059	4092	+++	+++
-rust	task-8192	rust53zh	8192	111	111	111	8180	8153	+++	+++
+rust	task-8192	rust53zh	8192	111	111	111	8180	8140	+++	+++
 rust	task-2048	rust53zh	2048	111	111	111	2008	2013	+++	+++
 rust	task-8192	rust54en	8192	111	111	111	8192	8191	+++	+++
-rust	task-2048	rust54en	2048	011	011	111	2009	2047	B++	B++
+rust	task-2048	rust54en	2048	011	011	111	2009	2048	B++	B++
 rust	task-4096	rust54en	4096	111	111	111	4096	4096	+++	+++
 rust	task-8192	rust54zh	8192	111	111	111	8190	8152	+++	+++
 rust	task-2048	rust54zh	2048	111	111	100	2029	2041	+++	+++
 rust	task-4096	rust54zh	4096	111	111	111	4066	4052	+++	+++
 rust	task-2048	rust55en	2048	011	011	100	2040	2040	B++	B++
-rust	task-4096	rust55en	4096	111	111	111	4053	4053	+++	+++
+rust	task-4096	rust55en	4096	111	111	111	4053	4056	+++	+++
 rust	task-8192	rust55en	8192	111	111	111	8174	8176	+++	+++
 rust	task-2048	rust55zh	2048	111	111	111	1999	2010	+++	+++
 rust	task-4096	rust55zh	4096	111	111	111	4095	4082	+++	+++
@@ -332,16 +332,16 @@ rust	task-8192	rust55zh	8192	111	111	111	8155	8185	+++	+++
 rust	task-4096	rust56en	4096	111	111	011	4052	4092	+++	+++
 rust	task-8192	rust56en	8192	111	111	111	8175	8192	+++	+++
 rust	task-2048	rust56en	2048	111	111	011	2048	2048	+++	+++
-rust	task-4096	rust56zh	4096	011	011	011	4073	4092	C++	C++
+rust	task-4096	rust56zh	4096	011	011	011	4073	4078	C++	C++
 rust	task-8192	rust56zh	8192	011	011	011	8190	8176	C++	C++
 rust	task-2048	rust56zh	2048	-11	011	011	2037	2036	C++	C++
 rust	task-8192	rust57en	8192	111	111	111	8124	8191	+++	+++
 rust	task-2048	rust57en	2048	111	011	000	2039	2044	+++	B++
 rust	task-4096	rust57en	4096	111	111	100	4088	4096	+++	+++
-rust	task-8192	rust57zh	8192	111	111	111	8145	8147	+++	+++
-rust	task-2048	rust57zh	2048	011	011	111	2048	2013	B++	B++
-rust	task-4096	rust57zh	4096	111	111	111	4045	4085	+++	+++
-rust	task-2048	rust58en	2048	011	011	000	2042	2046	B++	B++
+rust	task-8192	rust57zh	8192	111	111	111	8145	8145	+++	+++
+rust	task-2048	rust57zh	2048	011	011	111	2048	2019	B++	B++
+rust	task-4096	rust57zh	4096	111	011	111	4045	4038	+++	B++
+rust	task-2048	rust58en	2048	011	111	000	2042	2048	B++	+++
 rust	task-4096	rust58en	4096	111	111	111	4070	4067	+++	+++
 rust	task-8192	rust58en	8192	111	111	111	8183	8145	+++	+++
 rust	task-2048	rust58zh	2048	011	011	011	2002	2037	B++	B++
@@ -357,7 +357,7 @@ rust	task-8192	rust60en	8192	111	111	011	8189	8126	+++	+++
 rust	task-2048	rust60en	2048	011	011	011	1993	1993	B++	B++
 rust	task-4096	rust60en	4096	011	011	011	4056	4056	B++	B++
 rust	task-8192	rust60zh	8192	011	011	011	8184	8191	C++	C++
-rust	task-2048	rust60zh	2048	011	-11	011	2025	2048	C++	C++
+rust	task-2048	rust60zh	2048	011	-11	011	2025	2033	C++	C++
 rust	task-4096	rust60zh	4096	011	011	011	4051	4051	C++	C++
 rust	task-2048	rust61en	2048	011	011	011	2047	2046	B++	B++
 rust	task-4096	rust61en	4096	111	111	111	4095	4095	+++	+++
@@ -374,34 +374,34 @@ rust	task-2048	rust62zh	2048	011	011	011	2043	2037	B++	B++
 rust	task-8192	rust63en	8192	011	011	111	8153	8033	C++	C++
 rust	task-2048	rust63en	2048	011	011	011	2041	2048	C++	C++
 rust	task-4096	rust63en	4096	011	011	011	4089	4096	C++	C++
-rust	task-8192	rust63zh	8192	011	011	011	8192	8155	C++	C++
-rust	task-2048	rust63zh	2048	-11	-11	011	2015	2024	C++	C++
-rust	task-4096	rust63zh	4096	-11	011	011	4077	4078	C++	C++
+rust	task-8192	rust63zh	8192	011	011	011	8192	8173	C++	C++
+rust	task-2048	rust63zh	2048	-11	-11	011	2015	2042	C++	C++
+rust	task-4096	rust63zh	4096	-11	011	011	4077	4092	C++	C++
 rust	task-2048	rust64en	2048	011	011	011	2040	2040	B++	B++
-rust	task-4096	rust64en	4096	011	011	011	4069	4093	B++	B++
+rust	task-4096	rust64en	4096	011	011	011	4069	4069	B++	B++
 rust	task-8192	rust64en	8192	011	111	011	8188	8188	B++	+++
-rust	task-2048	rust64zh	2048	011	011	011	2029	2033	C++	C++
+rust	task-2048	rust64zh	2048	011	011	011	2029	2022	C++	C++
 rust	task-4096	rust64zh	4096	011	011	011	4089	4074	C++	C++
 rust	task-8192	rust64zh	8192	011	011	011	8159	8154	C++	C++
 rust	task-4096	rust65en	4096	111	111	011	4093	4095	+++	+++
 rust	task-8192	rust65en	8192	111	111	011	8188	8182	+++	+++
-rust	task-2048	rust65en	2048	011	011	000	1979	1999	B++	B++
-rust	task-4096	rust65zh	4096	011	011	011	4091	4033	C++	C++
+rust	task-2048	rust65en	2048	011	011	000	1979	1979	B++	B++
+rust	task-4096	rust65zh	4096	011	011	011	4091	4029	C++	C++
 rust	task-8192	rust65zh	8192	011	011	011	8191	8152	C++	C++
-rust	task-2048	rust65zh	2048	011	011	011	2046	2016	C++	C++
+rust	task-2048	rust65zh	2048	011	011	011	2046	2031	C++	C++
 rust	task-8192	rust66en	8192	1111	1111	1100	8192	8190	++++	++++
 rust	task-2048	rust66en	2048	1000	1000	1000	2043	2047	+BBB	+BBB
-rust	task-4096	rust66en	4096	1111	1111	1100	4095	4093	++++	++++
+rust	task-4096	rust66en	4096	1111	1111	1100	4095	4096	++++	++++
 rust	task-8192	rust66zh	8192	1111	1111	1010	8177	8191	++++	++++
 rust	task-2048	rust66zh	2048	00--	10--	1000	2047	2042	BBBB	+BBB
 rust	task-4096	rust66zh	4096	1111	1111	1000	4095	4089	++++	++++
-rust	task-2048	rust67en	2048	1000	1000	0000	2036	2036	+BBB	+BBB
-rust	task-4096	rust67en	4096	1110	1111	1100	4093	4059	+++B	++++
+rust	task-2048	rust67en	2048	1000	1000	0000	2036	2043	+BBB	+BBB
+rust	task-4096	rust67en	4096	1110	1111	1100	4093	4095	+++B	++++
 rust	task-8192	rust67en	8192	1111	1111	1100	8165	8188	++++	++++
 rust	task-2048	rust67zh	2048	1000	1000	1100	2047	2047	+BBB	+BBB
 rust	task-4096	rust67zh	4096	1000	1000	1100	4094	4094	+BBB	+BBB
 rust	task-8192	rust67zh	8192	1111	1111	1110	8192	8153	++++	++++
-rust	task-4096	rust68en	4096	1000	1000	1100	4071	4071	+BBC	+BBC
+rust	task-4096	rust68en	4096	1000	1000	1100	4071	4045	+BBC	+BBC
 rust	task-8192	rust68en	8192	1100	1000	1100	8187	8157	++BC	+BBC
 rust	task-2048	rust68en	2048	1000	1000	0000	2043	2047	+BBC	+BBC
 rust	task-4096	rust68zh	4096	1000	1000	1100	4070	4096	+CCC	+CCC
@@ -409,11 +409,11 @@ rust	task-8192	rust68zh	8192	1000	1000	1110	8187	8186	+CCC	+CCC
 rust	task-2048	rust68zh	2048	1000	1000	0000	2043	2043	+CCC	+CCC
 rust	task-8192	rust69en	8192	1111	1111	1000	8190	8192	++++	++++
 rust	task-2048	rust69en	2048	1000	1000	1000	2043	2047	+BBB	+BBB
-rust	task-4096	rust69en	4096	1100	1100	1000	4071	4071	++BB	++BB
+rust	task-4096	rust69en	4096	1100	1000	1000	4071	4045	++BB	+BBB
 rust	task-8192	rust69zh	8192	1000	1000	1000	8192	8190	+CCC	+CCC
-rust	task-2048	rust69zh	2048	1000	1000	1000	2036	2036	+CCC	+CCC
+rust	task-2048	rust69zh	2048	1000	10--	1000	2036	2043	+CCC	+CCC
 rust	task-4096	rust69zh	4096	1000	1000	1000	4095	4095	+CCC	+CCC
-rust	task-2048	rust70en	2048	1000	1000	0000	2014	2016	+BBB	+BBB
+rust	task-2048	rust70en	2048	1000	1000	0000	2014	2018	+BBB	+BBB
 rust	task-4096	rust70en	4096	1000	1000	1100	4065	4072	+BBB	+BBB
 rust	task-8192	rust70en	8192	1111	1111	1100	8192	8192	++++	++++
 rust	task-2048	rust70zh	2048	1000	1000	1000	2048	2048	+CCC	+CCC
@@ -424,14 +424,14 @@ rust	task-8192	rust71en	8192	1111	1111	1110	8189	8188	++++	++++
 rust	task-2048	rust71en	2048	1110	1110	1100	2031	2047	+++B	+++B
 rust	task-4096	rust71zh	4096	1111	1111	1000	4080	4096	++++	++++
 rust	task-8192	rust71zh	8192	1111	1111	1000	8159	8152	++++	++++
-rust	task-2048	rust71zh	2048	1000	1000	0000	2045	2045	+BBB	+BBB
+rust	task-2048	rust71zh	2048	1000	1000	0000	2045	2043	+BBB	+BBB
 rust	task-8192	rust72en	8192	1111	1111	1111	8168	8164	++++	++++
 rust	task-2048	rust72en	2048	1110	1110	0000	2048	2048	+++B	+++B
 rust	task-4096	rust72en	4096	1111	1111	1011	4090	4095	++++	++++
 rust	task-8192	rust72zh	8192	1110	1110	1000	8192	8114	+++C	+++C
 rust	task-2048	rust72zh	2048	1110	1110	0000	2040	2009	+++C	+++C
 rust	task-4096	rust72zh	4096	1110	1110	1000	4096	4096	+++C	+++C
-rust	task-2048	rust73en	2048	1111	1111	1000	2045	2045	++++	++++
+rust	task-2048	rust73en	2048	1111	1111	1000	2045	2047	++++	++++
 rust	task-4096	rust73en	4096	1111	1111	1000	4053	4087	++++	++++
 rust	task-8192	rust73en	8192	1111	1111	1000	8192	8189	++++	++++
 rust	task-2048	rust73zh	2048	1110	1110	0000	2041	2047	+++C	+++C
@@ -444,17 +444,17 @@ rust	task-4096	rust74zh	4096	1111	1111	1011	4096	4092	++++	++++
 rust	task-8192	rust74zh	8192	1111	1111	1011	7691	8178	++++	++++
 rust	task-2048	rust74zh	2048	0111	0111	0000	2048	2048	B+++	B+++
 rust	task-8192	rust75en	8192	1111	1111	1111	8188	8188	++++	++++
-rust	task-2048	rust75en	2048	0111	0111	0111	2006	2006	B+++	B+++
-rust	task-4096	rust75en	4096	0111	0111	1111	4084	4084	B+++	B+++
+rust	task-2048	rust75en	2048	0111	0111	0111	2006	2010	B+++	B+++
+rust	task-4096	rust75en	4096	0111	0111	1111	4084	4089	B+++	B+++
 rust	task-8192	rust75zh	8192	1111	1111	0111	8188	8190	++++	++++
-rust	task-2048	rust75zh	2048	0111	0111	0111	2036	1994	B+++	B+++
+rust	task-2048	rust75zh	2048	0111	0111	0111	2036	2025	B+++	B+++
 rust	task-4096	rust75zh	4096	0111	0111	0111	4095	4093	B+++	B+++
 holdout	task-2048	py0en	2048	000	000	000	2048	2048	BBB	BBB
 holdout	task-4096	py0en	4096	111	111	000	4053	4014	+++	+++
 holdout	task-8192	py0en	8192	111	111	000	7620	7619	+++	+++
 holdout	task-4096	py1en	4096	111	111	000	4013	4013	+++	+++
 holdout	task-8192	py1en	8192	111	111	111	7561	7622	+++	+++
-holdout	task-2048	py1en	2048	111	111	000	1965	1958	+++	+++
+holdout	task-2048	py1en	2048	111	111	000	1965	1965	+++	+++
 holdout	task-8192	py2en	8192	111	111	111	8085	8191	+++	+++
 holdout	task-2048	py2en	2048	111	111	000	2042	2042	+++	+++
 holdout	task-4096	py2en	4096	111	111	111	4052	4052	+++	+++
@@ -465,7 +465,7 @@ holdout	task-4096	py4en	4096	111	111	111	4056	4056	+++	+++
 holdout	task-8192	py4en	8192	111	111	111	8074	8153	+++	+++
 holdout	task-2048	py4en	2048	111	111	000	2041	2041	+++	+++
 holdout	task-8192	py5en	8192	111	111	111	8190	7481	+++	+++
-holdout	task-2048	py5en	2048	111	111	000	2046	2047	+++	+++
+holdout	task-2048	py5en	2048	111	111	000	2046	2042	+++	+++
 holdout	task-4096	py5en	4096	111	111	000	4059	4058	+++	+++
 holdout	task-2048	py6en	2048	111	111	000	1926	1920	+++	+++
 holdout	task-4096	py6en	4096	111	111	000	4068	4034	+++	+++
@@ -474,25 +474,25 @@ holdout	task-4096	py7en	4096	111	111	000	4093	4009	+++	+++
 holdout	task-8192	py7en	8192	111	111	111	7924	7818	+++	+++
 holdout	task-2048	py7en	2048	111	111	000	1972	2007	+++	+++
 holdout	task-8192	py8en	8192	111	111	111	8002	7939	+++	+++
-holdout	task-2048	py8en	2048	111	111	000	2045	2045	+++	+++
+holdout	task-2048	py8en	2048	111	111	000	2045	1976	+++	+++
 holdout	task-4096	py8en	4096	111	111	000	4079	4053	+++	+++
 holdout	task-2048	py9en	2048	111	000	000	2038	2029	+++	BBB
-holdout	task-4096	py9en	4096	111	111	000	4068	4095	+++	+++
+holdout	task-4096	py9en	4096	111	111	000	4068	4078	+++	+++
 holdout	task-8192	py9en	8192	111	111	000	8115	8155	+++	+++
-holdout	task-4096	py10en	4096	111	111	000	4091	4091	+++	+++
+holdout	task-4096	py10en	4096	111	111	000	4091	4084	+++	+++
 holdout	task-8192	py10en	8192	111	111	111	8107	8191	+++	+++
-holdout	task-2048	py10en	2048	111	111	000	2048	2048	+++	+++
+holdout	task-2048	py10en	2048	111	111	000	2048	2043	+++	+++
 holdout	task-8192	py11en	8192	101	101	111	7765	7764	+C+	+C+
 holdout	task-2048	py11en	2048	000	000	000	2008	2008	BCB	BCB
 holdout	task-4096	py11en	4096	000	000	111	4094	4063	BCB	BCB
-holdout	task-2048	py12en	2048	111	111	000	2033	2033	+++	+++
+holdout	task-2048	py12en	2048	111	111	000	2033	2045	+++	+++
 holdout	task-4096	py12en	4096	111	111	111	4014	4014	+++	+++
 holdout	task-8192	py12en	8192	111	111	111	8154	8184	+++	+++
 holdout	task-4096	py13en	4096	000	111	000	4093	4094	BBB	+++
 holdout	task-8192	py13en	8192	111	111	111	8192	8192	+++	+++
-holdout	task-2048	py13en	2048	000	111	000	2030	2047	BBB	+++
+holdout	task-2048	py13en	2048	000	111	000	2030	2045	BBB	+++
 holdout	task-8192	py14en	8192	111	111	111	7650	7570	+++	+++
-holdout	task-2048	py14en	2048	111	111	000	2016	2040	+++	+++
+holdout	task-2048	py14en	2048	111	111	000	2016	2043	+++	+++
 holdout	task-4096	py14en	4096	111	111	111	4095	4050	+++	+++
 holdout	task-2048	py15en	2048	111	111	000	1962	1961	+++	+++
 holdout	task-4096	py15en	4096	111	111	000	4046	4054	+++	+++
@@ -501,7 +501,7 @@ holdout	task-4096	py16en	4096	111	111	111	4093	4095	+++	+++
 holdout	task-8192	py16en	8192	111	111	111	8191	8185	+++	+++
 holdout	task-2048	py16en	2048	111	111	111	2047	2047	+++	+++
 holdout	task-8192	py17en	8192	111	111	111	8172	8167	+++	+++
-holdout	task-2048	py17en	2048	111	111	000	2001	2001	+++	+++
+holdout	task-2048	py17en	2048	111	111	000	2001	2000	+++	+++
 holdout	task-4096	py17en	4096	111	111	000	4094	3995	+++	+++
 holdout	task-2048	py18en	2048	111	111	000	2005	2005	+++	+++
 holdout	task-4096	py18en	4096	111	111	110	4031	4053	+++	+++
@@ -515,13 +515,13 @@ holdout	task-4096	py20en	4096	111	111	000	4072	4046	+++	+++
 holdout	task-2048	py21en	2048	000	000	000	1967	1967	BBB	BBB
 holdout	task-4096	py21en	4096	001	111	111	3973	4014	BB+	+++
 holdout	task-8192	py21en	8192	111	111	111	8107	8106	+++	+++
-holdout	task-4096	py22en	4096	101	101	000	4096	4096	+B+	+B+
+holdout	task-4096	py22en	4096	101	101	000	4096	4095	+B+	+B+
 holdout	task-8192	py22en	8192	111	111	111	8154	8191	+++	+++
 holdout	task-2048	py22en	2048	001	001	000	2043	2046	BB+	BB+
 holdout	task-8192	py23en	8192	111	111	000	7447	7487	+++	+++
 holdout	task-2048	py23en	2048	000	000	000	1993	1965	BBB	BBB
 holdout	task-4096	py23en	4096	111	111	000	4092	4096	+++	+++
-holdout	task-2048	go0en	2048	111	111	111	2003	2005	+++	+++
+holdout	task-2048	go0en	2048	111	000	111	2003	2046	+++	BBB
 holdout	task-4096	go0en	4096	111	111	111	4093	4093	+++	+++
 holdout	task-8192	go0en	8192	111	111	111	4848	4830	+++	+++
 holdout	task-4096	go1en	4096	111	111	111	4093	4093	+++	+++
@@ -537,7 +537,7 @@ holdout	task-4096	go4en	4096	111	111	111	1905	1905	+++	+++
 holdout	task-8192	go4en	8192	111	111	111	1905	1905	+++	+++
 holdout	task-2048	go4en	2048	111	111	111	1905	1905	+++	+++
 holdout	task-8192	go5en	8192	111	111	111	4666	4618	+++	+++
-holdout	task-2048	go5en	2048	111	111	111	1994	2009	+++	+++
+holdout	task-2048	go5en	2048	111	111	111	1994	2039	+++	+++
 holdout	task-4096	go5en	4096	111	111	111	4075	4095	+++	+++
 holdout	task-2048	go6en	2048	100	100	111	2023	2039	+BB	+BB
 holdout	task-4096	go6en	4096	111	110	111	4090	4096	+++	++B
@@ -557,12 +557,12 @@ holdout	task-2048	go10en	2048	001	001	111	2033	2033	BB+	BB+
 holdout	task-8192	go11en	8192	111	111	111	6320	6459	+++	+++
 holdout	task-2048	go11en	2048	111	111	000	2047	2048	+++	+++
 holdout	task-4096	go11en	4096	111	111	111	4088	4089	+++	+++
-holdout	task-2048	go12en	2048	111	111	111	1994	2047	+++	+++
+holdout	task-2048	go12en	2048	111	111	111	1994	1984	+++	+++
 holdout	task-4096	go12en	4096	111	111	111	4094	4044	+++	+++
 holdout	task-8192	go12en	8192	111	111	111	4844	5677	+++	+++
-holdout	task-4096	go13en	4096	111	111	111	4094	3998	+++	+++
+holdout	task-4096	go13en	4096	111	111	111	4094	4050	+++	+++
 holdout	task-8192	go13en	8192	111	111	111	7148	7148	+++	+++
-holdout	task-2048	go13en	2048	111	111	111	2035	2034	+++	+++
+holdout	task-2048	go13en	2048	111	111	111	2035	1998	+++	+++
 holdout	task-8192	go14en	8192	111	111	111	6314	6376	+++	+++
 holdout	task-2048	go14en	2048	111	111	111	2007	2046	+++	+++
 holdout	task-4096	go14en	4096	111	111	111	4076	4049	+++	+++
@@ -586,7 +586,7 @@ holdout	task-4096	js3en	4096	111	111	111	2225	2200	+++	+++
 holdout	task-8192	js3en	8192	111	111	111	2225	2200	+++	+++
 holdout	task-4096	js4en	4096	111	111	111	2242	2348	+++	+++
 holdout	task-8192	js4en	8192	111	111	111	2242	2348	+++	+++
-holdout	task-2048	js4en	2048	111	111	111	2047	2046	+++	+++
+holdout	task-2048	js4en	2048	111	111	111	2047	1996	+++	+++
 holdout	task-8192	js5en	8192	111	111	111	4548	4727	+++	+++
 holdout	task-2048	js5en	2048	111	111	111	1978	2044	+++	+++
 holdout	task-4096	js5en	4096	111	111	111	4093	4073	+++	+++
@@ -604,7 +604,7 @@ holdout	task-4096	js9en	4096	111	111	111	4096	4096	+++	+++
 holdout	task-8192	js9en	8192	111	111	111	4469	4744	+++	+++
 holdout	task-4096	js10en	4096	111	111	111	2166	2158	+++	+++
 holdout	task-8192	js10en	8192	111	111	111	2166	2158	+++	+++
-holdout	task-2048	js10en	2048	111	111	111	2045	2048	+++	+++
+holdout	task-2048	js10en	2048	111	111	111	2045	2042	+++	+++
 holdout	task-8192	js11en	8192	111	111	111	2325	2342	+++	+++
 holdout	task-2048	js11en	2048	111	111	111	2048	2048	+++	+++
 holdout	task-4096	js11en	4096	111	111	111	2325	2342	+++	+++
@@ -647,8 +647,8 @@ holdout	task-4096	js23en	4096	111	111	111	4095	4061	+++	+++
 tiny	task-2048	tiny01en	2048	11	11		2039	2047	++	++
 tiny	task-4096	tiny01en	4096	11	11		4059	4095	++	++
 tiny	task-8192	tiny01en	8192	11	11		7723	7800	++	++
-tiny	task-2048	tiny01zh	2048	11	11		2048	2035	++	++
-tiny	task-4096	tiny01zh	4096	11	11		4096	4057	++	++
+tiny	task-2048	tiny01zh	2048	11	11		2048	2001	++	++
+tiny	task-4096	tiny01zh	4096	11	11		4096	4013	++	++
 tiny	task-8192	tiny01zh	8192	11	11		7205	6879	++	++
 tiny	task-4096	tiny02en	4096	111	111		4038	4091	+++	+++
 tiny	task-8192	tiny02en	8192	111	111		6269	6708	+++	+++
@@ -662,16 +662,16 @@ tiny	task-4096	tiny03en	4096	11	11		4095	4095	++	++
 tiny	task-8192	tiny03zh	8192	11	11		6685	6586	++	++
 tiny	task-2048	tiny03zh	2048	11	11		2018	2048	++	++
 tiny	task-4096	tiny03zh	4096	11	11		4095	4095	++	++
-tiny	task-2048	tiny04en	2048	111	111		2019	2040	+++	+++
+tiny	task-2048	tiny04en	2048	111	111		2019	2041	+++	+++
 tiny	task-4096	tiny04en	4096	111	111		4094	4062	+++	+++
 tiny	task-8192	tiny04en	8192	111	111		8182	8163	+++	+++
 tiny	task-2048	tiny04zh	2048	111	111		2003	2047	+++	+++
 tiny	task-4096	tiny04zh	4096	111	111		4093	4055	+++	+++
 tiny	task-8192	tiny04zh	8192	111	111		7496	7154	+++	+++
-tiny	task-4096	tiny05en	4096	01	01		4047	4067	B+	B+
+tiny	task-4096	tiny05en	4096	01	01		4047	4074	B+	B+
 tiny	task-8192	tiny05en	8192	11	11		8172	8152	++	++
 tiny	task-2048	tiny05en	2048	00	00		2045	2047	BB	BB
-tiny	task-4096	tiny05zh	4096	11	11		4057	4036	++	++
+tiny	task-4096	tiny05zh	4096	11	11		4057	4089	++	++
 tiny	task-8192	tiny05zh	8192	11	11		6901	7454	++	++
 tiny	task-2048	tiny05zh	2048	01	01		2045	2048	B+	B+
 tiny	task-8192	tiny06en	8192	11	11		8174	8150	++	++
@@ -683,7 +683,7 @@ tiny	task-4096	tiny06zh	4096	11	11		4095	4092	++	++
 tiny	task-2048	tiny07en	2048	111	111		2048	1963	+++	+++
 tiny	task-4096	tiny07en	4096	111	111		4093	4095	+++	+++
 tiny	task-8192	tiny07en	8192	111	111		8139	7977	+++	+++
-tiny	task-2048	tiny07zh	2048	111	111		2032	2043	+++	+++
+tiny	task-2048	tiny07zh	2048	111	111		2032	2047	+++	+++
 tiny	task-4096	tiny07zh	4096	111	111		4056	4055	+++	+++
 tiny	task-8192	tiny07zh	8192	111	111		5843	5823	+++	+++
 tiny	task-4096	tiny08en	4096	111	111		4095	4096	+++	+++
@@ -691,16 +691,16 @@ tiny	task-8192	tiny08en	8192	111	111		8191	8154	+++	+++
 tiny	task-2048	tiny08en	2048	111	111		2047	2026	+++	+++
 tiny	task-4096	tiny08zh	4096	111	111		4090	4094	+++	+++
 tiny	task-8192	tiny08zh	8192	111	111		7351	7142	+++	+++
-tiny	task-2048	tiny08zh	2048	100	100		2015	2026	+BB	+BB
+tiny	task-2048	tiny08zh	2048	100	100		2015	2046	+BB	+BB
 probes	task-2048	py0en	2048	111	000		2047	2048	+++	BBB
 probes	task-4096	py0en	4096	111	111		3992	4054	+++	+++
-probes	task-8192	py0en	8192	111	111		8144	8188	+++	+++
+probes	task-8192	py0en	8192	111	111		8144	8190	+++	+++
 probes	task-4096	py1en	4096	111	111		4056	4059	+++	+++
 probes	task-8192	py1en	8192	111	111		8189	8065	+++	+++
 probes	task-2048	py1en	2048	111	111		2030	1967	+++	+++
 probes	task-8192	py2en	8192	111	111		8075	8180	+++	+++
 probes	task-2048	py2en	2048	100	100		2014	2046	+BB	+BB
-probes	task-4096	py2en	4096	111	111		4066	4055	+++	+++
+probes	task-4096	py2en	4096	111	111		4066	4096	+++	+++
 probes	task-2048	py3en	2048	111	111		2047	2047	+++	+++
 probes	task-4096	py3en	4096	111	111		4056	4056	+++	+++
 probes	task-8192	py3en	8192	111	111		8152	8189	+++	+++
@@ -710,7 +710,7 @@ probes	task-2048	py4en	2048	000	000		2042	1999	BBB	BBB
 probes	task-8192	py5en	8192	111	111		8190	8156	+++	+++
 probes	task-2048	py5en	2048	111	111		2048	2038	+++	+++
 probes	task-4096	py5en	4096	111	111		4089	4056	+++	+++
-probes	task-2048	py6en	2048	111	111		2007	2007	+++	+++
+probes	task-2048	py6en	2048	111	111		2007	2047	+++	+++
 probes	task-4096	py6en	4096	111	111		4056	4056	+++	+++
 probes	task-8192	py6en	8192	111	111		8192	8190	+++	+++
 probes	task-4096	py7en	4096	111	111		4096	4093	+++	+++
@@ -726,7 +726,7 @@ probes	task-4096	py10en	4096	111	111		4067	4076	+++	+++
 probes	task-8192	py10en	8192	111	111		8171	8156	+++	+++
 probes	task-2048	py10en	2048	110	111		2044	2046	++B	+++
 probes	task-8192	py11en	8192	111	111		8127	8191	+++	+++
-probes	task-2048	py11en	2048	111	111		2046	2046	+++	+++
+probes	task-2048	py11en	2048	111	111		2046	2040	+++	+++
 probes	task-4096	py11en	4096	111	111		4073	4096	+++	+++
 probes	task-2048	py12en	2048	111	111		2011	2011	+++	+++
 probes	task-4096	py12en	4096	111	111		4054	4054	+++	+++
@@ -735,8 +735,8 @@ probes	task-4096	py13en	4096	111	111		4045	4095	+++	+++
 probes	task-8192	py13en	8192	111	111		8190	8149	+++	+++
 probes	task-2048	py13en	2048	111	111		2030	2030	+++	+++
 probes	task-8192	py14en	8192	111	111		8192	8192	+++	+++
-probes	task-2048	py14en	2048	111	111		2045	2045	+++	+++
-probes	task-4096	py14en	4096	111	111		4014	4014	+++	+++
+probes	task-2048	py14en	2048	111	111		2045	2038	+++	+++
+probes	task-4096	py14en	4096	111	111		4014	4004	+++	+++
 probes	task-2048	py15en	2048	111	111		2018	2018	+++	+++
 probes	task-4096	py15en	4096	111	111		4058	4051	+++	+++
 probes	task-8192	py15en	8192	111	111		8149	8148	+++	+++
@@ -746,7 +746,7 @@ probes	task-2048	py16en	2048	---	---		2048	1954	CCC	CCC
 probes	task-8192	py17en	8192	111	111		8158	8158	+++	+++
 probes	task-2048	py17en	2048	111	111		2040	2040	+++	+++
 probes	task-4096	py17en	4096	111	111		4089	4089	+++	+++
-probes	task-2048	py18en	2048	111	111		2046	2046	+++	+++
+probes	task-2048	py18en	2048	111	111		2046	2045	+++	+++
 probes	task-4096	py18en	4096	111	111		4092	4092	+++	+++
 probes	task-8192	py18en	8192	111	111		8189	8189	+++	+++
 probes	task-4096	py19en	4096	111	111		4061	4061	+++	+++
@@ -764,15 +764,15 @@ probes	task-2048	py22en	2048	000	000		2046	2046	BBB	BBB
 probes	task-8192	py23en	8192	111	111		8153	8160	+++	+++
 probes	task-2048	py23en	2048	111	111		2046	2046	+++	+++
 probes	task-4096	py23en	4096	111	111		4059	4059	+++	+++
-toolz	task-2048	toolz0en	2048	000	000		2046	2047	BBB	BBB
+toolz	task-2048	toolz0en	2048	000	000		2046	2048	BBB	BBB
 toolz	task-4096	toolz0en	4096	111	111		4055	4085	+++	+++
 toolz	task-8192	toolz0en	8192	111	111		6432	6820	+++	+++
-toolz	task-4096	toolz1en	4096	111	111		4068	4068	+++	+++
+toolz	task-4096	toolz1en	4096	111	111		4068	4094	+++	+++
 toolz	task-8192	toolz1en	8192	111	111		8068	8152	+++	+++
-toolz	task-2048	toolz1en	2048	000	000		2026	2026	BBB	BBB
+toolz	task-2048	toolz1en	2048	000	000		2026	2043	BBB	BBB
 toolz	task-8192	toolz2en	8192	111	111		8184	8184	+++	+++
-toolz	task-2048	toolz2en	2048	111	111		1997	1997	+++	+++
-toolz	task-4096	toolz2en	4096	111	111		4051	4051	+++	+++
+toolz	task-2048	toolz2en	2048	111	111		1997	2047	+++	+++
+toolz	task-4096	toolz2en	4096	111	111		4051	4053	+++	+++
 toolz	task-2048	toolz3en	2048	000	000		2005	2005	BBB	BBB
 toolz	task-4096	toolz3en	4096	111	111		4021	4058	+++	+++
 toolz	task-8192	toolz3en	8192	111	111		8159	8192	+++	+++
@@ -780,39 +780,39 @@ toolz	task-4096	toolz4en	4096	110	110		4093	4084	++B	++B
 toolz	task-8192	toolz4en	8192	110	110		8181	8149	++B	++B
 toolz	task-2048	toolz4en	2048	100	100		2001	2007	+BB	+BB
 toolz	task-8192	toolz5en	8192	111	111		5377	5291	+++	+++
-toolz	task-2048	toolz5en	2048	111	111		2040	2040	+++	+++
-toolz	task-4096	toolz5en	4096	111	111		4054	4053	+++	+++
-toolz	task-2048	toolz6en	2048	111	111		2048	2048	+++	+++
+toolz	task-2048	toolz5en	2048	111	111		2040	2046	+++	+++
+toolz	task-4096	toolz5en	4096	111	111		4054	4096	+++	+++
+toolz	task-2048	toolz6en	2048	111	111		2048	2047	+++	+++
 toolz	task-4096	toolz6en	4096	111	111		4083	4083	+++	+++
 toolz	task-8192	toolz6en	8192	111	111		8155	8182	+++	+++
 toolz	task-4096	toolz7en	4096	111	111		4063	4064	+++	+++
 toolz	task-8192	toolz7en	8192	111	111		7038	6956	+++	+++
-toolz	task-2048	toolz7en	2048	000	000		2045	2045	BBB	BBB
+toolz	task-2048	toolz7en	2048	000	000		2045	2046	BBB	BBB
 toolz	task-8192	toolz8en	8192	111	111		7407	7279	+++	+++
-toolz	task-2048	toolz8en	2048	111	111		1962	1962	+++	+++
+toolz	task-2048	toolz8en	2048	111	111		1962	2008	+++	+++
 toolz	task-4096	toolz8en	4096	111	111		4094	4014	+++	+++
 toolz	task-2048	toolz9en	2048	111	111		2042	2042	+++	+++
 toolz	task-4096	toolz9en	4096	111	111		4054	4054	+++	+++
 toolz	task-8192	toolz9en	8192	111	111		8067	8153	+++	+++
-toolz	task-4096	toolz10en	4096	111	111		4090	4090	+++	+++
+toolz	task-4096	toolz10en	4096	111	111		4090	4093	+++	+++
 toolz	task-8192	toolz10en	8192	111	111		8147	8191	+++	+++
 toolz	task-2048	toolz10en	2048	111	111		2008	2008	+++	+++
 toolz	task-8192	toolz11en	8192	111	111		8144	8178	+++	+++
-toolz	task-2048	toolz11en	2048	111	111		2040	2037	+++	+++
-toolz	task-4096	toolz11en	4096	111	111		4096	4042	+++	+++
+toolz	task-2048	toolz11en	2048	111	111		2040	2043	+++	+++
+toolz	task-4096	toolz11en	4096	111	111		4096	4091	+++	+++
 toolz	task-2048	toolz12en	2048	000	000		2047	2048	BBC	BBC
 toolz	task-4096	toolz12en	4096	010	010		4096	4062	B+C	B+C
-toolz	task-8192	toolz12en	8192	110	110		8192	8190	++C	++C
+toolz	task-8192	toolz12en	8192	110	110		8192	8192	++C	++C
 toolz	task-4096	toolz13en	4096	111	111		4091	4057	+++	+++
 toolz	task-8192	toolz13en	8192	111	111		8188	8191	+++	+++
 toolz	task-2048	toolz13en	2048	000	000		2043	2043	BBB	BBB
-toolz	task-8192	toolz14en	8192	111	111		8186	8178	+++	+++
+toolz	task-8192	toolz14en	8192	111	111		8186	8151	+++	+++
 toolz	task-2048	toolz14en	2048	111	111		2045	2046	+++	+++
 toolz	task-4096	toolz14en	4096	111	111		4085	4073	+++	+++
 toolz	task-2048	toolz15en	2048	000	000		2047	2043	BBB	BBB
 toolz	task-4096	toolz15en	4096	111	111		4015	4095	+++	+++
 toolz	task-8192	toolz15en	8192	111	111		8074	7990	+++	+++
-toolz	task-4096	toolz16en	4096	111	111		4052	4054	+++	+++
+toolz	task-4096	toolz16en	4096	111	111		4052	3936	+++	+++
 toolz	task-8192	toolz16en	8192	111	111		8184	8184	+++	+++
 toolz	task-2048	toolz16en	2048	111	111		2048	2048	+++	+++
 toolz	task-8192	toolz17en	8192	000	000		8165	8185	BBC	BBC
@@ -821,13 +821,13 @@ toolz	task-4096	toolz17en	4096	000	000		4095	4095	BBC	BBC
 toolz	task-2048	toolz18en	2048	111	111		2003	1998	+++	+++
 toolz	task-4096	toolz18en	4096	111	111		4096	4093	+++	+++
 toolz	task-8192	toolz18en	8192	111	111		7446	7440	+++	+++
-toolz	task-4096	toolz19en	4096	111	111		4090	4092	+++	+++
+toolz	task-4096	toolz19en	4096	111	111		4090	4054	+++	+++
 toolz	task-8192	toolz19en	8192	111	111		8153	8192	+++	+++
 toolz	task-2048	toolz19en	2048	111	111		2036	2036	+++	+++
 toolz	task-8192	toolz20en	8192	111	111		8030	8191	+++	+++
 toolz	task-2048	toolz20en	2048	111	111		2047	2047	+++	+++
-toolz	task-4096	toolz20en	4096	111	111		4096	4096	+++	+++
-toolz	task-2048	toolz21en	2048	000	000		2031	2031	BBB	BBB
+toolz	task-4096	toolz20en	4096	111	111		4096	4047	+++	+++
+toolz	task-2048	toolz21en	2048	000	000		2031	1958	BBB	BBB
 toolz	task-4096	toolz21en	4096	000	000		4056	4018	BBB	BBB
 toolz	task-8192	toolz21en	8192	111	111		8152	8153	+++	+++
 toolz	task-4096	toolz22en	4096	111	111		4094	4094	+++	+++
@@ -836,7 +836,7 @@ toolz	task-2048	toolz22en	2048	111	111		2035	2035	+++	+++
 toolz	task-8192	toolz23en	8192	111	111		8192	8153	+++	+++
 toolz	task-2048	toolz23en	2048	111	111		2006	2048	+++	+++
 toolz	task-4096	toolz23en	4096	111	111		4095	4094	+++	+++
-pydash	task-2048	pydash0en	2048	111	111		2001	2001	+++	+++
+pydash	task-2048	pydash0en	2048	111	111		2001	2005	+++	+++
 pydash	task-4096	pydash0en	4096	111	111		4065	4019	+++	+++
 pydash	task-8192	pydash0en	8192	111	111		8000	8104	+++	+++
 pydash	task-4096	pydash1en	4096	111	111		4091	4061	+++	+++
@@ -846,11 +846,11 @@ pydash	task-8192	pydash2en	8192	111	111		8105	8062	+++	+++
 pydash	task-2048	pydash2en	2048	111	111		2047	2047	+++	+++
 pydash	task-4096	pydash2en	4096	111	111		4096	4091	+++	+++
 pydash	task-2048	pydash3en	2048	111	111		2048	2048	+++	+++
-pydash	task-4096	pydash3en	4096	111	111		4096	4096	+++	+++
+pydash	task-4096	pydash3en	4096	111	111		4096	4070	+++	+++
 pydash	task-8192	pydash3en	8192	111	111		8136	8154	+++	+++
-pydash	task-4096	pydash4en	4096	111	111		4063	4063	+++	+++
+pydash	task-4096	pydash4en	4096	111	111		4063	4065	+++	+++
 pydash	task-8192	pydash4en	8192	111	111		8150	8188	+++	+++
-pydash	task-2048	pydash4en	2048	000	000		2019	2019	BBB	BBB
+pydash	task-2048	pydash4en	2048	000	000		2019	2025	BBB	BBB
 pydash	task-8192	pydash5en	8192	111	111		8184	8192	+++	+++
 pydash	task-2048	pydash5en	2048	111	111		2047	2048	+++	+++
 pydash	task-4096	pydash5en	4096	111	111		4096	4096	+++	+++
@@ -859,12 +859,12 @@ pydash	task-4096	pydash6en	4096	11	11		4049	4053	++	++
 pydash	task-8192	pydash6en	8192	11	11		8144	8181	++	++
 pydash	task-4096	pydash7en	4096	111	111		4055	4096	+++	+++
 pydash	task-8192	pydash7en	8192	111	111		8192	8191	+++	+++
-pydash	task-2048	pydash7en	2048	111	111		2045	2044	+++	+++
+pydash	task-2048	pydash7en	2048	111	111		2045	2048	+++	+++
 pydash	task-8192	pydash8en	8192	111	111		8192	8192	+++	+++
 pydash	task-2048	pydash8en	2048	111	111		2008	2023	+++	+++
 pydash	task-4096	pydash8en	4096	111	111		4090	4091	+++	+++
-pydash	task-2048	pydash9en	2048	111	111		1965	2003	+++	+++
-pydash	task-4096	pydash9en	4096	111	111		4093	4092	+++	+++
+pydash	task-2048	pydash9en	2048	111	111		1965	2046	+++	+++
+pydash	task-4096	pydash9en	4096	111	111		4093	4096	+++	+++
 pydash	task-8192	pydash9en	8192	111	111		7430	7527	+++	+++
 pydash	task-4096	pydash10en	4096	111	111		4095	4014	+++	+++
 pydash	task-8192	pydash10en	8192	111	111		7506	7984	+++	+++
@@ -872,8 +872,8 @@ pydash	task-2048	pydash10en	2048	111	111		2036	2043	+++	+++
 pydash	task-8192	pydash11en	8192	111	111		8192	8096	+++	+++
 pydash	task-2048	pydash11en	2048	111	111		2045	2045	+++	+++
 pydash	task-4096	pydash11en	4096	111	111		4096	4014	+++	+++
-pydash	task-2048	pydash12en	2048	011	011		2038	2038	B++	B++
-pydash	task-4096	pydash12en	4096	111	111		4064	4087	+++	+++
+pydash	task-2048	pydash12en	2048	011	111		2038	2044	B++	+++
+pydash	task-4096	pydash12en	4096	111	111		4064	4092	+++	+++
 pydash	task-8192	pydash12en	8192	111	111		8144	8144	+++	+++
 pydash	task-4096	pydash13en	4096	111	111		4048	4055	+++	+++
 pydash	task-8192	pydash13en	8192	111	111		8192	8115	+++	+++
@@ -886,38 +886,38 @@ pydash	task-4096	pydash15en	4096	111	111		4091	4091	+++	+++
 pydash	task-8192	pydash15en	8192	111	111		8150	8150	+++	+++
 pydash	task-4096	pydash16en	4096	111	111		4086	4086	+++	+++
 pydash	task-8192	pydash16en	8192	111	111		8180	8180	+++	+++
-pydash	task-2048	pydash16en	2048	111	111		2047	2047	+++	+++
+pydash	task-2048	pydash16en	2048	111	111		2047	2046	+++	+++
 pydash	task-8192	pydash17en	8192	111	111		7959	7686	+++	+++
 pydash	task-2048	pydash17en	2048	001	001		2044	2044	BB+	BB+
-pydash	task-4096	pydash17en	4096	111	111		4036	4036	+++	+++
+pydash	task-4096	pydash17en	4096	111	111		4036	4077	+++	+++
 pydash	task-2048	pydash18en	2048	---	---		2048	2047	BBB	BBB
 pydash	task-4096	pydash18en	4096	111	111		4093	4093	+++	+++
 pydash	task-8192	pydash18en	8192	111	111		8186	8192	+++	+++
 pydash	task-4096	pydash19en	4096	000	000		4091	4054	BCB	BCB
 pydash	task-8192	pydash19en	8192	001	001		8189	8188	BC+	BC+
-pydash	task-2048	pydash19en	2048	000	000		1992	1992	BCB	BCB
+pydash	task-2048	pydash19en	2048	000	000		1992	2046	BCB	BCB
 pydash	task-8192	pydash20en	8192	111	111		8105	8113	+++	+++
-pydash	task-2048	pydash20en	2048	111	111		2048	2035	+++	+++
-pydash	task-4096	pydash20en	4096	111	111		4089	4092	+++	+++
+pydash	task-2048	pydash20en	2048	111	111		2048	2048	+++	+++
+pydash	task-4096	pydash20en	4096	111	111		4089	4094	+++	+++
 pydash	task-2048	pydash21en	2048	111	111		1990	1990	+++	+++
 pydash	task-4096	pydash21en	4096	111	111		4093	4077	+++	+++
 pydash	task-8192	pydash21en	8192	111	111		7732	7732	+++	+++
-pydash	task-4096	pydash22en	4096	111	111		4059	4065	+++	+++
+pydash	task-4096	pydash22en	4096	111	111		4059	4095	+++	+++
 pydash	task-8192	pydash22en	8192	111	111		8166	7817	+++	+++
-pydash	task-2048	pydash22en	2048	111	111		2024	2044	+++	+++
+pydash	task-2048	pydash22en	2048	111	111		2024	2043	+++	+++
 pydash	task-8192	pydash23en	8192	111	111		8140	8142	+++	+++
 pydash	task-2048	pydash23en	2048	000	000		2047	2047	BBB	BBB
 pydash	task-4096	pydash23en	4096	000	000		4092	4092	BBB	BBB
-rust	matched	rust1en	5370	11	11	11	5332	5332	++	++
+rust	matched	rust1en	5370	11	11	11	5332	5294	++	++
 rust	matched	rust1zh	5207	11	11	11	5196	5202	++	++
 rust	matched	rust2en	5651	11	11	11	5645	5647	++	++
 rust	matched	rust2zh	5588	11	11	11	5588	5588	++	++
-rust	matched	rust3en	5361	11	11	11	5357	5357	++	++
+rust	matched	rust3en	5361	11	11	11	5357	5361	++	++
 rust	matched	rust3zh	5570	01	01	11	5570	5569	B+	B+
 rust	matched	rust4en	5464	11	11	11	5423	5425	++	++
 rust	matched	rust4zh	5437	11	11	11	5419	5400	++	++
-rust	matched	rust5en	5471	11	11	11	5469	5468	++	++
-rust	matched	rust5zh	5555	11	11	11	5546	5528	++	++
+rust	matched	rust5en	5471	11	11	11	5469	5423	++	++
+rust	matched	rust5zh	5555	11	11	11	5546	5522	++	++
 rust	matched	rust6en	5657	11	11	11	5539	5533	++	++
 rust	matched	rust6zh	5010	11	11	11	5009	4970	++	++
 rust	matched	rust7en	5366	11	11	11	5328	5326	++	++
@@ -943,7 +943,7 @@ rust	matched	rust16zh	5380	111	110	101	5338	5339	+++	++B
 rust	matched	rust17en	5274	111	111	111	5272	5271	+++	+++
 rust	matched	rust17zh	5369	111	111	110	5304	5368	+++	+++
 rust	matched	rust18en	4962	111	111	111	4959	4956	+++	+++
-rust	matched	rust18zh	4950	111	111	111	4950	4919	+++	+++
+rust	matched	rust18zh	4950	111	111	111	4950	4944	+++	+++
 rust	matched	rust19en	5130	111	111	111	5129	5129	+++	+++
 rust	matched	rust19zh	5167	111	111	110	5159	5166	+++	+++
 rust	matched	rust20en	4988	111	111	111	4983	4987	+++	+++
@@ -958,12 +958,12 @@ rust	matched	rust24en	5263	111	111	111	5262	5258	+++	+++
 rust	matched	rust24zh	5284	100	100	110	5241	5284	+CC	+CC
 rust	matched	rust25en	5135	111	111	111	5131	5131	+++	+++
 rust	matched	rust25zh	5193	111	111	111	5155	5193	+++	+++
-rust	matched	rust26en	5160	111	111	111	5159	5110	+++	+++
+rust	matched	rust26en	5160	111	111	111	5159	5159	+++	+++
 rust	matched	rust26zh	4929	111	111	111	4929	4928	+++	+++
-rust	matched	rust27en	5458	111	111	111	5433	5454	+++	+++
+rust	matched	rust27en	5458	111	111	111	5433	5456	+++	+++
 rust	matched	rust27zh	5446	111	111	111	5446	5436	+++	+++
 rust	matched	rust28en	5072	111	111	111	5014	5072	+++	+++
-rust	matched	rust28zh	5168	111	111	111	5168	5168	+++	+++
+rust	matched	rust28zh	5168	111	111	111	5168	5162	+++	+++
 rust	matched	rust29en	5240	111	111	110	5165	5166	+++	+++
 rust	matched	rust29zh	5342	111	111	110	5338	5338	+++	+++
 rust	matched	rust30en	5262	111	111	110	5259	5257	+++	+++
@@ -1009,35 +1009,35 @@ rust	matched	rust49zh	5600	111	111	111	5586	5546	+++	+++
 rust	matched	rust50en	5108	111	111	111	5107	5052	+++	+++
 rust	matched	rust50zh	5257	111	111	111	5257	5255	+++	+++
 rust	matched	rust51en	5541	111	111	111	5520	5524	+++	+++
-rust	matched	rust51zh	5419	111	111	111	5399	5415	+++	+++
+rust	matched	rust51zh	5419	111	111	111	5399	5418	+++	+++
 rust	matched	rust52en	5561	111	111	011	5555	5543	+++	+++
 rust	matched	rust52zh	5738	111	111	011	5738	5689	+++	+++
 rust	matched	rust53en	5571	111	111	111	5571	5569	+++	+++
 rust	matched	rust53zh	5948	111	111	111	5945	5946	+++	+++
-rust	matched	rust54en	5934	111	111	111	5901	5883	+++	+++
+rust	matched	rust54en	5934	111	111	111	5901	5932	+++	+++
 rust	matched	rust54zh	5662	111	111	111	5641	5656	+++	+++
-rust	matched	rust55en	5673	111	111	111	5672	5634	+++	+++
+rust	matched	rust55en	5673	111	111	111	5672	5635	+++	+++
 rust	matched	rust55zh	5722	111	111	111	5692	5683	+++	+++
 rust	matched	rust56en	5409	111	111	111	5407	5361	+++	+++
-rust	matched	rust56zh	5490	011	011	011	5445	5439	C++	C++
+rust	matched	rust56zh	5490	011	011	011	5445	5476	C++	C++
 rust	matched	rust57en	5214	111	111	111	5212	5210	+++	+++
-rust	matched	rust57zh	5266	111	111	111	5266	5212	+++	+++
+rust	matched	rust57zh	5266	111	111	111	5266	5252	+++	+++
 rust	matched	rust58en	5395	111	111	111	5395	5392	+++	+++
 rust	matched	rust58zh	5876	011	111	011	5851	5875	B++	+++
 rust	matched	rust59en	5709	011	011	011	5704	5704	B++	B++
 rust	matched	rust59zh	5547	011	011	011	5547	5502	C++	C++
-rust	matched	rust60en	5873	011	111	011	5873	5795	B++	+++
-rust	matched	rust60zh	5638	011	011	011	5600	5620	C++	C++
+rust	matched	rust60en	5873	011	111	011	5873	5833	B++	+++
+rust	matched	rust60zh	5638	011	011	011	5600	5612	C++	C++
 rust	matched	rust61en	5509	111	111	111	5505	5505	+++	+++
 rust	matched	rust61zh	5871	011	011	111	5857	5840	C++	C++
 rust	matched	rust62en	5624	111	111	111	5583	5584	+++	+++
 rust	matched	rust62zh	5141	011	011	111	5137	5118	B++	B++
 rust	matched	rust63en	5963	011	011	111	5954	5944	C++	C++
-rust	matched	rust63zh	6001	011	011	011	6000	5991	C++	C++
-rust	matched	rust64en	5512	011	011	011	5484	5480	B++	B++
+rust	matched	rust63zh	6001	011	011	011	6000	5996	C++	C++
+rust	matched	rust64en	5512	011	011	011	5484	5504	B++	B++
 rust	matched	rust64zh	5662	011	011	011	5611	5651	C++	C++
 rust	matched	rust65en	5196	111	111	011	5149	5196	+++	+++
-rust	matched	rust65zh	5704	011	011	011	5654	5677	C++	C++
+rust	matched	rust65zh	5704	011	011	011	5654	5704	C++	C++
 rust	matched	rust66en	5372	1111	1111	1100	5364	5371	++++	++++
 rust	matched	rust66zh	5187	1111	1111	1010	5164	5171	++++	++++
 rust	matched	rust67en	5184	1111	1111	1100	5141	5182	++++	++++
