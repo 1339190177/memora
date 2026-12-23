@@ -1,6 +1,7 @@
 //! Project-scoped storage, import, review and optional local indexing. No UI or agent runtime.
 mod collect;
 pub mod domain;
+pub mod knowledge_read;
 pub mod lifecycle;
 mod locus;
 pub mod passage;
@@ -9,6 +10,7 @@ mod strength;
 mod vitality;
 pub use collect::{Inventory, Scan, Source, extract_evidence_text};
 pub use domain::*;
+pub use knowledge_read::KnowledgeMemory;
 pub use lifecycle::{LifecycleReview, LifecycleSnapshot};
 pub use locus::CodeLocus;
 pub use store::MemoryStore;

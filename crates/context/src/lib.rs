@@ -8,7 +8,7 @@ pub mod rerank;
 pub mod retrieval;
 pub mod session;
 use anyhow::{Result, ensure};
-pub use context::{Context, MemoryExcerpt};
+pub use context::{Context, MemoryExcerpt, RecallDemotion};
 use memora_memory::{Memory, State};
 pub use pack::{ContextPack, MemoryProvenance, PackRequest};
 use rusqlite::Connection;
