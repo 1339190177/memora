@@ -1,6 +1,7 @@
 //! Measured diversity and bounded pair protection for opt-in task evidence.
 use super::{
-    Anchor, Candidate, ContextEnvelope, EvidenceRef, EvidenceSource, ProviderResult, digest,
+    Anchor, Candidate, ContextEnvelope, EvidenceFormat, EvidenceRef, EvidenceSource,
+    ProviderResult, digest, wire,
 };
 use anyhow::{Result, ensure};
 use memora_code::{Compact, TaskPlan, token_count};
@@ -43,15 +44,23 @@ impl BudgetAllocator {
     pub(super) fn plan_code(
         &self,
         source: &mut TaskPlan,
-        head: Option<&str>,
-        template: Option<&ContextEnvelope>,
+        output: &ContextEnvelope,
+        exact_single: bool,
     ) -> Result<(Range<usize>, Vec<Candidate>)> {
-        let baseline = self.source_usage(&[], template, head)?.unwrap_or_default();
+        // The wire format must not change which whole functions win a
+        // reservation. Plan once against canonical v1 costs; v2 then extends
+        // the verified v1 range using the remaining shared bytes/tokens.
+        let mut canonical = output.clone();
+        canonical.format = EvidenceFormat::ExpandedProbe;
+        let head = canonical.head.as_deref();
+        let baseline = self
+            .source_usage(&[], &canonical, exact_single)?
+            .unwrap_or_default();
         source.prioritize_functions(
             self.bytes.saturating_sub(baseline.0),
             self.tokens.map(|max| max.saturating_sub(baseline.1)),
             |page| {
-                let wire = serde_json::to_string(&records(page, head))?;
+                let wire = wire::source_fragment(&records(page, head), canonical.format, head)?;
                 // Charge the record and one separator, not a whole envelope
                 // for each independent candidate interval.
                 Ok((
@@ -60,6 +69,18 @@ impl BudgetAllocator {
                 ))
             },
         )?;
+        let (range, _) = self.fit_code_prefix(source, &canonical, exact_single, None)?;
+        self.fit_code_prefix(source, output, exact_single, Some(range))
+    }
+
+    fn fit_code_prefix(
+        &self,
+        source: &mut TaskPlan,
+        output: &ContextEnvelope,
+        exact_single: bool,
+        floor: Option<Range<usize>>,
+    ) -> Result<(Range<usize>, Vec<Candidate>)> {
+        let head = output.head.as_deref();
         let measure = |plan: &TaskPlan, range: Range<usize>| -> Result<_> {
             let records = records(plan.page(range)?, head);
             // Mirrors the navigation session's hard interval safety limit.
@@ -67,14 +88,25 @@ impl BudgetAllocator {
                 return Ok(None);
             }
             Ok(self
-                .source_usage(&records, template, head)?
+                .source_usage(&records, output, exact_single)?
                 .map(|cost| (records, cost)))
         };
-        let mut start = 0;
-        while start < source.lines().min(64) && measure(source, start..start + 1)?.is_none() {
-            start += 1;
-        }
-        let mut low = start;
+        // Native tail packing rotates the plan's remaining blocks. Only the
+        // canonical pass may rotate; the compact pass reads the same plan.
+        let canonical_pass = floor.is_none();
+        let floor = match floor {
+            Some(range) if measure(source, range.clone())?.is_some() => Some(range),
+            _ => None,
+        };
+        let (start, mut low) = if let Some(range) = &floor {
+            (range.start, range.end)
+        } else {
+            let mut start = 0;
+            while start < source.lines().min(64) && measure(source, start..start + 1)?.is_none() {
+                start += 1;
+            }
+            (start, start)
+        };
         let mut high = source.lines();
         while low < high {
             let mid = (low + high).div_ceil(2);
@@ -84,7 +116,9 @@ impl BudgetAllocator {
                 high = mid - 1;
             }
         }
-        let end = source.complete_end(start..low);
+        let end = source
+            .complete_end(start..low)
+            .max(floor.as_ref().map_or(0, |r| r.end));
         let mut selection = start..low;
         if end < low && measure(source, start..end)?.is_some() {
             selection = start..end;
@@ -92,6 +126,9 @@ impl BudgetAllocator {
         let Some((items, (bytes, tokens))) = measure(source, selection.clone())? else {
             return Ok((start..start, Vec::new()));
         };
+        if !canonical_pass {
+            return Ok((selection, items));
+        }
         let packed = source.pack_tail(
             selection.clone(),
             self.bytes.saturating_sub(bytes),
@@ -109,11 +146,12 @@ impl BudgetAllocator {
     fn source_usage(
         &self,
         items: &[Candidate],
-        template: Option<&ContextEnvelope>,
-        head: Option<&str>,
+        output: &ContextEnvelope,
+        exact_single: bool,
     ) -> Result<Option<(usize, usize)>> {
-        let wire = if let Some(template) = template {
-            let mut preview = template.clone();
+        let head = output.head.as_deref();
+        let wire = if exact_single {
+            let mut preview = output.clone();
             let mut coverage = ProviderResult::new(
                 EvidenceSource::Code,
                 Ok((vec![], head.map(str::to_owned), 0)),
@@ -131,7 +169,7 @@ impl BudgetAllocator {
             }
             serde_json::to_string(&preview)?
         } else {
-            serde_json::to_string(items)?
+            wire::source_fragment(items, output.format, head)?
         };
         let bytes = wire.len();
         let tokens = self.tokens.map_or(0, |_| token_count(&wire));

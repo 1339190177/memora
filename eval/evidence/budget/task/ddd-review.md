@@ -12,39 +12,42 @@ The fixture creates a separate Git repository with frozen commit dates. On the m
 
 | Final caps (bytes / tokens) | Bytes / tokens observed | Result |
 | --- | ---: | --- |
-| 65536 / 2048 | 6071 / 1992 | Both protected pairs, change and approved decision |
-| 65536 / 4096 | 6556 / 2162 | Both pairs; additional source/history fit |
-| 65536 / 8192 | 6556 / 2162 | Same as 4K |
-| 4096 / 2048 | 3839 / 1265 | Both pairs, change and approved decision; incidental evidence omitted |
+| 65536 / 2048 | 5959 / 1965 | Both protected pairs, change and approved decision |
+| 65536 / 4096 | 6315 / 2093 | Both pairs; additional source/history fit |
+| 65536 / 8192 | 6315 / 2093 | Same as 4K |
+| 4096 / 2048 | 3857 / 1280 | Both pairs, change and approved decision; incidental evidence omitted |
 
 The receipt measures complete serialized compact responses; opaque handle sizes and tokenizer boundaries can slightly change observations. The tests assert the actual constraints and required evidence, not the sampled counts. A terminology-only query ("Customer reimbursement ceiling") also retrieves the exact committed implementation in the forward direction. Negative controls cover rename-only, unrelated homonym, stale committed ADR, revoked rule endpoint, dirty checkout and wrong HEAD. MCP stdio checks separately cover the pinned input contract, isolation and handles.
 
 ## TinyDB developer regression
 
-Compare exact #222 (`98d03348e0628bff538560806bc30f0b42cadddc`) with candidate legacy and candidate versioned code-only requests. All captures use lexical MCP on the same public single-commit [TinyDB 4.8.2 tree](structural.md): `9b652b09fb1a19940470fa86f34910ae0b859cd9`. The 8 existing prompts each have an English and a Chinese form; the replay compares all 48 masks per arm. It checks each returned source line, no duplicate coordinates, and the complete byte/token budgets. This is a **developer regression**, not a blind holdout.
+Compare exact #222 (`98d03348e0628bff538560806bc30f0b42cadddc`), candidate legacy, the expanded opt-in draft (`b10324f`) and the candidate compact code-only response. The expanded draft is an evaluation executable, not a second public protocol. All captures use lexical MCP on the same public single-commit [TinyDB 4.8.2 tree](structural.md): `9b652b09fb1a19940470fa86f34910ae0b859cd9`. The 8 existing prompts each have an English and a Chinese form; the replay compares all 48 masks per arm. It checks each returned source line, no duplicate coordinates, and the complete byte/token budgets. This is a **developer regression**, not a blind holdout.
 
 ```sh
 uv run --no-project --with tiktoken==0.14.0 python \
   eval/evidence/budget/task/versioned_probe.py /path/to/tinydb-4.8.2 \
-  --base /path/to/222-memora --candidate /path/to/candidate-memora \
+  --base /path/to/222-memora --expanded /path/to/expanded-draft-memora \
+  --candidate /path/to/candidate-memora --stage-trace \
   --out /tmp/memora-tinydb-versioned.tsv
 ```
 
-Build and save the two executables from separate checkouts with separate Cargo target directories, to avoid measuring a stale executable. `versioned_probe.py` starts a fresh local database and a warm stdio MCP process per arm, strips ambient `MEMORA_*` settings, and outputs per-query masks and measured response lengths. The opt-in envelope carries provenance metadata and should not be presented as a byte-identical replacement.
+Build and save all executables from separate checkouts with separate Cargo target directories, to avoid measuring a stale executable. `versioned_probe.py` starts a fresh local database and a warm stdio MCP process per arm, strips ambient `MEMORA_*` settings, and outputs per-query masks and measured response lengths. The opt-in envelope carries provenance metadata and should not be presented as a byte-identical replacement.
 
 ### Observed outcome
 
-Mac Studio, darwin/arm64, debug CLI, `tiktoken 0.14.0`. The candidate **legacy** mode kept all 48 exact line-hit masks identical to #222. The opt-in typed response first scored 6/16, 10/16, 15/16; measuring the complete envelope when materializing code-only spans recovered one 2K case. The final opt-in replay was:
+Mac Studio, darwin/arm64, debug CLI, `tiktoken 0.14.0`. The candidate legacy mode retained all 48 exact source hit masks from #222. The expanded draft initially scored 6/16, 10/16, 15/16; charging its whole envelope while selecting ranges recovered one 2K case. Compact sharing recovered three more complete observations without losing an expanded-arm location:
 
-| Cap | #222 legacy | Candidate legacy | Candidate versioned |
-| ---: | ---: | ---: | ---: |
-| 2048 | 9/16 | 9/16 | 7/16 |
-| 4096 | 13/16 | 13/16 | 10/16 |
-| 8192 | 15/16 | 15/16 | 15/16 |
+| Cap | #222 legacy | Candidate legacy | Expanded draft | Candidate compact |
+| ---: | ---: | ---: | ---: | ---: |
+| 2048 | 9/16 | 9/16 | 7/16 | 8/16 |
+| 4096 | 13/16 | 13/16 | 10/16 | 12/16 |
+| 8192 | 15/16 | 15/16 | 15/16 | 15/16 |
 
-At 2K, complete masks lost were `tiny02en 111→011` and `tiny06zh 11→00`; incomplete `tiny04en` went `110→000`. At 4K, `tiny04en 111→110`, `tiny04zh 111→000`, and `tiny07en 111→100` lost full coverage; `tiny03en 10→00` and `tiny05en 01→00` also lost lines. All masks were identical at 8K. The last source-allocation changes touch only the versioned path; no legacy ranking change was made to chase these prompts.
+Representation and ordering matter separately. Re-encoding the **same returned compact coordinates** as expanded v1, without retrieval or ranking, costs a median **627 / 1317.5 / 2277** additional tokens at 2K/4K/8K; it exceeds the same cap in 16 / 16 / 15 requests. A preliminary compact run that let cheaper serialization change which whole functions received priority lost one prior 2K hit, although it retrieved a different one. The final implementation plans function priority once on canonical costs; it extends the verified prefix using the compact budget without rotating the native tail twice.
 
-The versioned contract is **not** ready to replace low-budget legacy source retrieval. The new fields add real cost and change which complete ranges fit. Equal 8K scores do not clear the 2K/4K regressions or demonstrate why every annotated line was lost. Keep legacy as the default, and use this as a gate for a later, separately verified packing change. Do not tune to these 16 observations or hide the loss by increasing the cap.
+The complete misses still different from #222 are `tiny06zh` at 2K (`11→00`) and `tiny04zh` at 4K (`111→000`). Native code-only stage traces show **both are ranked, then budget-omitted**. There are also two incomplete-mask losses relative to legacy: `tiny04en` at 2K (`110→000`) and `tiny03en` at 4K (`10→00`), also after ranking. Compact recovers `tiny02en` at 2K and `tiny04en` and `tiny07en` at 4K relative to the expanded draft; `tiny05en` recovers one line but remains incomplete. All masks at 8K matched.
+
+The opt-in contract is **not** ready to replace low-budget legacy retrieval. For the remaining misses, test the marginal cost of a smaller independently verified range versus the whole leading block, keeping implementation/test and rule/evidence variety. Set that gate on fresh held-out cases; do not tune to these prompts or increase the cap to hide loss.
 
 ## Before claiming better Agent answers or lower spend
 

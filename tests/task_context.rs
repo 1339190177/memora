@@ -274,7 +274,7 @@ fn versioned_task_combines_only_requested_sources_under_shared_budget() -> Resul
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["ref"]["provider"] == "code")
+            .any(|e| e["file"].is_u64())
     );
 
     db.knowledge_build(50)?;
@@ -286,7 +286,7 @@ fn versioned_task_combines_only_requested_sources_under_shared_budget() -> Resul
             .as_array()
             .unwrap()
             .iter()
-            .all(|e| e["ref"]["provider"] == "code")
+            .all(|e| e["file"].is_u64())
     );
     let pack = read(&request, &head)?;
     let wire = serde_json::to_string(&pack)?;
@@ -297,7 +297,7 @@ fn versioned_task_combines_only_requested_sources_under_shared_budget() -> Resul
     let evidence = result["evidence"].as_array().unwrap();
     for source in ["code", "history", "knowledge", "approved_memory"] {
         assert!(
-            evidence.iter().any(|e| e["ref"]["provider"] == source),
+            evidence.iter().any(|e| e["ref"]["provider"] == source || (source == "code" && e["file"].is_u64())),
             "{source}: {wire}"
         );
     }
@@ -1148,7 +1148,12 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
         let evidence = pack["evidence"].as_array().unwrap();
         let kinds = evidence
             .iter()
-            .map(|e| e["kind"].as_str().unwrap())
+            .map(|e| {
+                e["kind"]
+                    .as_str()
+                    .or_else(|| pack["code_sources"][e["file"].as_u64()? as usize]["kind"].as_str())
+                    .unwrap()
+            })
             .collect::<Vec<_>>();
         for expected in [
             "change:body_changed",
@@ -1176,6 +1181,23 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
             kinds.join(",")
         );
     }
+    let (compact, compact_trace, _) = receipt(run_caps(&head, &base, "8192", "2048")?, &head)?;
+    assert_eq!(compact["schema"], "memora.task-evidence/v2");
+    assert_eq!(compact_trace["protected_pairs"], 2);
+    assert_eq!(compact["review"]["base"], base);
+    assert!(
+        compact["code_sources"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "{compact}"
+    );
+    assert!(
+        compact["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "relation" && e["ref"]["record"] == relation.id)
+    );
     let receipt = run_json(&head, &base)?;
     assert_eq!(receipt["head"], head);
     assert_eq!(receipt["review"]["base"], base);
@@ -1443,6 +1465,64 @@ fn mixed_intent_keeps_history_when_available_without_requiring_it() -> Result<()
                 );
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_task_round_trips_independent_source_coordinates() -> Result<()> {
+    use memora::runtime::{EvidenceSource::Code, TaskEvidenceOptions};
+    let temp = tempfile::tempdir()?;
+    fixture(temp.path())?;
+    let db = MemoraService::open(":memory:", temp.path())?;
+    let mut nav = NavigationSession::default();
+    let pack = db.task_evidence(
+        TaskRequest {
+            query: "retry_payment charge and the test",
+            intent: "what",
+            budget: 4096,
+            sessions: false,
+            semantic: false,
+            workspace: "default",
+        },
+        TaskEvidenceOptions {
+            sources: &[Code],
+            expected_head: None,
+            review_base: None,
+        },
+        &mut nav,
+        50,
+        Some(1024),
+    )?;
+    let wire = serde_json::to_string(&pack)?;
+    assert!(wire.len() <= 4096 && memora::code::token_count(&wire) <= 1024);
+    let compact: serde_json::Value = serde_json::from_str(&wire)?;
+    assert_eq!(compact["schema"], "memora.task-evidence/v2");
+    let evidence = compact["evidence"].as_array().unwrap();
+    assert!(!evidence.is_empty());
+    for row in evidence {
+        let file = &compact["code_sources"][row["file"].as_u64().unwrap() as usize];
+        let raw = fs::read_to_string(temp.path().join(file["path"].as_str().unwrap()))?;
+        let a = row["lines"][0].as_u64().unwrap() as usize;
+        let b = row["lines"][1].as_u64().unwrap() as usize;
+        let handle = row["handle"].as_str().unwrap();
+        let text = row["excerpt"].as_str().unwrap();
+        assert_eq!(
+            nav.read(&db.engine().code_index(), handle, 0, 4096)?.text,
+            text
+        );
+        assert_eq!(
+            text,
+            raw.lines()
+                .skip(a - 1)
+                .take(b - a + 1)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert_eq!(
+            row["digest"],
+            format!("blake3:{}", blake3::hash(text.as_bytes()).to_hex())
+        );
     }
     Ok(())
 }

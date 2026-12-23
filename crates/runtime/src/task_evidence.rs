@@ -14,6 +14,7 @@ use std::path::{Component, Path};
 mod budget;
 mod forward;
 mod review;
+mod wire;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +35,12 @@ impl EvidenceSource {
             _ => anyhow::bail!("expected source code, history, knowledge or approved_memory"),
         })
     }
+}
+
+#[derive(Clone, Copy)]
+enum EvidenceFormat {
+    ExpandedProbe,
+    Compact,
 }
 
 /// Explicit opt-in; absence of these options keeps the legacy task JSON.
@@ -200,22 +207,19 @@ impl ProviderResult {
     }
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone)]
 pub struct ContextEnvelope {
-    schema: &'static str,
+    format: EvidenceFormat,
     workspace: String,
     head: Option<String>,
     intent: String,
     untrusted: bool,
     limit_bytes: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
     limit_tokens: Option<usize>,
     used_bytes: usize,
     providers: Vec<Coverage>,
     evidence: Vec<Candidate>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<review::ReviewScope>,
-    #[serde(skip)]
     protected_pairs: usize,
 }
 
@@ -370,7 +374,7 @@ impl MemoraService {
             forward::Forward::default()
         };
         let mut output = ContextEnvelope {
-            schema: "memora.task-evidence/v1",
+            format: EvidenceFormat::Compact,
             workspace: request.workspace.into(),
             head: head.clone(),
             intent: plan.intent.into(),
@@ -409,9 +413,8 @@ impl MemoraService {
                     files.retain(|path| review.allowed_path(path));
                     symbols = review.symbols();
                 }
-                let only_code = (plan.sources.len() == 1).then_some(&output);
                 let (selection, lexical) =
-                    budget.plan_code(&mut source, head.as_deref(), only_code)?;
+                    budget.plan_code(&mut source, &output, plan.sources.len() == 1)?;
                 let mut items = review
                     .as_mut()
                     .map(|r| r.code_items())

@@ -72,7 +72,7 @@ memora --db ~/.memora.db --project /work/api mcp --code \
 
 ### 显式多源证据
 
-单工作区请求可以传 `sources`（CLI `--sources`）启用 `memora.task-evidence/v1`。省略则保留原有任务响应和排序。只读取显式选择的提供方；`code` 不自动读取记忆或提交。
+单工作区请求可以传 `sources`（CLI `--sources`）启用 `memora.task-evidence/v2`。省略则保留原有任务响应和排序。只读取显式选择的提供方；`code` 不自动读取记忆或提交。
 
 ```sh
 memora knowledge build
@@ -89,6 +89,16 @@ memora task-context retry_payment --sources code,history,knowledge,approved_memo
 各提供方保留本地排名，按任务意图轮流分配整个 JSON 共用的 byte/token 预算，不混比异构相似度分数。`providers` 的 `candidates` 是该提供方到达装配边界的候选数，等于 `selected + deduplicated + budget_omitted + filtered_unverifiable`（最后一项为零时省略）。`available` 表示有可验证候选，不保证预算选中；`no_match` 表示本次没有候选；`unverifiable` 表示匹配到了领域记录，但当前原文无法验证；`unavailable` 表示提供方失败，例如 Domain IR 未构建。没有匹配不代表不存在规则。只返回能核对原始 UTF-8 文件摘要的领域节点；知识来源不会绕过记忆的显式选择，已审批记忆需单独请求。该模式还不接受外部记录或多工作区请求；其他入口和现有离线回退不变。
 
 当任务意图为 `what` 或 `should`，同时启用 `code,knowledge` 时，会尝试 Domain IR → 代码/测试的一跳补检。使用查询命中的已审批领域节点、已审批的实现/约束/断言关系，以及当前 Git 中的精确路径与稳定符号 ID；不把同名符号作为替代。边证据落选时，已选代码仍要复核原来的关系和两端。缺少索引或关系时，单独的代码检索仍可工作。
+
+### 紧凑证据格式
+
+多源协议只有一个对外版本 `memora.task-evidence/v2`。早期草稿的展开格式仅用作装配和实验基线，并不提供并行入口。省略 `sources` 时仍是原有任务响应。已经带有工作树读取句柄的代码区间表示为：
+
+```json
+{"file":0,"lines":[12,17],"digest":"blake3:…","rank":1,"excerpt":"…","handle":"…"}
+```
+
+`file` 是同一响应里 `code_sources` 的零基下标，查表获得 `path` 和 `kind`。此类区间的提供方是 `code`、来源是 `working_tree`，Git 版本继承同一响应的 `head`（尚未提交时对应 `unborn`）。原始摘要、位置、排名和源句柄不省略。提交、图关系、确定版本的 Git 区间和记忆仍用各自的 `ref`。同一个 MCP 连接里按原工作区和句柄使用 `code.read`，不能把表下标当作句柄。按实际完整 JSON 计量。工作树顺序保持已可容纳的展开基线前缀，再使用压缩释放的预算补充证据，避免因更换编码而重做整函数的优先级判断。
 
 ### 固定版本的领域规则审查
 

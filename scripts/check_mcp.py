@@ -357,13 +357,18 @@ def run(binary, root, server=None):
             assert not read.get("isError"), read
             wire = read["content"][0]["text"]
             result = json.loads(wire)
-            assert result["schema"] == "memora.task-evidence/v1"
+            assert result["schema"] == "memora.task-evidence/v2"
             assert result["used_bytes"] == len(wire.encode()) <= 4096
             assert "shared_function rule 1" in wire
             assert "shared_function rule 0" not in wire and "unapproved" not in wire
-            handle = next(e["handle"] for e in result["evidence"] if e["ref"]["provider"] == "code")
-            assert "{ 1 }" in call("code.read", workspace="other", handle=handle)["content"][0]["text"]
-            assert call("code.read", workspace="default", handle=handle)["isError"]
+            code = next(e for e in result["evidence"] if "file" in e)
+            assert result["code_sources"][code["file"]]["path"] == "same.rs"
+            assert code["digest"].startswith("blake3:")
+            assert code["lines"] == [1, 1]
+            read = call("code.read", workspace="other", handle=code["handle"])
+            assert json.loads(read["content"][0]["text"])["text"] == code["excerpt"]
+            assert "{ 1 }" in code["excerpt"]
+            assert call("code.read", workspace="default", handle=code["handle"])["isError"]
             assert call("code.task", query="shared_function", workspace="other",
                         sources=["code"], expected_head="old")["isError"]
             assert call("code.task", query="shared_function",
