@@ -110,18 +110,25 @@ fn fit_record(
                 return Ok(Some((record, wire.len(), cost)));
             }
         }
-        let Some(history) = record.get_mut("history") else {
-            return Ok(None);
-        };
-        let Some(files) = history.get_mut("files").and_then(Value::as_array_mut) else {
-            return Ok(None);
-        };
-        if files.len() <= 1 {
+        if !shorten_history(&mut record) {
             return Ok(None);
         }
-        files.pop();
-        history["partial"] = json!(true);
     }
+}
+
+fn shorten_history(record: &mut Value) -> bool {
+    let Some(history) = record.get_mut("history") else {
+        return false;
+    };
+    let Some(files) = history.get_mut("files").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    if files.len() <= 1 {
+        return false;
+    }
+    files.pop();
+    history["partial"] = json!(true);
+    true
 }
 
 impl TaskContext {
@@ -299,16 +306,25 @@ impl TaskContext {
         let free = self.remaining()?.context("task context exceeds budget")?;
         let separator = usize::from(!self.evidence.is_empty());
         let bytes = (self.limit_bytes - self.used_bytes).saturating_sub(separator);
-        let Some((record, _, _)) = fit_record(&item, bytes, self.limit_tokens.map(|_| free))?
+        let Some((mut record, _, _)) = fit_record(&item, bytes, self.limit_tokens.map(|_| free))?
         else {
             return Ok(());
         };
-        self.evidence.push(record);
         self.omitted -= 1;
-        if !self.fits()? {
-            self.omitted += 1;
-            self.evidence.pop();
+        loop {
+            self.evidence.push(record);
+            if self.fits()? {
+                return Ok(());
+            }
+            // The full envelope may need another digit for used_bytes, or
+            // another token at a JSON boundary. Retry the next file prefix.
+            record = self.evidence.pop().expect("just pushed a record");
+            if !shorten_history(&mut record) {
+                break;
+            }
         }
+        self.omitted += 1;
+        self.measure()?;
         Ok(())
     }
 
@@ -695,6 +711,24 @@ mod tests {
             omitted: 1,
             evidence: vec![json!({"source":"code"})],
         };
+        // The record fits by itself, but used_bytes grows from three to
+        // four digits when it is serialized with the existing evidence.
+        pack.evidence[0]["excerpt"] = json!("");
+        let pad = pack.limit_bytes - pack.measure()? - wire.len() - 1;
+        pack.evidence[0]["excerpt"] = json!("x".repeat(pad));
+        pack.backfill(record.clone())?;
+        assert_eq!(pack.omitted, 0);
+        assert_eq!(
+            pack.evidence[1]["history"]["files"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(pack.evidence[1]["history"]["partial"], true);
+        assert!(pack.fits()?);
+        pack.evidence = vec![json!({"source":"code"})];
+        pack.omitted = 1;
         pack.limit_bytes = pack.measure()? + wire.len() + 1;
         pack.backfill(record)?;
         assert_eq!(pack.omitted, 0);
