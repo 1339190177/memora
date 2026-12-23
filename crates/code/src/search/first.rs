@@ -37,15 +37,15 @@ impl<'a> Goal<'a> {
 // observed scores. Small shortlists need no bins or calibrated cosine floor.
 // Positive singletons can corroborate a verified edge. Flat multi-candidate
 // distributions provide no preference.
-pub(super) struct UpperClass(f32);
+pub(crate) struct UpperClass(f32);
 
 impl UpperClass {
-    pub(super) fn contains(&self, s: Option<f32>) -> bool {
+    pub(crate) fn contains(&self, s: Option<f32>) -> bool {
         s.is_some_and(|v| v.is_finite() && v > 0. && v >= self.0)
     }
 }
 
-pub(super) fn upper_class(scores: impl Iterator<Item = f32>) -> UpperClass {
+pub(crate) fn upper_class(scores: impl Iterator<Item = f32>) -> UpperClass {
     let mut values: Vec<_> = scores.filter(|s| s.is_finite()).collect();
     values.sort_by(f32::total_cmp);
     let total: f64 = values.iter().copied().map(f64::from).sum();

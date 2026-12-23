@@ -275,6 +275,40 @@ pub(crate) fn affirmative_prose(raw: &str) -> String {
     text
 }
 
+/// Use the same exclusions as graph routing, but retain explicitly
+/// named files and identifiers even if they are grammatical words.
+pub(crate) fn history_keys(raw: &str) -> std::collections::BTreeSet<String> {
+    let mut names = Vec::new();
+    let Projection {
+        mut text, files, ..
+    } = project_with_names(raw, |i, name| {
+        names.push((i, name.to_owned()));
+    });
+    let excluded = Analysis::parse(&text.to_ascii_lowercase()).negatives;
+    for span in &excluded {
+        text.replace_range(span.clone(), &" ".repeat(span.len()));
+    }
+    let mut keys = super::terms(&text)
+        .split_whitespace()
+        .filter(|t| t.len() > 1 && !super::function_word(t))
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>();
+    for (i, path) in files {
+        names.push((
+            i,
+            path.rsplit_once('.')
+                .map_or(&*path, |(stem, _)| stem)
+                .to_owned(),
+        ));
+    }
+    for (i, name) in names {
+        if !excluded.iter().any(|range| range.contains(&i)) {
+            keys.extend(super::terms(&name).split_whitespace().map(str::to_owned));
+        }
+    }
+    keys
+}
+
 struct Projection {
     text: String,
     quoted_call: bool,
@@ -308,6 +342,10 @@ fn file_name(value: &str) -> Option<String> {
 }
 
 fn project(task: &str) -> Projection {
+    project_with_names(task, |_, _| {})
+}
+
+fn project_with_names(task: &str, mut name: impl FnMut(usize, &str)) -> Projection {
     let mut files = Vec::new();
     let mut identifiers = Vec::new();
     let heading_end = task.len() - task.trim_start().len()
@@ -334,11 +372,19 @@ fn project(task: &str) -> Projection {
                 // arbitrary snippets for string literals or comments.
                 if let Some(path) = file_name(&code) {
                     files.push((span.start, path));
-                } else if compound_identifier(&code)
-                    && let Some(start) = task[span.clone()].find(code.as_ref())
-                {
-                    let start = span.start + start;
-                    identifiers.push(start..start + code.len());
+                } else {
+                    if code
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':'))
+                    {
+                        name(span.start, &code);
+                    }
+                    if compound_identifier(&code)
+                        && let Some(start) = task[span.clone()].find(code.as_ref())
+                    {
+                        let start = span.start + start;
+                        identifiers.push(start..start + code.len());
+                    }
                 }
             }
             Event::Text(_) => text[span.clone()].copy_from_slice(&task.as_bytes()[span]),
@@ -382,6 +428,7 @@ fn project(task: &str) -> Projection {
             .windows(2)
             .any(|p| p == b"::" || (p[0] == b'.' && p[1].is_ascii_alphanumeric()));
         if qualified || token.iter().any(|b| b"_/\\".contains(b)) || text.get(i) == Some(&b'(') {
+            name(start, &task[start..i]);
             if compound_identifier(&task[start..i]) && text.get(i) != Some(&b'(') {
                 identifiers.push(start..i);
             }

@@ -18,7 +18,8 @@ mod fusion;
 mod heading;
 mod importers;
 mod intent;
-pub(crate) use intent::affirmative_prose;
+pub(crate) use first::upper_class;
+pub(crate) use intent::{affirmative_prose, history_keys};
 mod language;
 mod literal;
 #[cfg(feature = "local-model")]

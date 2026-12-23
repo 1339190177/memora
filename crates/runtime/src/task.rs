@@ -2,7 +2,7 @@
 use crate::MemoraService;
 use anyhow::{Context, Result, ensure};
 use memora_code::{Compact, Lineage, NavigationSession, TaskPlan, token_count};
-use memora_context::{ContextRequest, retrieval::terms, session::SessionQuery};
+use memora_context::{ContextRequest, session::SessionQuery};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -83,41 +83,41 @@ fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
     })
 }
 
-// Select the most relevant files within a commit before charging for it.
 fn history_hits(commits: Vec<Lineage>, q: &str, files: &[String]) -> Vec<Value> {
-    let mut keys = terms(q);
-    keys.retain(|k| {
-        !matches!(
-            k.as_str(),
-            "why" | "history" | "should" | "change" | "changed" | "历史" | "为何" | "为什"
-        )
-    });
-    let score = |s: &str| keys.intersection(&terms(s)).count();
-    let mut hits = Vec::new();
-    for mut c in commits {
-        let message = score(&format!("{} {}", c.subject, c.rationale));
-        let rank = |f: &memora_code::ChangeSummary| {
-            score(&format!("{} {}", f.path, f.changes.join(" "))) * 3
-                + usize::from(files.contains(&f.path))
-        };
-        c.files.sort_by_key(|f| std::cmp::Reverse(rank(f)));
-        let best = c.files.first().map_or(0, rank);
-        let dense = c
-            .similarity
-            .filter(|s| *s >= 0.44)
-            .map_or(0, |s| (s * 12.) as usize);
-        if message + best + dense == 0 {
-            continue;
-        }
-        c.partial |= c.files.len() > 3;
-        c.files.truncate(3);
-        hits.push((message * 5 + best + dense, c));
-    }
-    hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    hits.into_iter()
-        .take(8)
-        .map(|(_, c)| json!({"source":"commit","history":c}))
+    Lineage::ranked(commits, q, files)
+        .into_iter()
+        .map(|c| json!({"source":"commit","history":c}))
         .collect()
+}
+
+// Return the longest ranked file prefix that fits. A commit must retain
+// at least one verified file. Keep the original intact for later backfill.
+fn fit_record(
+    item: &Value,
+    bytes: usize,
+    tokens: Option<usize>,
+) -> Result<Option<(Value, usize, usize)>> {
+    let mut record = item.clone();
+    loop {
+        let wire = serde_json::to_string(&record)?;
+        if wire.len() <= bytes {
+            let cost = tokens.map_or(0, |_| token_count(&wire));
+            if tokens.is_none_or(|n| cost <= n) {
+                return Ok(Some((record, wire.len(), cost)));
+            }
+        }
+        let Some(history) = record.get_mut("history") else {
+            return Ok(None);
+        };
+        let Some(files) = history.get_mut("files").and_then(Value::as_array_mut) else {
+            return Ok(None);
+        };
+        if files.len() <= 1 {
+            return Ok(None);
+        }
+        files.pop();
+        history["partial"] = json!(true);
+    }
 }
 
 impl TaskContext {
@@ -144,59 +144,67 @@ impl TaskContext {
         Ok(self.remaining()?.is_some())
     }
 
-    // Charge whole records first. Lend all unused space to verified source
+    // Charge ranked records first. Lend all unused space to verified source
     // ranges, then to any lower-priority evidence if the plan is exhausted.
     fn assemble(
         &mut self,
         plan: &mut TaskPlan,
         mut groups: [Vec<Value>; 3],
     ) -> Result<Range<usize>> {
-        let (mut weights, order) = match self.intent.as_str() {
-            "why" => ([43, 20, 5], [0, 1, 2]),
-            "should" => ([15, 45, 5], [1, 0, 2]),
-            _ => ([15, 15, 5], [1, 0, 2]),
+        let order = if self.intent == "why" {
+            [0, 1, 2]
+        } else {
+            [1, 0, 2]
         };
-        // Keep the requested memory/session shares. For detailed repairs
-        // reserve less incidental history and backfill it after source.
-        if plan.source_first && self.intent != "why" {
-            weights[0] = 5;
-        }
         self.omitted = groups.iter().map(Vec::len).sum();
         self.omitted_lines = plan.lines();
-        let available = self.limit_bytes.saturating_sub(self.measure()?);
-        for i in order {
-            let mut bytes = available * weights[i] / 100;
-            let mut tokens = self
-                .limit_tokens
-                .map_or(usize::MAX, |b| b * weights[i] / 100);
+        // Incidental history can use leftover space after source. Only
+        // requested history competes up front with the live source plan.
+        let source = plan.lines() > 0;
+        let contenders = order
+            .into_iter()
+            .filter(|&i| !groups[i].is_empty() && (i != 0 || self.intent == "why" || !source))
+            .collect::<Vec<_>>();
+        let mut remaining = contenders.len() + usize::from(source);
+        for i in contenders {
+            let free = self.remaining()?.context("task context exceeds budget")?;
+            let available = self.limit_bytes - self.used_bytes;
+            let mut bytes = available / remaining;
+            let mut tokens = self.limit_tokens.map_or(usize::MAX, |_| free / remaining);
+            remaining -= 1;
             let mut deferred = Vec::new();
             for item in groups[i].drain(..) {
-                let s = serde_json::to_string(&item)?;
-                let cost = if self.limit_tokens.is_some() {
-                    token_count(&s)
-                } else {
-                    0
-                };
-                // The first record for the requested intent may borrow some
-                // space so a long explanation cannot lose to a shorter one.
+                // Let the primary record borrow only space left after
+                // charging the actual first verified line and envelope.
                 let primary = self.evidence.is_empty() && i == order[0] && self.intent != "what";
-                if (s.len() <= bytes && cost <= tokens)
-                    || (primary
-                        && s.len() <= available * 3 / 4
-                        && self.limit_tokens.is_none_or(|n| cost <= n * 3 / 4))
-                {
-                    self.evidence.push(item);
+                let (byte_cap, token_cap) = if primary {
+                    let left = if source {
+                        let left = self
+                            .try_source(plan, 0..1, 0)?
+                            .map(|t| (self.limit_bytes - self.used_bytes, t));
+                        self.evidence.clear();
+                        self.omitted_lines = plan.lines();
+                        left
+                    } else {
+                        None
+                    };
+                    let (b, t) = left.unwrap_or((available, free));
+                    (b, self.limit_tokens.map(|_| t))
+                } else {
+                    (bytes, self.limit_tokens.map(|_| tokens))
+                };
+                if let Some((record, size, cost)) = fit_record(&item, byte_cap, token_cap)? {
+                    self.evidence.push(record);
                     self.omitted -= 1;
                     if self.fits()? {
-                        bytes = bytes.saturating_sub(s.len() + 1);
+                        bytes = bytes.saturating_sub(size + 1);
                         tokens = tokens.saturating_sub(cost + 1);
                         continue;
                     }
                     self.omitted += 1;
-                    deferred.push(self.evidence.pop().unwrap());
-                } else {
-                    deferred.push(item);
+                    self.evidence.pop();
                 }
+                deferred.push(item);
             }
             groups[i] = deferred;
         }
@@ -348,13 +356,13 @@ impl MemoraService {
                     return None;
                 }
                 history_semantic = request.semantic && engine.code_index().rank_lineage(commits, q);
-                history_hits(commits.to_vec(), q, &[])
-                    .first()
-                    .and_then(|hit| {
-                        hit["history"]["files"][0]["path"]
-                            .as_str()
-                            .map(str::to_owned)
-                    })
+                Lineage::ranked(commits.to_vec(), q, &[])
+                    .into_iter()
+                    .next()?
+                    .files
+                    .into_iter()
+                    .next()
+                    .map(|file| file.path)
             })?;
         let head = plan.head().map(str::to_owned);
         let mut memory = ContextRequest::new(q, budget);
@@ -455,6 +463,127 @@ mod tests {
             assert_eq!(intent("why", q)?, "why");
         }
         Ok(())
+    }
+
+    fn revision(id: &str, title: &str, paths: &[&str]) -> Lineage {
+        Lineage {
+            commit: id.into(),
+            parent: None,
+            timestamp: 0,
+            subject: title.into(),
+            rationale: String::new(),
+            files: paths
+                .iter()
+                .map(|p| memora_code::ChangeSummary {
+                    path: p.to_string(),
+                    changes: vec![],
+                    added: 1,
+                    removed: 0,
+                })
+                .collect(),
+            partial: false,
+            similarity: None,
+        }
+    }
+
+    #[test]
+    fn history_preserves_explicit_names_and_ignores_excluded_prose() {
+        let commits = vec![
+            revision("other", "index cleanup", &["index.rs"]),
+            revision("target", "remove wrapper", &["history.rs"]),
+        ];
+        for query in [
+            "Explain `history`, without index cleanup",
+            "查看 `history.rs`，不要 index cleanup",
+            "Inspect history.rs\n> index cleanup",
+            "Inspect history.rs\n```\nindex cleanup\n```",
+        ] {
+            let hits = history_hits(commits.clone(), query, &[]);
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits[0]["history"]["commit"], "target", "{query}");
+        }
+    }
+
+    #[test]
+    fn history_rare_symbol_outweighs_repeated_background_words() {
+        let mut commits = vec![revision("recent", "cache purge", &["cache.rs"])];
+        commits.extend((0..10).map(|_| revision("noise", "cache purge", &["cache.rs"])));
+        commits.push(revision("target", "fix", &["shardFence.rs"]));
+        let hits = history_hits(commits, "why cache purge shard_fence", &[]);
+        assert_eq!(hits[0]["history"]["commit"], "target");
+    }
+
+    #[test]
+    fn history_dense_support_depends_on_separation_not_scale() {
+        for scale in [0.25, 1.] {
+            let commits = [("weak", 0.1), ("strong", 0.9), ("mid", 0.2)].map(|(id, s)| {
+                let mut c = revision(id, "other", &["lib.rs"]);
+                c.similarity = Some(s * scale);
+                c
+            });
+            let hits = history_hits(commits.into(), "why idempotency", &[]);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0]["history"]["commit"], "strong");
+        }
+    }
+
+    #[test]
+    fn history_flat_or_invalid_scores_alone_cannot_nominate_a_file() {
+        for scores in [vec![0.9], vec![0.9, 0.9], vec![f32::INFINITY, f32::NAN]] {
+            let commits = scores
+                .into_iter()
+                .map(|s| {
+                    let mut c = revision("other", "other", &["lib.rs"]);
+                    c.similarity = Some(s);
+                    c
+                })
+                .collect();
+            assert!(history_hits(commits, "why idempotency", &[]).is_empty());
+        }
+    }
+
+    #[test]
+    fn history_keeps_verified_candidates_until_the_wire_budget_is_known() {
+        let commits = (0..12)
+            .map(|n| revision(&n.to_string(), "retry", &["a.rs", "b.rs", "c.rs", "d.rs"]))
+            .collect();
+        let hits = history_hits(commits, "retry", &["d.rs".into()]);
+        assert_eq!(hits.len(), 12);
+        assert_eq!(hits[0]["history"]["files"][0]["path"], "d.rs");
+        assert_eq!(hits[0]["history"]["files"].as_array().unwrap().len(), 4);
+        assert_eq!(hits[0]["history"]["partial"], false);
+        assert_eq!(hits[11]["history"]["commit"], "11");
+    }
+
+    #[test]
+    fn history_packing_charges_the_partial_marker_and_keeps_a_verified_file() -> Result<()> {
+        let record = history_hits(
+            vec![revision("id", "retry", &["a.rs", "b.rs", "c.rs", "d.rs"])],
+            "retry",
+            &[],
+        )
+        .remove(0);
+        let mut two = record.clone();
+        two["history"]["partial"] = json!(true);
+        two["history"]["files"].as_array_mut().unwrap().truncate(2);
+        let wire = serde_json::to_string(&two)?;
+        for (bytes, tokens) in [(wire.len(), None), (usize::MAX, Some(token_count(&wire)))] {
+            let (packed, _, _) = fit_record(&record, bytes, tokens)?.unwrap();
+            assert_eq!(packed, two);
+        }
+        assert!(fit_record(&record, 1, None)?.is_none());
+        assert!(fit_record(&record, usize::MAX, Some(0))?.is_none());
+        assert_eq!(fit_record(&record, usize::MAX, None)?.unwrap().0, record);
+        assert_eq!(record["history"]["partial"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn history_edit_metadata_does_not_supply_query_terms() {
+        let mut c = revision("id", "fix", &["src/lib.rs"]);
+        c.files[0].changes.push("body_changed processQueue".into());
+        assert!(history_hits(vec![c.clone()], "what changed", &[]).is_empty());
+        assert_eq!(history_hits(vec![c], "process_queue", &[]).len(), 1);
     }
 
     #[test]

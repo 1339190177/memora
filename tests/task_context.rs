@@ -714,3 +714,35 @@ fn task_charges_escaped_source_and_unicode_paths_with_both_limits() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn history_and_source_share_the_wire_budget_only_when_requested() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    git(path, &["init", "-q"]);
+    for n in 0..12 {
+        fs::write(
+            path.join(format!("ledger_{n}.py")),
+            format!("def settle_{n}():\n    return {n}\n"),
+        )?;
+    }
+    git(path, &["add", "."]);
+    git(path, &["commit", "-qm", "Atomic ledger settlement"]);
+    let db = MemoraService::open(":memory:", path)?;
+    let mut nav = NavigationSession::default();
+    for budget in [1024, 8192] {
+        let history = task(&db, &mut nav, "why ledger settlement", budget, false)?;
+        let change = &history.evidence[0]["history"];
+        let count = change["files"].as_array().unwrap().len();
+        assert!(count > 0);
+        assert_eq!(change["partial"], count < 12);
+        assert_eq!(count == 12, budget == 8192);
+        assert!(history.evidence.iter().any(|v| v["path"].is_string()));
+        let source = task(&db, &mut nav, "ledger settlement", budget, false)?;
+        assert!(source.evidence[0]["path"].is_string());
+        if budget == 8192 {
+            assert!(source.evidence.iter().any(|v| v["source"] == "commit"));
+        }
+    }
+    Ok(())
+}
