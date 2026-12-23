@@ -265,6 +265,16 @@ impl<'a> Query<'a> {
     }
 }
 
+/// Keep the projection used for routing separate from the text used to
+/// retrieve named identifiers, including identifiers in quoted code.
+pub(crate) fn affirmative_prose(raw: &str) -> String {
+    let mut text = project(raw).text.to_ascii_lowercase();
+    for span in Analysis::parse(&text).negatives {
+        text.replace_range(span.clone(), &" ".repeat(span.len()));
+    }
+    text
+}
+
 struct Projection {
     text: String,
     quoted_call: bool,

@@ -18,6 +18,7 @@ mod fusion;
 mod heading;
 mod importers;
 mod intent;
+pub(crate) use intent::affirmative_prose;
 mod language;
 mod literal;
 #[cfg(feature = "local-model")]

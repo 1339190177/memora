@@ -76,6 +76,11 @@ impl TaskPlan {
         }
     }
 
+    /// Visible, affirmative text for automatic evidence selection.
+    pub fn intent_prose(query: &str) -> String {
+        crate::search::affirmative_prose(Self::intent_text(query))
+    }
+
     pub fn head(&self) -> Option<&str> {
         self.plan.head.as_deref()
     }

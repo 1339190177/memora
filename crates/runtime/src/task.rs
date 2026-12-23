@@ -33,51 +33,53 @@ pub struct TaskContext {
 }
 
 fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
-    let q = TaskPlan::intent_text(q).to_lowercase();
-    let has = |terms: &[&str]| {
-        terms.iter().any(|w| {
-            if w.is_ascii() {
-                q.split(|c: char| !c.is_ascii_alphabetic())
-                    .any(|token| token == *w)
-            } else {
-                q.contains(w)
-            }
-        })
-    };
-    Ok(match hint {
-        "what" | "why" | "should" => hint,
-        "auto"
-            if has(&[
-                "why",
-                "history",
-                "introduced",
-                "regression",
-                "为什么",
-                "为何",
-                "历史",
-                "回归",
-                "原因",
-            ]) =>
-        {
-            "why"
-        }
-        "auto"
-            if has(&[
-                "should",
-                "policy",
-                "convention",
-                "must",
-                "应该",
-                "应当",
-                "约定",
-                "规范",
-                "必须",
-            ]) =>
-        {
-            "should"
-        }
-        "auto" => "what",
+    match hint {
+        "what" | "why" | "should" => return Ok(hint),
+        "auto" => {}
         _ => anyhow::bail!("expected auto, what, why or should"),
+    }
+    let prose = TaskPlan::intent_prose(q);
+    let words = prose
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<std::collections::HashSet<_>>();
+    let contains = |word: &str| {
+        if word.is_ascii() {
+            words.contains(word)
+        } else {
+            prose.contains(word)
+        }
+    };
+    // Retain only the existing cues not recovered by dictionary alignment.
+    let mut history = ["introduced", "regression", "为何", "回归"]
+        .into_iter()
+        .any(contains);
+    let mut rules = [
+        "policy",
+        "convention",
+        "must",
+        "应当",
+        "约定",
+        "规范",
+        "必须",
+    ]
+    .into_iter()
+    .any(contains);
+    for (form, role) in include_str!("../data/task-roles.tsv")
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+    {
+        if contains(form) {
+            history |= role == "why";
+            rules |= role == "should";
+        }
+    }
+    // The wire format has one mode. Conflicting requests give neither
+    // source exclusive priority. Explicit hints have already returned.
+    Ok(match (history, rules) {
+        (true, false) => "why",
+        (false, true) => "should",
+        _ => "what",
     })
 }
 
@@ -425,6 +427,33 @@ mod tests {
             "why"
         );
         assert_eq!(intent("auto", "Cache\nshould it persist?")?, "should");
+        Ok(())
+    }
+
+    #[test]
+    fn route_only_unambiguous_requests_in_visible_prose() -> Result<()> {
+        for (q, expected) in [
+            ("Show `why` and `should`", "what"),
+            ("Inspect history_cache and should_retry()", "what"),
+            ("Show [cache](https://example.org/history)", "what"),
+            ("Cache\n> why change this?", "what"),
+            ("实现在哪里？不要历史记录。", "what"),
+            ("Show implementation without history", "what"),
+            ("Explain the reasons for backoff", "why"),
+            ("为什么延迟重试？", "why"),
+            ("Should the cache persist? Ignore `history`", "should"),
+            ("应该保存结果吗？", "should"),
+            ("Why did this change? Which rules apply?", "what"),
+            ("Show rules without history", "should"),
+            ("Must we keep `history_cache`?", "should"),
+            ("为何保留缓存？不看规则。", "why"),
+            ("Show policy.rs without conventions", "what"),
+            ("显示控制逻辑", "what"),
+            ("Inspect subject and grip", "what"),
+        ] {
+            assert_eq!(intent("auto", q)?, expected, "{q}");
+            assert_eq!(intent("why", q)?, "why");
+        }
         Ok(())
     }
 

@@ -23,6 +23,8 @@ uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_
 cmp "$dir/generated.tsv" crates/code/data/query-grammar.tsv
 uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_grammar.py "$dir" "$ECDICT" --function-words > "$dir/words.txt"
 cmp "$dir/words.txt" crates/code/data/function-words.txt
+uv run --no-project --with snowballstemmer==3.0.1 python -B scripts/build_query_grammar.py "$dir" "$ECDICT" --task-roles > "$dir/tasks.tsv"
+cmp "$dir/tasks.tsv" crates/runtime/data/task-roles.tsv
 ```
 
 ## Interpretation and limits
@@ -43,3 +45,9 @@ These conventions and the seven graph concepts remain explicit assumptions. The 
 [function-words.txt](function-words.txt) is a lexical filter derived separately for each training language. Among alphabetic forms, count auxiliaries, coordinating conjunctions, determiners, case markers, clause markers and interrogatives. Require a strict majority of grammatical uses, then keep forms whose grammatical count exceeds the mean among these majority forms. A majority of interrogative uses also qualifies a form regardless of frequency. This can retain rare spellings and may miss unannotated question forms.
 
 The full-text query protects parts of compound identifiers, qualified names, calls and backtick-delimited tokens. If filtering would empty the lexical query, it falls back to the original normalized tokens. The grammar and relational analysis still see the prose before filtering. The filter uses exact normalized tokens, so a Han bigram spanning a word boundary can survive.
+
+## Task evidence
+
+The [task role table](../../runtime/data/task-roles.tsv) uses the same pinned sources and attribution. Start with the protocol modes `why` and `should` and the associated evidence types `history` and `rule`. Take the primary Chinese gloss for each noun, adverb or auxiliary sense. For a noun in the training vocabulary, require the primary gloss of each noun to occur among the other noun's translations before including its English forms and primary gloss. Discard ambiguous assignments. This test rejects many spurious matches between unrelated senses.
+
+Automatic mode selection uses the affirmative prose projection before restoring identifiers. Both modes together leave the default evidence order intact. Explicit hints take precedence. Eleven legacy cues still contribute to selection in the runtime. Removing all of them lost coverage on the positive controls. The table can miss other paraphrases, and single words can still be ambiguous, particularly when a noun also functions as a verb.

@@ -203,7 +203,47 @@ def source_forms(dictionary, counts):
                 yield gloss, role
 
 
-def generate(folder, dictionary, lexical=False):
+def task_roles(dictionary, counts):
+    """Align the task modes and their evidence types through ECDICT senses."""
+    if hashlib.sha256(dictionary.read_bytes()).hexdigest() != SOURCE:
+        raise ValueError("Unexpected ECDICT revision")
+    modes = {"why": "why", "history": "why", "should": "should", "rule": "should"}
+    nouns = {}
+    roles = defaultdict(set)
+    with dictionary.open(encoding="utf8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            word = row["word"]
+            if word not in modes and word not in counts:
+                continue
+            for line in row["translation"].split(r"\n"):
+                pos, _, sense = line.partition(" ")
+                glosses = re.findall("[一-鿿]+", sense)
+                if not glosses or pos not in ("n.", "aux.", "adv."):
+                    continue
+                if pos == "n.":
+                    plurals = [x[2:] for x in row["exchange"].split("/") if x.startswith("s:")]
+                    nouns[word] = (glosses, plurals)
+                if word in modes:
+                    roles[word].add(modes[word])
+                    roles[glosses[0]].add(modes[word])
+    # Require reciprocal agreement on the primary gloss. Sharing only
+    # secondary senses can turn unrelated nouns into routing signals.
+    for label, mode in modes.items():
+        if label not in nouns:
+            continue
+        senses, _ = nouns[label]
+        for word, (glosses, plurals) in nouns.items():
+            if senses[0] in glosses and glosses[0] in senses:
+                for form in [word, *plurals]:
+                    if form.isalpha():
+                        roles[form].add(mode)
+                roles[glosses[0]].add(mode)
+    for word, labels in sorted(roles.items()):
+        if len(labels) == 1:
+            print(word, next(iter(labels)), sep="\t")
+
+
+def generate(folder, dictionary, lexical=False, tasks=False):
     counts = defaultdict(Counter)
     function_words = set()
     for name, digest in TRAINING.items():
@@ -232,6 +272,8 @@ def generate(folder, dictionary, lexical=False):
         for word in sorted(function_words):
             print(word)
         return
+    if tasks:
+        return task_roles(dictionary, counts)
     tags = {}
     for word, count in sorted(counts.items()):
         tag, n = count.most_common(1)[0]
@@ -254,6 +296,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("dictionary", type=Path)
-    parser.add_argument("--function-words", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--function-words", action="store_true")
+    output.add_argument("--task-roles", action="store_true")
     args = parser.parse_args()
-    generate(args.folder, args.dictionary, args.function_words)
+    generate(args.folder, args.dictionary, args.function_words, args.task_roles)
