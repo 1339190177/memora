@@ -223,7 +223,7 @@ pub(super) fn prefer_function(
         return;
     };
     let winner = scores[&id].file.unwrap();
-    if files[0] == winner || sim <= 0. || scores[&ranked[0].1].exact {
+    if files[0] == winner || sim <= 0. || protected(&scores[&ranked[0].1]) {
         return;
     }
     // Measure separation on the already verified shortlist. With only two
@@ -248,7 +248,7 @@ pub(super) fn prefer_function(
         mean += delta / n;
         m2 += delta * (f64::from(score) - mean);
     }
-    if n < 2. || sim <= next {
+    if n < 2. || !separates(sim, next) {
         return;
     }
     let lexical = |f| evidence[&f].lexical.unwrap_or(usize::MAX);
@@ -258,6 +258,16 @@ pub(super) fn prefer_function(
     if (corroborated && margin > spread / n.sqrt()) || (n > 2. && margin > spread) {
         promote(ranked, id);
     }
+}
+
+fn protected(c: &Candidate) -> bool {
+    c.exact || c.named || c.boost > 0. || c.endpoint || c.link_score > 0. || c.route_score > 0.
+}
+
+// Unit-vector similarities are bounded by one. Treat differences at
+// single-precision roundoff as ties, including around zero.
+fn separates(a: f32, b: f32) -> bool {
+    a.is_finite() && b.is_finite() && a - b > f32::EPSILON
 }
 
 // Pareto dominance on the verified shortlist. Keep the existing winner
@@ -273,7 +283,7 @@ pub(super) fn consensus(
         return;
     };
     let top = &scores[&head];
-    if top.exact || top.named || top.boost > 0. || top.endpoint {
+    if protected(top) {
         return;
     }
     let Some(sim) = top.similarity.filter(|v| v.is_finite()) else {
@@ -285,8 +295,7 @@ pub(super) fn consensus(
         let value = c.similarity?;
         (functions.contains(&id)
             && c.test == top.test
-            && value.is_finite()
-            && value > sim.max(0.)
+            && separates(value, sim.max(0.))
             && rank < top.lexical.unwrap_or(usize::MAX))
         .then_some((id, rank, value))
     });
@@ -294,7 +303,7 @@ pub(super) fn consensus(
         return;
     };
     let max_sim = eligible.clone().map(|(_, _, v)| v).fold(0., f32::max);
-    let mut winners = eligible.filter(|&(_, r, v)| r == min_rank && v == max_sim);
+    let mut winners = eligible.filter(|&(_, r, v)| r == min_rank && !separates(max_sim, v));
     if let Some((id, _, _)) = winners.next()
         && winners.next().is_none()
     {
@@ -323,6 +332,21 @@ mod tests {
         let top = || Candidate::default();
         let strong = (1, 0.7);
         let other = (2, 0.6);
+        for head in [
+            Candidate {
+                link_score: 1.,
+                ..top()
+            },
+            Candidate {
+                route_score: 1.,
+                ..top()
+            },
+            Candidate { boost: 1., ..top() },
+        ] {
+            assert_eq!(winner(head, strong, other, &[2, 3]), 1);
+        }
+        assert_eq!(winner(top(), (2, 0.5 + f32::EPSILON), other, &[2]), 1);
+        assert_eq!(winner(top(), (1, 0.7 + f32::EPSILON), strong, &[2, 3]), 1);
         assert_eq!(winner(top(), other, strong, &[2, 3]), 3);
         assert_eq!(winner(top(), strong, strong, &[2, 3]), 1);
         assert_eq!(winner(top(), (1, 0.6), (2, 0.7), &[2, 3]), 1);
