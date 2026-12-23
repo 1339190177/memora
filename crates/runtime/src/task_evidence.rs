@@ -200,7 +200,7 @@ impl ProviderResult {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ContextEnvelope {
     schema: &'static str,
     workspace: String,
@@ -369,6 +369,20 @@ impl MemoraService {
         } else {
             forward::Forward::default()
         };
+        let mut output = ContextEnvelope {
+            schema: "memora.task-evidence/v1",
+            workspace: request.workspace.into(),
+            head: head.clone(),
+            intent: plan.intent.into(),
+            untrusted: true,
+            limit_bytes: budget.bytes,
+            limit_tokens: budget.tokens,
+            used_bytes: 0,
+            providers: Vec::new(),
+            evidence: Vec::new(),
+            review: review.as_ref().map(|r| r.scope().clone()),
+            protected_pairs: 0,
+        };
         let mut pending = NavigationSession::default();
         let mut files = Vec::new();
         let mut symbols = Vec::new();
@@ -395,7 +409,9 @@ impl MemoraService {
                     files.retain(|path| review.allowed_path(path));
                     symbols = review.symbols();
                 }
-                let (selection, lexical) = budget.plan_code(&mut source, head.as_deref())?;
+                let only_code = (plan.sources.len() == 1).then_some(&output);
+                let (selection, lexical) =
+                    budget.plan_code(&mut source, head.as_deref(), only_code)?;
                 let mut items = review
                     .as_mut()
                     .map(|r| r.code_items())
@@ -604,20 +620,6 @@ impl MemoraService {
             batches.push(ProviderResult::new(*source, result));
         }
 
-        let mut output = ContextEnvelope {
-            schema: "memora.task-evidence/v1",
-            workspace: request.workspace.into(),
-            head,
-            intent: plan.intent.into(),
-            untrusted: true,
-            limit_bytes: budget.bytes,
-            limit_tokens: budget.tokens,
-            used_bytes: 0,
-            providers: Vec::new(),
-            evidence: Vec::new(),
-            review: review.as_ref().map(|r| r.scope().clone()),
-            protected_pairs: 0,
-        };
         budget.pack(&mut output, &mut batches)?;
         // Revalidate only references that survived the final shared budget.
         let handles = output

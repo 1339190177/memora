@@ -20,6 +20,22 @@ def read(path):
         return list(csv.DictReader(stream, delimiter="\t"))
 
 
+def source_rows(data):
+    if data.get("schema") != "memora.task-evidence/v1":
+        return [row for row in data["evidence"] if "path" in row]
+    result = []
+    for row in data["evidence"]:
+        ref = row["ref"]
+        if ref["provider"] != "code":
+            continue
+        # The versioned replay is unpinned code-only, so these are verified
+        # working-tree intervals, not graph edge witnesses.
+        assert row["handle"] and ref["anchor"]["type"] == "lines"
+        result.append(dict(path=ref["record"], start=ref["anchor"]["start"],
+                           end=ref["anchor"]["end"], excerpt=row["excerpt"]))
+    return result
+
+
 def measure(text, project, case, limit, tokenizer):
     data = json.loads(text)
     size = len(text.encode())
@@ -28,9 +44,7 @@ def measure(text, project, case, limit, tokenizer):
     assert size == data["used_bytes"] <= data["limit_bytes"]
     assert data.get("limit_tokens") == limit and (not limit or tokens <= limit)
     paths, coords = set(), set()
-    for row in data["evidence"]:
-        if "path" not in row:
-            continue
+    for row in source_rows(data):
         path = row["path"]
         paths.add(path)
         lines = row["excerpt"].split("\n")
@@ -49,7 +63,7 @@ def measure(text, project, case, limit, tokenizer):
 
 def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
             variants=None, env=None, audit=False, trace=False, languages=("en", "zh"),
-            token_caps=None, wire=False):
+            token_caps=None, wire=False, versioned=False):
     import tiktoken
 
     def git(*args):
@@ -57,6 +71,8 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
 
     assert git("rev-parse", "HEAD^{tree}") == tree and not git("status", "--porcelain", "--ignored")
     assert git("rev-list", "--count", "HEAD") == "1"
+    assert not (versioned and trace), "legacy path traces are not a versioned envelope"
+    head = git("rev-parse", "HEAD")
     tokenizer = tiktoken.get_encoding("cl100k_base")
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -86,13 +102,22 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
 
             def query(question, limit):
                 args = dict(query=question, lexical=not semantic)
+                if versioned:
+                    args.update(sources=["code"], expected_head=head)
                 if limit:
                     args["budget_tokens"] = limit
                 start = time.perf_counter()
                 reply = rpc("tools/call", name="code.task", arguments=args)
                 elapsed = (time.perf_counter() - start) * 1000
                 assert not reply.get("isError"), reply
-                return reply["content"][0]["text"], round(elapsed, 1)
+                text = reply["content"][0]["text"]
+                data = json.loads(text)
+                if versioned:
+                    assert data["schema"] == "memora.task-evidence/v1"
+                    assert [p["source"] for p in data["providers"]] == ["code"]
+                else:
+                    assert data.get("schema") != "memora.task-evidence/v1"
+                return text, round(elapsed, 1)
 
             rpc("initialize", protocolVersion="2025-06-18", capabilities={},
                 clientInfo=dict(name="task-eval", version="1"))
@@ -111,13 +136,13 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
                         rows.append(dict(variant=variant, key=prefix + case["id"] + lang,
                                          kind=case["kind"], hits=bits, ms=ms, tokens=tokens, bytes=size))
                         if wire:
-                            spans = [r for r in json.loads(text)["evidence"] if "path" in r]
+                            spans = source_rows(json.loads(text))
                             rows[-1].update(ranges=len(spans), paths=len({r["path"] for r in spans}),
                                             source_lines=sum(r["end"] - r["start"] + 1 for r in spans))
                         if audit:
                             gold = {ref.rsplit(":", 1)[0] for ref in case["refs"].split()}
-                            paths = [row["path"] for row in json.loads(text)["evidence"]
-                                     if "path" in row for line in row["excerpt"].splitlines()
+                            paths = [row["path"] for row in source_rows(json.loads(text))
+                                     for line in row["excerpt"].splitlines()
                                      if line.strip()]
                             rows[-1].update(lines=len(paths), outside=sum(p not in gold for p in paths))
                 variants = variants[1:] + variants[:1]

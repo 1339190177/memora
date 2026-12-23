@@ -37,52 +37,108 @@ impl BudgetAllocator {
         }
     }
 
-    /// Use the native planner's whole-function promotion and measured
-    /// independent competing blocks. This is a provider materialization
-    /// ceiling, not a fixed line or source share of the final envelope.
+    /// For a code-only query, price the exact versioned response before
+    /// dropping any source intervals. For multiple providers the final
+    /// allocator separately charges every candidate in the shared envelope.
     pub(super) fn plan_code(
         &self,
         source: &mut TaskPlan,
         head: Option<&str>,
+        template: Option<&ContextEnvelope>,
     ) -> Result<(Range<usize>, Vec<Candidate>)> {
-        source.prioritize_functions(self.bytes, self.tokens, |page| {
-            let data = records(page, head);
-            let wire = serde_json::to_string(&data)?;
-            Ok((wire.len(), self.tokens.map_or(0, |_| token_count(&wire))))
-        })?;
-        let measure = |range: Range<usize>| -> Result<Option<Vec<Candidate>>> {
-            let records = records(source.page(range)?, head);
+        let baseline = self.source_usage(&[], template, head)?.unwrap_or_default();
+        source.prioritize_functions(
+            self.bytes.saturating_sub(baseline.0),
+            self.tokens.map(|max| max.saturating_sub(baseline.1)),
+            |page| {
+                let wire = serde_json::to_string(&records(page, head))?;
+                // Charge the record and one separator, not a whole envelope
+                // for each independent candidate interval.
+                Ok((
+                    wire.len().saturating_sub(1),
+                    self.tokens.map_or(0, |_| token_count(&wire)),
+                ))
+            },
+        )?;
+        let measure = |plan: &TaskPlan, range: Range<usize>| -> Result<_> {
+            let records = records(plan.page(range)?, head);
             // Mirrors the navigation session's hard interval safety limit.
             if records.len() > 256 {
                 return Ok(None);
             }
-            let wire = serde_json::to_string(&records)?;
-            Ok(
-                (wire.len() <= self.bytes && self.tokens.is_none_or(|t| token_count(&wire) <= t))
-                    .then_some(records),
-            )
+            Ok(self
+                .source_usage(&records, template, head)?
+                .map(|cost| (records, cost)))
         };
         let mut start = 0;
-        while start < source.lines().min(64) && measure(start..start + 1)?.is_none() {
+        while start < source.lines().min(64) && measure(source, start..start + 1)?.is_none() {
             start += 1;
         }
         let mut low = start;
         let mut high = source.lines();
         while low < high {
             let mid = (low + high).div_ceil(2);
-            if measure(start..mid)?.is_some() {
+            if measure(source, start..mid)?.is_some() {
                 low = mid;
             } else {
                 high = mid - 1;
             }
         }
         let end = source.complete_end(start..low);
-        if end < low
-            && let Some(records) = measure(start..end)?
-        {
-            return Ok((start..end, records));
+        let mut selection = start..low;
+        if end < low && measure(source, start..end)?.is_some() {
+            selection = start..end;
         }
-        Ok((start..low, measure(start..low)?.unwrap_or_default()))
+        let Some((items, (bytes, tokens))) = measure(source, selection.clone())? else {
+            return Ok((start..start, Vec::new()));
+        };
+        let packed = source.pack_tail(
+            selection.clone(),
+            self.bytes.saturating_sub(bytes),
+            self.tokens.map(|max| max.saturating_sub(tokens)),
+        )?;
+        if packed != selection
+            && let Some((items, _)) = measure(source, packed.clone())?
+        {
+            Ok((packed, items))
+        } else {
+            Ok((selection, items))
+        }
+    }
+
+    fn source_usage(
+        &self,
+        items: &[Candidate],
+        template: Option<&ContextEnvelope>,
+        head: Option<&str>,
+    ) -> Result<Option<(usize, usize)>> {
+        let wire = if let Some(template) = template {
+            let mut preview = template.clone();
+            let mut coverage = ProviderResult::new(
+                EvidenceSource::Code,
+                Ok((vec![], head.map(str::to_owned), 0)),
+            )
+            .coverage;
+            if !items.is_empty() {
+                coverage.state = super::ProviderState::Available;
+                coverage.selected = items.len();
+                coverage.candidates = items.len();
+            }
+            preview.providers.push(coverage);
+            preview.evidence = items.to_vec();
+            if !self.fits(&mut preview)? {
+                return Ok(None);
+            }
+            serde_json::to_string(&preview)?
+        } else {
+            serde_json::to_string(items)?
+        };
+        let bytes = wire.len();
+        let tokens = self.tokens.map_or(0, |_| token_count(&wire));
+        Ok(
+            (bytes <= self.bytes && self.tokens.is_none_or(|max| tokens <= max))
+                .then_some((bytes, tokens)),
+        )
     }
 
     /// Reserve one proof pair per relevant source when it fits alongside
