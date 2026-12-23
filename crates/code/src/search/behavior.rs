@@ -325,6 +325,18 @@ impl CodeIndex<'_> {
         let mut rows = stmt.query(params![ids, self.project])?;
         let mut candidates = Vec::new();
         let question = query.question.is_some() || query.prose.trim_end().ends_with(['?', '？']);
+        // A trailing named object can be the target of an imperative.
+        // Keep the distribution check when the name is the subject of
+        // a report or is mentioned without any other request.
+        let line = query
+            .prose
+            .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        let object = line
+            .rsplit_once(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .is_some_and(|(prefix, name)| {
+                prefix.contains(char::is_alphanumeric)
+                    && request.identifiers.contains(&name.to_ascii_lowercase())
+            });
         while let Some(row) = rows.next()? {
             let summary = row.get_ref(1)?.as_str()?;
             let ceiling = request.ceiling(summary, matcher.as_ref());
@@ -358,6 +370,7 @@ impl CodeIndex<'_> {
             // A single variable in an issue report does not establish
             // that the author is looking for a guard.
             if !question
+                && !object
                 && strength == Evidence::NamedGuard
                 && request.identifiers.len() == 1
                 && !upper
@@ -834,6 +847,9 @@ mod tests {
             let mut verified = Verified::new(paths.iter().map(|p| p.to_string()).collect());
             index.prefer_behavior(&Query::parse(task), &mut ranked, &mut verified)
         };
+        assert_eq!(run("Check tenantId")?, Some(128));
+        assert_eq!(run("校验 tenantId")?, Some(128));
+        assert_eq!(run("tenantId")?, None);
         assert_eq!(run("tenantId crash")?, None);
         assert_eq!(run("tenantId crashes during startup")?, None);
         assert_eq!(run("启动时 tenantId 导致崩溃")?, None);
