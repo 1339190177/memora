@@ -413,6 +413,9 @@ impl NavigationSession {
                     plan.statements(&self.layouts, &prompt);
                 }
                 plan.blocks(&prompt);
+                if result.as_ref().is_some_and(|r| !r.literal_only) {
+                    plan.forwarding(&index, &seeds, q)?;
+                }
             }
             if let Some(r) = result.as_ref().filter(|r| !r.literal_only && !source_first) {
                 functions = definitions::ranked(&plan, r);
