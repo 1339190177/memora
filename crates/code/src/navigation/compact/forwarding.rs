@@ -136,10 +136,12 @@ impl Plan {
         let mut evidence = HashMap::<i64, f32>::new();
         let mut receiver_fields = HashMap::<(i64, usize), f32>::new();
         let mut resolved_sites = HashMap::<i64, Vec<(usize, usize, usize, f32)>>::new();
-        let mut readers = HashMap::<i64, f32>::new();
+        let normalized = crate::search::terms(&prose);
+        let requested = crate::search::query_terms(&normalized).collect::<HashSet<_>>();
+        let mut readers = HashMap::<i64, (String, f32)>::new();
         let mut data = index.db.prepare_cached(
             "
-            SELECT s.id,s.name,s.first_line,s.last_line,r.line,t.name,t.first_line,t.last_line,t.id
+            SELECT s.id,s.name,s.first_line,s.last_line,r.line,t.name,t.first_line,t.last_line,t.id,t.qualified,s.qualified
             FROM code_file f JOIN code_symbol s ON s.file=f.id
             LEFT JOIN code_rel r ON r.src=s.id AND r.kind='READS_FIELD'
             LEFT JOIN code_symbol t ON t.id=r.target AND t.file=s.file
@@ -160,9 +162,21 @@ impl Plan {
                     evidence.insert(id, score);
                 }
                 if let Some(name) = row.get_ref(5)?.as_str_or_null()? {
-                    if score > 0. {
-                        let best = readers.entry(row.get(8)?).or_default();
-                        *best = best.max(score);
+                    let owner = split(row.get_ref(9)?.as_str()?).0;
+                    let reader = direct(
+                        file,
+                        row.get_ref(1)?.as_str()?,
+                        row.get::<_, u32>(2)? as usize,
+                        row.get::<_, u32>(3)? as usize,
+                    );
+                    if reader > 0.
+                        && !owner.is_empty()
+                        && split(row.get_ref(10)?.as_str()?).0 == owner
+                    {
+                        let best = readers
+                            .entry(row.get(8)?)
+                            .or_insert_with(|| (owner.to_owned(), 0f32));
+                        best.1 = best.1.max(reader);
                     }
                     let score = direct(
                         file,
@@ -376,9 +390,13 @@ impl Plan {
                     && field_hit > 0.
                     && !evidence.contains_key(&id)
                     && names_property(method, field)
-                    && let Some(reader) = row
+                    && crate::search::terms(field)
+                        .split_whitespace()
+                        .any(|w| requested.contains(w))
+                    && let Some((owner, reader)) = row
                         .get::<_, Option<i64>>(7)?
                         .and_then(|target| readers.get(&target))
+                    && split(row.get_ref(1)?.as_str()?).0 == owner
                     && !row.get::<_, bool>(9)?
                 {
                     facts.record(
@@ -646,12 +664,12 @@ func (c *Cache) initialize(n int) { c.limit = n }
         let db = rusqlite::Connection::open_in_memory()?;
         let index = CodeIndex::new(&db, project);
         index.refresh()?;
-        let run = |seeds: &[Seed]| -> Result<Vec<_>> {
+        let run = |seeds: &[Seed], query: &str| -> Result<Vec<_>> {
             let mut plan = empty();
             plan.project = project.into();
             plan.file(&HashSet::from([path.into()]), path, None)?
                 .unwrap();
-            plan.forwarding(&index, seeds, "update capacity", &Layouts::default())?;
+            plan.forwarding(&index, seeds, query, &Layouts::default())?;
             Ok(plan
                 .items
                 .iter()
@@ -659,12 +677,12 @@ func (c *Cache) initialize(n int) { c.limit = n }
                 .map(|e| (e.start, e.end))
                 .collect())
         };
-        assert!(run(&[seed(0, "limit", 3, 3)])?.is_empty());
-        assert!(run(&[seed(0, "limit", 6, 6), seed(0, "capacity", 8, 8)])?.is_empty());
-        assert_eq!(
-            run(&[seed(0, "limit", 3, 3), seed(0, "capacity", 8, 8)])?,
-            [(9, 11)]
-        );
+        let q = "update capacity limit";
+        let both = [seed(0, "limit", 3, 3), seed(0, "capacity", 8, 8)];
+        assert!(run(&[seed(0, "limit", 3, 3)], q)?.is_empty());
+        assert!(run(&[seed(0, "limit", 6, 6), seed(0, "capacity", 8, 8)], q)?.is_empty());
+        assert!(run(&both, "update capacity")?.is_empty());
+        assert_eq!(run(&both, q)?, [(9, 11)]);
         Ok(())
     }
 
