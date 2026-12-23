@@ -70,6 +70,55 @@ memora --db ~/.memora.db --project /work/api mcp --code \
 
 在同一连接里用相同别名回读，下一页传入返回的 `next_offset`。句柄绑定项目、HEAD、文件摘要和行区间。普通导航、紧凑分页和任务查询都会检查版本。空提交、首次提交、路径被忽略或目标文件变化都会使旧定位失效。过期后重新发起原查询。CLI 进程退出时会话结束。MCP 的任务接口不提供原始会话开关。
 
+### 显式多源证据
+
+单工作区请求可以传 `sources`（CLI `--sources`）启用 `memora.task-evidence/v2`。省略则保留原有任务响应和排序。只读取显式选择的提供方；`code` 不自动读取记忆或提交。
+
+```sh
+memora knowledge build
+memora task-context retry_payment --sources code,history,knowledge,approved_memory \
+  --expected-head "$(git rev-parse HEAD)" --budget-tokens 4096
+```
+
+```json
+{"name":"code.task","arguments":{"query":"retry_payment","sources":["code","history","knowledge","approved_memory"],"budget_tokens":4096}}
+```
+
+证据引用包含提供方、记录、版本、定位、来源和可选读取句柄。在同一 MCP 连接使用 `code.read` 回读代码。代码引用的 BLAKE3 摘要针对所返回的区间文本，句柄另绑定完整源文件摘要；普通查询可能读取带未提交改动的工作树。记忆的 byte 区间指向被批准的原始记录，而不是带省略标记的返回摘录。`expected_head` 是精确 HEAD 比对，不会检出其他提交。
+
+各提供方保留本地排名，按任务意图轮流分配整个 JSON 共用的 byte/token 预算，不混比异构相似度分数。`providers` 的 `candidates` 是该提供方到达装配边界的候选数，等于 `selected + deduplicated + budget_omitted + filtered_unverifiable`（最后一项为零时省略）。`available` 表示有可验证候选，不保证预算选中；`no_match` 表示本次没有候选；`unverifiable` 表示匹配到了领域记录，但当前原文无法验证；`budget_limited` 表示存在已排序的工作树行，但预备预算没有物化任何可送入装配的代码候选；`unavailable` 表示提供方失败，例如 Domain IR 未构建。没有匹配不代表不存在规则。只返回能核对原始 UTF-8 文件摘要的领域节点；知识来源不会绕过记忆的显式选择，已审批记忆需单独请求。该模式还不接受外部记录或多工作区请求；其他入口和现有离线回退不变。
+
+`code.ranked_unmaterialized_lines` 单独统计工作树排序序列中未进入候选页的行数（为零则省略）。这是预备 byte/token 预算或区间上限造成的截断，在后续审查路径过滤、候选去重和共享装配之前计数。不包括尚未召回或未进入短名单的文件，也不统计 Git/领域图补检区间。`budget_omitted` 仍只数已进入共享装配但落选的**候选项**，不能与行数相加。有候选可用但源码页不完整时仍为 `available`，并报告非零行数。
+
+当任务意图为 `what` 或 `should`，同时启用 `code,knowledge` 时，会尝试 Domain IR → 代码/测试的一跳补检。使用查询命中的已审批领域节点、已审批的实现/约束/断言关系，以及当前 Git 中的精确路径与稳定符号 ID；不把同名符号作为替代。边证据落选时，已选代码仍要复核原来的关系和两端。缺少索引或关系时，单独的代码检索仍可工作。
+
+### 紧凑证据格式
+
+多源协议只有一个对外版本 `memora.task-evidence/v2`。早期草稿的展开格式仅用作装配和实验基线，并不提供并行入口。省略 `sources` 时仍是原有任务响应。已经带有工作树读取句柄的代码区间表示为：
+
+```json
+{"file":0,"lines":[12,17],"digest":"blake3:…","rank":1,"excerpt":"…","handle":"…"}
+```
+
+`file` 是同一响应里 `code_sources` 的零基下标，查表获得 `path` 和 `kind`。此类区间的提供方是 `code`、来源是 `working_tree`，Git 版本继承同一响应的 `head`（尚未提交时对应 `unborn`）。原始摘要、位置、排名和源句柄不省略。提交、图关系、确定版本的 Git 区间和记忆仍用各自的 `ref`。同一个 MCP 连接里按原工作区和句柄使用 `code.read`，不能把表下标当作句柄。按实际完整 JSON 计量。工作树顺序保持已可容纳的展开基线前缀，再使用压缩释放的预算补充证据，避免因更换编码而重做整函数的优先级判断。
+
+### 固定版本的领域规则审查
+
+`review_base`（CLI `--review-base`）和 `expected_head` 必须是完整 Git commit ID，base 必须是当前 HEAD 的祖先。使用干净的 tracked checkout，查询不会切换提交。必须显式选择 `code,history,knowledge`；需要已批准的历史决策时增加 `approved_memory`。
+
+```sh
+memora knowledge build
+memora task-context 'refund limit' --sources code,history,knowledge,approved_memory \
+  --review-base "$(git merge-base HEAD main)" --expected-head "$(git rev-parse HEAD)" \
+  --budget-tokens 4096
+```
+
+先从共享 Git 语义差分选最多 12 个当前符号。以精确路径和稳定符号 ID 查询已提交的直接调用，最多每符号四个调用者，附真实调用行、测试调用、解析来源和置信度。用同一个符号 ID 反查 Domain IR，沿已批准的关系最多两跳；端点必须是当前项目中的可验证提交内容。经人工批准保留的名称推断仍标记 `needs_verification`。Git 片段用 commit/path/line 回看，来源句柄仍使用 `code.read`。关系摘要绑定关系版本与端点，不是 ADR 文件摘要；原文在规则候选的 `doc:<path>:<line>`。代码证据和规则都由同一预算计量，不能据此判定规则已经执行或测试已通过。
+
+组装时复用常规任务的整函数优先器，按实际序列化的范围和独立候选成本衡量，不再固定取前 192 行。审查结果会尝试成对保护一组实现/测试或调用、一组规则/关系；只有仍能放下其他可用提供方各自的首条可容纳证据时才保护，失败时恢复候选排序再按轮分配。实际配对数写入可选 trace，最终整个 JSON 始终重新计量。
+
+`review.conclusion` 一律为 `not_evaluated`。单纯移动或重命名保留差分事实，不启动业务规则补检；删除、不支持语义解析、缺少源版本和超过上限的变化不计作业务证据。未覆盖的路径、关系或调用不代表无影响。当前切片只覆盖本地 Git 和已有 Domain IR，未自动拉取 GitHub PR 或导入外部审批。
+
 ### 跨仓任务
 
 ```json
@@ -81,6 +130,8 @@ memora --db ~/.memora.db --project /work/api mcp --code \
 ### 语句切片和遗漏诊断
 
 常规任务复用按源码摘要缓存的语法树布局。候选包含函数内部的条件、赋值、调用和返回语句，最多沿局部定义、控制依赖和返回或断言消费关系走两跳。仅处理有界的高分候选，不保证追踪别名、动态调用或所有分支汇合。设置 `MEMORA_EVIDENCE_SLICES=0` 可关闭新增语句候选，`MEMORA_EVIDENCE_FLOW=0` 可单独关闭依赖扩展。
+
+新版多源任务可单独设置 `MEMORA_TASK_EVIDENCE_TRACE=1`，把只含数量的诊断写入 stderr：已物化的候选文件和区间、文件短名单、排序/读取行数、图补检区间、预算和最终复核结果。计数反映阶段已处理的候选，不是索引里所有匹配。新版诊断不会输出查询、路径、Git ID、摘录或原始错误。
 
 宿主显式设置 `MEMORA_TASK_TRACE=1` 后，每次任务完成时 stderr 会记录候选区间、打包后的行顺序及选中范围。只在可信环境启用，记录含项目相对路径。单仓评测通过 `eval/evidence/budget/task/stages.py` 离线比对行号。多仓日志描述各仓汇总前的候选页。
 

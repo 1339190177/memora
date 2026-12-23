@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from threading import Timer
 
 HERE = Path(__file__).resolve().parent
 TREE = "a73e86cf81ef5eef16713ccacaf15c1fcb1ebb6a"
@@ -20,6 +21,54 @@ def read(path):
         return list(csv.DictReader(stream, delimiter="\t"))
 
 
+def requested_schema(versioned):
+    return "memora.task-evidence/v2" if versioned == "compact" else "memora.task-evidence/v1"
+
+
+def expanded_wire(data):
+    """Lossless v2-to-v1 expansion without retrieving/reranking any source."""
+    assert data["schema"] == "memora.task-evidence/v2"
+    expanded = dict(data)
+    table = expanded.pop("code_sources")
+    expanded["schema"] = "memora.task-evidence/v1"
+    expanded["evidence"] = []
+    for row in data["evidence"]:
+        if "file" not in row:
+            expanded["evidence"].append(row)
+            continue
+        assert 0 <= row["file"] < len(table)
+        source = table[row["file"]]
+        start, end = row["lines"]
+        ref = dict(provider="code", record=source["path"], revision=data["head"] or "unborn",
+                   digest=row["digest"], anchor=dict(type="lines", start=start, end=end))
+        expanded["evidence"].append(dict(ref=ref, kind=source["kind"], provenance="working_tree",
+                                         rank=row["rank"], excerpt=row["excerpt"], handle=row["handle"]))
+    while True:
+        wire = json.dumps(expanded, ensure_ascii=False, separators=(",", ":"))
+        used = len(wire.encode())
+        if expanded["used_bytes"] == used:
+            return wire
+        expanded["used_bytes"] = used
+
+
+def source_rows(data):
+    if data.get("schema") == "memora.task-evidence/v2":
+        data = json.loads(expanded_wire(data))
+    if data.get("schema") != "memora.task-evidence/v1":
+        return [row for row in data["evidence"] if "path" in row]
+    result = []
+    for row in data["evidence"]:
+        ref = row["ref"]
+        if ref["provider"] != "code":
+            continue
+        # The versioned replay is unpinned code-only, so these are verified
+        # working-tree intervals, not graph edge witnesses.
+        assert row["handle"] and ref["anchor"]["type"] == "lines"
+        result.append(dict(path=ref["record"], start=ref["anchor"]["start"],
+                           end=ref["anchor"]["end"], excerpt=row["excerpt"]))
+    return result
+
+
 def measure(text, project, case, limit, tokenizer):
     data = json.loads(text)
     size = len(text.encode())
@@ -28,9 +77,7 @@ def measure(text, project, case, limit, tokenizer):
     assert size == data["used_bytes"] <= data["limit_bytes"]
     assert data.get("limit_tokens") == limit and (not limit or tokens <= limit)
     paths, coords = set(), set()
-    for row in data["evidence"]:
-        if "path" not in row:
-            continue
+    for row in source_rows(data):
         path = row["path"]
         paths.add(path)
         lines = row["excerpt"].split("\n")
@@ -49,7 +96,7 @@ def measure(text, project, case, limit, tokenizer):
 
 def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
             variants=None, env=None, audit=False, trace=False, languages=("en", "zh"),
-            token_caps=None, wire=False):
+            token_caps=None, wire=False, versioned=False):
     import tiktoken
 
     def git(*args):
@@ -57,6 +104,7 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
 
     assert git("rev-parse", "HEAD^{tree}") == tree and not git("status", "--porcelain", "--ignored")
     assert git("rev-list", "--count", "HEAD") == "1"
+    head = git("rev-parse", "HEAD")
     tokenizer = tiktoken.get_encoding("cl100k_base")
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -77,22 +125,37 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
                     message["id"] = sequence
                 print(json.dumps(message), file=proc.stdin, flush=True)
                 if "id" in message:
-                    for line in proc.stdout:
-                        reply = json.loads(line)
-                        if reply.get("id") == sequence:
-                            assert "result" in reply, reply
-                            return reply["result"]
-                    raise RuntimeError("MCP server exited")
+                    deadline = Timer(60, proc.kill)
+                    deadline.daemon = True
+                    deadline.start()
+                    try:
+                        for line in proc.stdout:
+                            reply = json.loads(line)
+                            if reply.get("id") == sequence:
+                                assert "result" in reply, reply
+                                return reply["result"]
+                        raise RuntimeError(f"MCP exited or timed out during {method}")
+                    finally:
+                        deadline.cancel()
 
             def query(question, limit):
                 args = dict(query=question, lexical=not semantic)
+                if versioned:
+                    args.update(sources=["code"], expected_head=head)
                 if limit:
                     args["budget_tokens"] = limit
                 start = time.perf_counter()
                 reply = rpc("tools/call", name="code.task", arguments=args)
                 elapsed = (time.perf_counter() - start) * 1000
                 assert not reply.get("isError"), reply
-                return reply["content"][0]["text"], round(elapsed, 1)
+                text = reply["content"][0]["text"]
+                data = json.loads(text)
+                if versioned:
+                    assert data["schema"] == requested_schema(versioned)
+                    assert [p["source"] for p in data["providers"]] == ["code"]
+                else:
+                    assert data.get("schema") not in ("memora.task-evidence/v1", "memora.task-evidence/v2")
+                return text, round(elapsed, 1)
 
             rpc("initialize", protocolVersion="2025-06-18", capabilities={},
                 clientInfo=dict(name="task-eval", version="1"))
@@ -110,14 +173,18 @@ def capture(project, binary, cases, *, tree=TREE, prefix="rust", semantic=False,
                         bits, tokens, size = measure(text, project, case, limit, tokenizer)
                         rows.append(dict(variant=variant, key=prefix + case["id"] + lang,
                                          kind=case["kind"], hits=bits, ms=ms, tokens=tokens, bytes=size))
+                        if versioned == "compact":
+                            expanded = expanded_wire(json.loads(text))
+                            rows[-1].update(expanded_bytes=len(expanded.encode()),
+                                            expanded_tokens=len(tokenizer.encode_ordinary(expanded)))
                         if wire:
-                            spans = [r for r in json.loads(text)["evidence"] if "path" in r]
+                            spans = source_rows(json.loads(text))
                             rows[-1].update(ranges=len(spans), paths=len({r["path"] for r in spans}),
                                             source_lines=sum(r["end"] - r["start"] + 1 for r in spans))
                         if audit:
                             gold = {ref.rsplit(":", 1)[0] for ref in case["refs"].split()}
-                            paths = [row["path"] for row in json.loads(text)["evidence"]
-                                     if "path" in row for line in row["excerpt"].splitlines()
+                            paths = [row["path"] for row in source_rows(json.loads(text))
+                                     for line in row["excerpt"].splitlines()
                                      if line.strip()]
                             rows[-1].update(lines=len(paths), outside=sum(p not in gold for p in paths))
                 variants = variants[1:] + variants[:1]

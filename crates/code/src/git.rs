@@ -157,6 +157,33 @@ impl GitRepo {
         &self.root
     }
 
+    /// Tracked, non-ignored project files for task evidence from all domains.
+    pub fn evidence_paths(&self) -> Result<std::collections::HashSet<String>> {
+        Ok(crate::tree::list_visible(&self.root, |_| true)?
+            .context("Git project required")?
+            .0
+            .into_iter()
+            .collect())
+    }
+
+    /// A review of committed revisions must not use staged or dirty worktree
+    /// evidence. Untracked paths are already outside the evidence allowlist.
+    pub fn tracked_checkout_clean(&self) -> Result<bool> {
+        Ok(run(
+            &self.root,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=no",
+                "--ignore-submodules=none",
+                "--",
+                ".",
+            ],
+        )?
+        .is_empty())
+    }
+
     pub fn worktree_root(&self) -> Result<PathBuf> {
         let top = text(&self.root, &["rev-parse", "--show-toplevel"])?;
         Path::new(&top)

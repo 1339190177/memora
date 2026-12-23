@@ -8,19 +8,26 @@ use memora::{
 use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args([
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgSign=false",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
+    git_at(root, args, None);
+}
+
+fn git_at(root: &Path, args: &[&str], stamp: Option<&str>) {
+    let mut command = Command::new("git");
+    command.current_dir(root).args([
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+    ]);
+    if let Some(stamp) = stamp {
+        command
+            .env("GIT_AUTHOR_DATE", stamp)
+            .env("GIT_COMMITTER_DATE", stamp)
+            .args(["-c", "core.autocrlf=false"]);
+    }
+    let output = command.args(args).output().unwrap();
     assert!(output.status.success(), "{:?}", output);
 }
 
@@ -142,6 +149,187 @@ fn task_links_live_sources_to_history_and_only_approved_rules() -> Result<()> {
     let same = task(&db, &mut nav, "retry_payment", 4096, false)?;
     assert!(!serde_json::to_string(&same)?.contains("jitter"));
     assert!(task(&db, &mut nav, "retry_payment", 1023, false).is_err());
+    Ok(())
+}
+
+#[test]
+fn task_keeps_approved_passage_under_shared_wire_budget() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let mut db = MemoraService::open(":memory:", root.path())?;
+    let key = "retry_payment: violet gateway jitter prevents duplicate charges.";
+    let content = format!(
+        "支付重试规则\n{}\n{key}\n{}",
+        "Routine archival message. ".repeat(180),
+        "Routine details. ".repeat(60),
+    );
+    let content = content.trim();
+    let id = db.propose("review", proposal(content), 1)?;
+    db.review(id, Review::Approve, "owner", 2)?;
+    let pending = db.propose(
+        "review",
+        proposal("retry_payment violet gateway pending rule"),
+        3,
+    )?;
+    let mut nav = NavigationSession::default();
+    let mut fetch = |db: &MemoraService| {
+        db.task_context_with_tokens(
+            TaskRequest {
+                query: "retry_payment violet gateway jitter",
+                intent: "should",
+                budget: 4096,
+                sessions: false,
+                semantic: false,
+                workspace: "default",
+            },
+            &mut nav,
+            50,
+            Some(4096),
+        )
+    };
+    let pack = fetch(&db)?;
+    let wire = serde_json::to_string(&pack)?;
+    assert_eq!(pack.used_bytes, wire.len());
+    assert!(wire.len() <= 4096 && memora::code::token_count(&wire) <= 4096);
+    assert!(!pack.evidence.iter().any(|row| row["id"] == pending));
+    let item = pack
+        .evidence
+        .iter()
+        .find(|row| row["id"] == id)
+        .expect("the approved passage should fit without the full memory");
+    assert_eq!(item["source"], "approved_memory");
+    assert_eq!(
+        item["content_digest"],
+        format!("blake3:{}", blake3::hash(content.as_bytes()).to_hex())
+    );
+    let ranges: Vec<memora::Passage> = serde_json::from_value(item["passages"].clone())?;
+    assert!(
+        ranges.iter().any(
+            |range| range.start > 1600 && range.text(content).is_some_and(|s| s.contains(key))
+        )
+    );
+    assert!(item["content"].as_str().unwrap().contains(key));
+    assert!(item["content"].as_str().unwrap().len() < content.len());
+    assert_eq!(db.explain(id, 50)?.memory.content, content);
+    db.review(id, Review::Revoke, "owner", 4)?;
+    assert!(!fetch(&db)?.evidence.iter().any(|row| row["id"] == id));
+    Ok(())
+}
+
+#[test]
+fn versioned_task_combines_only_requested_sources_under_shared_budget() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let adr = root.path().join("docs/adr");
+    fs::create_dir_all(&adr)?;
+    fs::write(
+        adr.join("retry.md"),
+        "# retry_payment Decision\n\n- Rule: retry_payment must respect the payment timeout.\n",
+    )?;
+    git(root.path(), &["add", "docs"]);
+    git(
+        root.path(),
+        &["commit", "-qm", "Document retry_payment decision"],
+    );
+    let mut db = MemoraService::open(":memory:", root.path())?;
+    let approved = db.propose("review", proposal("retry_payment must use jitter"), 1)?;
+    db.review(approved, Review::Approve, "owner", 2)?;
+    db.propose("review", proposal("retry_payment private_unapproved"), 3)?;
+    let head = memora::code::GitRepo::open(db.project())?.head()?.unwrap();
+    let mut session = NavigationSession::default();
+    let mut read = |sources: &[memora::runtime::EvidenceSource], expected_head: &str| {
+        db.task_evidence(
+            TaskRequest {
+                query: "retry_payment",
+                intent: "should",
+                budget: 8192,
+                sessions: false,
+                semantic: false,
+                workspace: "default",
+            },
+            memora::runtime::TaskEvidenceOptions {
+                sources,
+                expected_head: Some(expected_head),
+                review_base: None,
+            },
+            &mut session,
+            50,
+            Some(2048),
+        )
+    };
+    use memora::runtime::EvidenceSource::{ApprovedMemory, Code, History, Knowledge};
+    let request = [Code, History, Knowledge, ApprovedMemory];
+    assert!(read(&request, "old").is_err());
+    assert!(read(&[Code, Code], &head).is_err());
+    let cold = serde_json::to_value(read(&request, &head)?)?;
+    assert!(
+        cold["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["source"] == "knowledge" && p["state"] == "unavailable")
+    );
+    assert!(
+        cold["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["file"].is_u64())
+    );
+
+    db.knowledge_build(50)?;
+    let code_only = serde_json::to_value(read(&[Code], &head)?)?;
+    assert_eq!(code_only["providers"].as_array().unwrap().len(), 1);
+    assert!(!code_only["evidence"].as_array().unwrap().is_empty());
+    assert!(
+        code_only["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["file"].is_u64())
+    );
+    let pack = read(&request, &head)?;
+    let wire = serde_json::to_string(&pack)?;
+    let result: serde_json::Value = serde_json::from_str(&wire)?;
+    assert_eq!(result["used_bytes"], wire.len());
+    assert!(wire.len() <= 8192 && memora::code::token_count(&wire) <= 2048);
+    assert!(!wire.contains("private_unapproved"));
+    let evidence = result["evidence"].as_array().unwrap();
+    for source in ["code", "history", "knowledge", "approved_memory"] {
+        assert!(
+            evidence.iter().any(|e| e["ref"]["provider"] == source || (source == "code" && e["file"].is_u64())),
+            "{source}: {wire}"
+        );
+    }
+    fs::write(adr.join("retry.md"), "# unrelated changed file\n")?;
+    let stale = serde_json::to_value(read(&[Knowledge], &head)?)?;
+    assert!(!stale.to_string().contains("must respect"), "{stale}");
+    let coverage = &stale["providers"][0];
+    assert!(
+        coverage["filtered_unverifiable"].as_u64().unwrap_or(0) > 0,
+        "{stale}"
+    );
+    assert_ne!(coverage["state"], "no_match");
+    assert_eq!(
+        coverage["candidates"].as_u64().unwrap(),
+        [
+            "selected",
+            "deduplicated",
+            "filtered_unverifiable",
+            "budget_omitted"
+        ]
+        .iter()
+        .map(|key| coverage[key].as_u64().unwrap())
+        .sum::<u64>()
+    );
+
+    let handle = evidence.iter().find_map(|e| e["handle"].as_str()).unwrap();
+    assert!(
+        !session
+            .read(&db.engine().code_index(), handle, 0, 1024)?
+            .text
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -716,6 +904,455 @@ fn task_charges_escaped_source_and_unicode_paths_with_both_limits() -> Result<()
 }
 
 #[test]
+fn task_knowledge_cannot_surface_memory_projection() -> Result<()> {
+    use memora::runtime::{EvidenceSource::Knowledge, TaskEvidenceOptions};
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let mut db = MemoraService::open(":memory:", root.path())?;
+    let needle = "only_amethyst_memory";
+    let live = db.propose(
+        "owner",
+        proposal("only_amethyst_memory validated decision"),
+        1,
+    )?;
+    let revoked = db.propose("owner", proposal("only_amethyst_memory old decision"), 1)?;
+    let pending = db.propose(
+        "owner",
+        proposal("only_amethyst_memory private proposal"),
+        1,
+    )?;
+    for id in [live, revoked] {
+        db.review(id, Review::Approve, "owner", 2)?;
+    }
+    db.knowledge_build(3)?;
+    let mut domain = memora::PackRequest::new(needle);
+    let present = db.engine().domain_matches(&domain, 3)?;
+    assert!(
+        present.iter().any(|n| n.memory_id == Some(live)),
+        "{present:?}"
+    );
+    assert!(
+        present.iter().any(|n| n.memory_id == Some(revoked)),
+        "{present:?}"
+    );
+    assert!(present.iter().all(|n| n.memory_id != Some(pending)));
+    db.review(revoked, Review::Revoke, "owner", 4)?;
+    domain.include_memory = false;
+    domain.include_code = false;
+    assert!(db.engine().domain_matches(&domain, 5)?.is_empty());
+    let excluded = db.task_evidence(
+        TaskRequest {
+            query: needle,
+            intent: "should",
+            budget: 4096,
+            sessions: false,
+            semantic: false,
+            workspace: "default",
+        },
+        TaskEvidenceOptions {
+            sources: &[Knowledge],
+            expected_head: None,
+            review_base: None,
+        },
+        &mut NavigationSession::default(),
+        5,
+        None,
+    )?;
+    let output = serde_json::to_value(excluded)?;
+    assert_eq!(output["providers"][0]["state"], "no_match");
+    assert_eq!(output["evidence"], serde_json::json!([]));
+    assert!(!output.to_string().contains(needle));
+    Ok(())
+}
+
+#[test]
+fn pinned_ddd_review_cli_links_exact_rule_change_calls_and_tests() -> Result<()> {
+    use memora::knowledge::{NodeKind, RelationKind, ReviewAction};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("checkout");
+    let db_path = temp.path().join("review.db");
+    fs::create_dir_all(root.join("src"))?;
+    fs::create_dir_all(root.join("docs/adr"))?;
+    let root = root.canonicalize()?;
+    let git = |root: &Path, args: &[&str]| git_at(root, args, Some("2025-01-01T00:00:00+00:00"));
+    let binary = temp.path().join(if cfg!(windows) {
+        "refund-tests.exe"
+    } else {
+        "refund-tests"
+    });
+    let behavior = || -> Result<bool> {
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let built = Command::new(rustc)
+            .current_dir(&root)
+            .args(["--test", "--edition=2021", "src/lib.rs", "-o"])
+            .arg(&binary)
+            .output()?;
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let result = Command::new(&binary)
+            .arg("refund_above_cap_is_rejected")
+            .output()?;
+        assert!(String::from_utf8_lossy(&result.stdout).contains("running 1 test"));
+        Ok(result.status.success())
+    };
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]
+name='checkout'
+version='0.1.0'
+edition='2021'
+",
+    )?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub mod refund;
+pub mod unrelated;
+pub fn checkout_api(amount: u32) -> bool { refund::refund_limit(amount) }
+",
+    )?;
+    fs::write(
+        root.join("src/unrelated.rs"),
+        "pub fn refund_limit(database_timeout: u32) -> u32 { database_timeout + 21 }
+",
+    )?;
+    let original = "pub fn refund_limit(amount: u32) -> bool { amount <= 100 }
+#[test]
+fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
+";
+    fs::write(root.join("src/refund.rs"), original)?;
+    fs::write(
+        root.join("docs/adr/refunds.md"),
+        "# ADR: Refund cap
+
+## Rules
+
+- Customer reimbursement ceiling: `refund_limit` must reject refunds above 100 cents.
+",
+    )?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "Freeze refund policy and test"]);
+    let repo = memora::code::GitRepo::open(root.to_str().unwrap())?;
+    let base = repo.head()?.unwrap();
+    assert!(behavior()?, "frozen base should reject 101 cents");
+    fs::write(
+        root.join("src/refund.rs"),
+        original.replace("<= 100", "<= 500"),
+    )?;
+    git(
+        &root,
+        &["commit", "-qam", "Change refund cap implementation"],
+    );
+    let head = repo.head()?.unwrap();
+    assert!(!behavior()?, "unchanged test must catch the cap change");
+
+    let mut db = MemoraService::open(&db_path, &root)?;
+    db.engine().code_index().refresh()?;
+    db.knowledge_build(50)?;
+    let store = db.knowledge()?;
+    let nodes = store.nodes(false, 50)?;
+    let scoped = nodes
+        .iter()
+        .find(|n| {
+            n.kind == NodeKind::CodeSymbol
+                && n.path.as_deref() == Some("src/refund.rs")
+                && n.name.ends_with("refund_limit")
+        })
+        .expect("index the committed refund limit");
+    let rule = nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Rule && n.summary.contains("100 cents"))
+        .expect("extract the actual ADR rule");
+    let relation = store
+        .adjacent(&rule.id, true, true, 50)?
+        .into_iter()
+        .find(|r| r.kind == RelationKind::EnforcedBy && r.to_id == scoped.id)
+        .expect("candidate rule → exact changed symbol");
+    db.knowledge_review(&relation.id, ReviewAction::Approve, "owner", 51)?;
+    let memory = db.propose(
+        "owner",
+        proposal("refund_limit prior decision rejects refund amounts above 100 cents"),
+        52,
+    )?;
+    db.review(memory, Review::Approve, "owner", 53)?;
+    let run_caps =
+        |head: &str, base: &str, bytes: &str, tokens: &str| -> Result<std::process::Output> {
+            Ok(Command::new(env!("CARGO_BIN_EXE_memora"))
+                .env("MEMORA_TASK_TRACE", "0")
+                .env("MEMORA_TASK_EVIDENCE_TRACE", "1")
+                .args([
+                    "--project",
+                    root.to_str().unwrap(),
+                    "--db",
+                    db_path.to_str().unwrap(),
+                    "--home",
+                    temp.path().to_str().unwrap(),
+                    "task-context",
+                    "refund_limit",
+                    "--lexical",
+                    "--intent",
+                    "should",
+                    "--sources",
+                    "code,history,knowledge,approved_memory",
+                    "--expected-head",
+                    head,
+                    "--review-base",
+                    base,
+                    "--budget",
+                    bytes,
+                    "--budget-tokens",
+                    tokens,
+                ])
+                .output()?)
+        };
+    let run = |head: &str, base: &str| run_caps(head, base, "16384", "4096");
+    let receipt = |output: std::process::Output,
+                   head: &str|
+     -> Result<(serde_json::Value, serde_json::Value, usize)> {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8(output.stderr)?;
+        let trace = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("memora.task_evidence "))
+            .expect("count-only trace is written to stderr");
+        let trace: serde_json::Value = serde_json::from_str(trace)?;
+        assert_eq!(trace["verification"], "passed");
+        assert!(!trace.to_string().contains("refund"));
+        assert!(!trace.to_string().contains(head));
+        assert!(trace["code"]["materialized_intervals"].as_u64().is_some());
+        let wire = std::str::from_utf8(&output.stdout)?.trim_end_matches(['\n', '\r']);
+        let response: serde_json::Value = serde_json::from_str(wire)?;
+        assert_eq!(response["used_bytes"], wire.len());
+        assert!(wire.len() <= response["limit_bytes"].as_u64().unwrap() as usize);
+        let tokens = memora::code::token_count(wire);
+        assert!(tokens <= response["limit_tokens"].as_u64().unwrap() as usize);
+        Ok((response, trace, tokens))
+    };
+    let run_json = |head: &str, base: &str| -> Result<serde_json::Value> {
+        Ok(receipt(run(head, base)?, head)?.0)
+    };
+    for (bytes, tokens) in [
+        ("65536", "2048"),
+        ("65536", "4096"),
+        ("65536", "8192"),
+        ("4096", "2048"),
+    ] {
+        let (pack, trace, used) = receipt(run_caps(&head, &base, bytes, tokens)?, &head)?;
+        let evidence = pack["evidence"].as_array().unwrap();
+        let kinds = evidence
+            .iter()
+            .map(|e| {
+                e["kind"]
+                    .as_str()
+                    .or_else(|| pack["code_sources"][e["file"].as_u64()? as usize]["kind"].as_str())
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        for expected in [
+            "change:body_changed",
+            "changed_symbol",
+            "test_call",
+            "rule",
+            "relation",
+            "approved_memory",
+        ] {
+            assert!(
+                kinds.contains(&expected),
+                "{expected} missing at {bytes}/{tokens}: {pack}"
+            );
+        }
+        assert_eq!(trace["protected_pairs"], 2, "{trace}");
+        assert!(
+            evidence
+                .iter()
+                .all(|e| e["ref"]["record"] != "src/unrelated.rs")
+        );
+        eprintln!(
+            "ddd-review {base}..{head} limit={bytes}bytes/{tokens}tokens used={}/{used} protected_pairs={} kinds={}",
+            pack["used_bytes"],
+            trace["protected_pairs"],
+            kinds.join(",")
+        );
+    }
+    let (compact, compact_trace, _) = receipt(run_caps(&head, &base, "8192", "2048")?, &head)?;
+    assert_eq!(compact["schema"], "memora.task-evidence/v2");
+    assert_eq!(compact_trace["protected_pairs"], 2);
+    assert_eq!(compact["review"]["base"], base);
+    assert!(
+        compact["code_sources"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "{compact}"
+    );
+    assert!(
+        compact["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "relation" && e["ref"]["record"] == relation.id)
+    );
+    let receipt = run_json(&head, &base)?;
+    assert_eq!(receipt["head"], head);
+    assert_eq!(receipt["review"]["base"], base);
+    assert_eq!(receipt["review"]["conclusion"], "not_evaluated");
+    let candidates = receipt["evidence"].as_array().unwrap();
+    for (kind, expected) in [
+        ("change:body_changed", "refund_limit"),
+        ("changed_symbol", "<= 500"),
+        ("call", "checkout_api"),
+        ("test_call", "refund_above_cap_is_rejected"),
+        ("rule", "100 cents"),
+        ("relation", "enforced_by"),
+        ("approved_memory", "prior decision"),
+    ] {
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c["kind"] == kind && c["excerpt"].to_string().contains(expected)),
+            "missing {kind}: {receipt}"
+        );
+    }
+    assert!(
+        candidates
+            .iter()
+            .any(|c| c["ref"]["record"] == relation.id && c["provenance"] == "needs_verification")
+    );
+    assert!(!receipt.to_string().contains("database_timeout"));
+    // Plain-language domain term (not a code identifier) finds the exact
+    // approved graph target, not the unrelated function with the same name.
+    let forward = || -> Result<serde_json::Value> {
+        use memora::runtime::{
+            EvidenceSource::{Code, Knowledge},
+            TaskEvidenceOptions,
+        };
+        Ok(serde_json::to_value(db.task_evidence(
+            TaskRequest {
+                query: "Customer reimbursement ceiling",
+                intent: "should",
+                budget: 8192,
+                sessions: false,
+                semantic: false,
+                workspace: "default",
+            },
+            TaskEvidenceOptions {
+                sources: &[Code, Knowledge],
+                expected_head: Some(&head),
+                review_base: None,
+            },
+            &mut NavigationSession::default(),
+            55,
+            Some(2048),
+        )?)?)
+    };
+    let linked = forward()?;
+    assert!(
+        linked["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "domain_linked_code" && e["ref"]["record"] == "src/refund.rs"),
+        "{linked}"
+    );
+    assert!(!linked.to_string().contains("database_timeout"), "{linked}");
+    db.knowledge_review(&rule.id, ReviewAction::Revoke, "owner", 56)?;
+    let revoked = run_json(&head, &base)?;
+    assert!(
+        revoked["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["ref"]["record"] != relation.id && e["ref"]["record"] != rule.id),
+        "{revoked}"
+    );
+    assert!(
+        forward()?["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["kind"] != "domain_linked_code"),
+        "a revoked rule is not a route seed"
+    );
+    db.knowledge_review(&rule.id, ReviewAction::Reopen, "owner", 57)?;
+    db.knowledge_review(&rule.id, ReviewAction::Approve, "owner", 58)?;
+    fs::write(root.join("docs/adr/refunds.md"), "# Refund cap replaced\n")?;
+    git(
+        &root,
+        &["commit", "-qam", "Replace ADR without rebuilding the index"],
+    );
+    let stale = run_json(&repo.head()?.unwrap(), &base)?;
+    assert!(
+        stale["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["ref"]["record"] != relation.id && e["ref"]["record"] != rule.id),
+        "{stale}"
+    );
+    assert!(
+        stale["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["source"] == "knowledge" && p["state"] == "unverifiable"),
+        "{stale}"
+    );
+    git(&root, &["checkout", "-q", "--detach", &head]);
+    fs::write(root.join("src/refund.rs"), original)?;
+    assert!(
+        !run(&head, &base)?.status.success(),
+        "dirty checkout must not be read"
+    );
+
+    // Independent rename-only review, with caller/test references updated.
+    fs::write(
+        root.join("src/refund.rs"),
+        original.replace("refund_limit", "refund_ceiling"),
+    )?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub mod refund;
+pub mod unrelated;
+pub fn checkout_api(amount: u32) -> bool { refund::refund_ceiling(amount) }
+",
+    )?;
+    git(
+        &root,
+        &[
+            "commit",
+            "-qam",
+            "Rename helper and restore original intended limit",
+        ],
+    );
+    let renamed = repo.head()?.unwrap();
+    assert!(
+        !run(&head, &base)?.status.success(),
+        "old HEAD must fail closed"
+    );
+    db.engine().code_index().refresh()?;
+    db.knowledge_build(56)?;
+    let receipt = run_json(&renamed, &base)?;
+    let candidates = receipt["evidence"].as_array().unwrap();
+    assert!(
+        candidates.iter().any(|c| c["kind"] == "change:renamed"),
+        "{receipt}"
+    );
+    assert!(!receipt.to_string().contains("database_timeout"));
+    assert!(
+        candidates.iter().all(|c| c["ref"]["record"] != relation.id),
+        "{receipt}"
+    );
+    assert_eq!(receipt["review"]["conclusion"], "not_evaluated");
+    Ok(())
+}
+
+#[test]
 fn history_and_source_share_the_wire_budget_only_when_requested() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path();
@@ -829,5 +1466,186 @@ fn mixed_intent_keeps_history_when_available_without_requiring_it() -> Result<()
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn compact_task_round_trips_independent_source_coordinates() -> Result<()> {
+    use memora::runtime::{EvidenceSource::Code, TaskEvidenceOptions};
+    let temp = tempfile::tempdir()?;
+    fixture(temp.path())?;
+    let db = MemoraService::open(":memory:", temp.path())?;
+    let mut nav = NavigationSession::default();
+    let pack = db.task_evidence(
+        TaskRequest {
+            query: "retry_payment charge and the test",
+            intent: "what",
+            budget: 4096,
+            sessions: false,
+            semantic: false,
+            workspace: "default",
+        },
+        TaskEvidenceOptions {
+            sources: &[Code],
+            expected_head: None,
+            review_base: None,
+        },
+        &mut nav,
+        50,
+        Some(1024),
+    )?;
+    let wire = serde_json::to_string(&pack)?;
+    assert!(wire.len() <= 4096 && memora::code::token_count(&wire) <= 1024);
+    let compact: serde_json::Value = serde_json::from_str(&wire)?;
+    assert_eq!(compact["schema"], "memora.task-evidence/v2");
+    let evidence = compact["evidence"].as_array().unwrap();
+    assert!(!evidence.is_empty());
+    for row in evidence {
+        let file = &compact["code_sources"][row["file"].as_u64().unwrap() as usize];
+        let raw = fs::read_to_string(temp.path().join(file["path"].as_str().unwrap()))?;
+        let a = row["lines"][0].as_u64().unwrap() as usize;
+        let b = row["lines"][1].as_u64().unwrap() as usize;
+        let handle = row["handle"].as_str().unwrap();
+        let text = row["excerpt"].as_str().unwrap();
+        assert_eq!(
+            nav.read(&db.engine().code_index(), handle, 0, 4096)?.text,
+            text
+        );
+        assert_eq!(
+            text,
+            raw.lines()
+                .skip(a - 1)
+                .take(b - a + 1)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert_eq!(
+            row["digest"],
+            format!("blake3:{}", blake3::hash(text.as_bytes()).to_hex())
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn demoted_approved_passage_is_not_reintroduced_by_task_providers() -> Result<()> {
+    use memora::runtime::{EvidenceSource, TaskEvidenceOptions};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    let locus = root.join("manifest.rs");
+    fs::write(&locus, "pub fn docket_limit() -> usize { 4 }\n")?;
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "manifest lifecycle fixture"]);
+    let mut db = MemoraService::open(":memory:", root)?;
+    let query = "marina tariff beacon overnight hold sequence";
+    let tail = "marina tariff beacon overnight hold sequence: amber cargo waits for docket review.";
+    let text = format!(
+        "Old dispatch manual\n{}\n{tail}\n{}",
+        "Neutral archived listing. ".repeat(182),
+        "Historical appendix. ".repeat(24)
+    );
+    let old = db.propose("owner", proposal(text.trim()), 1)?;
+    db.review(old, Review::Approve, "owner", 2)?;
+    db.bind_locus(
+        old,
+        &memora::CodeLocus {
+            path: "manifest.rs".into(),
+            symbol_name: "docket_limit".into(),
+            ..Default::default()
+        },
+    )?;
+    // Other reviewed evidence is already present before any drift. It can
+    // fill the same recall budget when the long first-ranked record is demoted.
+    let mut others = Vec::new();
+    for n in 0..12 {
+        let mut entry = format!("Marina tariff beacon overnight vessel log, entry {n:02}. ");
+        entry.push_str(&"Independent current observations. ".repeat(14));
+        entry.truncate(399);
+        let id = db.propose("owner", proposal(entry.trim()), 1)?;
+        db.review(id, Review::Approve, "owner", 2)?;
+        others.push(id);
+    }
+    db.knowledge_build(3)?;
+    let linked: Vec<_> = db
+        .knowledge()?
+        .nodes(false, 3)?
+        .into_iter()
+        .filter(|node| node.memory_id == Some(old))
+        .map(|node| node.id)
+        .collect();
+    assert!(
+        !linked.is_empty(),
+        "build the approved memory's Domain IR projection"
+    );
+    let fetch = |now| -> Result<serde_json::Value> {
+        Ok(serde_json::to_value(db.task_evidence(
+            TaskRequest {
+                query,
+                intent: "should",
+                budget: 4096,
+                sessions: false,
+                semantic: false,
+                workspace: "default",
+            },
+            TaskEvidenceOptions {
+                sources: &[EvidenceSource::ApprovedMemory, EvidenceSource::Knowledge],
+                expected_head: None,
+                review_base: None,
+            },
+            &mut NavigationSession::default(),
+            now,
+            Some(4096),
+        )?)?)
+    };
+    let before = fetch(4)?;
+    let old_ref = old.to_string();
+    assert!(
+        before["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["ref"]["record"] == old_ref
+                && row["ref"]["anchor"]["type"] == "bytes"
+                && row["excerpt"]["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(tail))),
+        "{before}"
+    );
+
+    fs::remove_file(locus)?;
+    let roomy = db.recall(&memora::ContextRequest::new(query, 16384), 5)?;
+    assert!(
+        roomy.demotions.iter().any(|item| item.id == old
+            && item.demotion > 0
+            && item.reasons.iter().any(|reason| reason.contains("missing"))),
+        "{roomy:?}"
+    );
+    // Demotion is a ranking penalty, not a revocation: the roomy response
+    // may still include it, but competition can then displace it at 4 KiB.
+    assert!(roomy.selected.contains(&old), "{roomy:?}");
+    let tight = db.recall(&memora::ContextRequest::new(query, 4096), 6)?;
+    assert!(
+        tight.over_budget.contains(&old) && !tight.selected.contains(&old),
+        "{tight:?}"
+    );
+    let after = fetch(7)?;
+    let evidence = after["evidence"].as_array().unwrap();
+    assert!(
+        evidence
+            .iter()
+            .any(|row| row["ref"]["provider"] == "approved_memory"
+                && row["ref"]["record"]
+                    .as_str()
+                    .and_then(|record| record.parse::<i64>().ok())
+                    .is_some_and(|id| others.contains(&id))),
+        "{after}"
+    );
+    assert!(
+        evidence.iter().all(|row| row["ref"]["record"] != old_ref
+            && !linked.iter().any(|node| row["ref"]["record"] == *node)),
+        "{after}"
+    );
+    assert!(!after.to_string().contains(tail), "{after}");
     Ok(())
 }

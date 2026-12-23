@@ -535,6 +535,15 @@ enum Command {
         sessions: bool,
         #[arg(long)]
         lexical: bool,
+        /// Opt into versioned evidence. Comma-separated code,history,knowledge,approved_memory.
+        #[arg(long, value_delimiter = ',')]
+        sources: Vec<String>,
+        /// Fail if the current Git HEAD differs (requires --sources).
+        #[arg(long, requires = "sources")]
+        expected_head: Option<String>,
+        /// Review this exact ancestor against --expected-head, on a clean tracked checkout.
+        #[arg(long, requires_all = ["sources", "expected_head"])]
+        review_base: Option<String>,
     },
     /// Assemble a task-driven Context Pack from Domain IR, memory, and code.
     ContextPack {
@@ -1939,21 +1948,44 @@ fn main() -> Result<()> {
             budget_tokens,
             sessions,
             lexical,
+            sources,
+            expected_head,
+            review_base,
         } => {
-            let task = service.task_context_with_tokens(
-                memora::runtime::TaskRequest {
-                    query: &query,
-                    intent: &intent,
-                    budget: budget.unwrap_or(if budget_tokens.is_some() { 65536 } else { 8192 }),
-                    sessions,
-                    semantic: !lexical,
-                    workspace: "default",
-                },
-                &mut Default::default(),
-                t,
-                budget_tokens,
-            )?;
-            println!("{}", serde_json::to_string(&task)?);
+            let request = memora::runtime::TaskRequest {
+                query: &query,
+                intent: &intent,
+                budget: budget.unwrap_or(if budget_tokens.is_some() { 65536 } else { 8192 }),
+                sessions,
+                semantic: !lexical,
+                workspace: "default",
+            };
+            let mut nav = Default::default();
+            let wire = if sources.is_empty() {
+                serde_json::to_string(&service.task_context_with_tokens(
+                    request,
+                    &mut nav,
+                    t,
+                    budget_tokens,
+                )?)?
+            } else {
+                let sources = sources
+                    .iter()
+                    .map(|s| memora::runtime::EvidenceSource::parse(s))
+                    .collect::<Result<Vec<_>>>()?;
+                serde_json::to_string(&service.task_evidence(
+                    request,
+                    memora::runtime::TaskEvidenceOptions {
+                        sources: &sources,
+                        expected_head: expected_head.as_deref(),
+                        review_base: review_base.as_deref(),
+                    },
+                    &mut nav,
+                    t,
+                    budget_tokens,
+                )?)?
+            };
+            println!("{wire}");
             Ok(())
         }
         Command::ContextPack {

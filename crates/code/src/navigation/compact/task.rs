@@ -94,6 +94,24 @@ impl TaskPlan {
         self.order.len()
     }
 
+    /// Count-only diagnostics at the task planner boundary. Counts describe
+    /// materialized source intervals, not the index's entire matching set.
+    pub fn source_counts(&self) -> (usize, usize, usize, usize) {
+        let candidate_files = self
+            .plan
+            .items
+            .iter()
+            .map(|e| e.file)
+            .collect::<HashSet<_>>()
+            .len();
+        (
+            candidate_files,
+            self.plan.items.len(),
+            self.files.len(),
+            self.order.len(),
+        )
+    }
+
     /// Prefer a complete final block. A single oversized block still admits
     /// a partial excerpt so a tight budget never discards all the evidence.
     pub fn complete_end(&self, selection: Range<usize>) -> usize {
@@ -232,9 +250,21 @@ impl NavigationSession {
         query: &str,
         progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<TaskPlan> {
+        self.prepare_source_task(index, query, false, progress)
+    }
+
+    /// Plan only selected working-tree source; callers explicitly request
+    /// history from the separate lineage provider when they need it.
+    pub fn prepare_source_task(
+        &mut self,
+        index: CodeIndex<'_>,
+        query: &str,
+        semantic: bool,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<TaskPlan> {
         let repo = crate::GitRepo::open(index.project)?;
         let (snapshot, head) = Snapshot::refresh(self, &repo, &index, progress)?;
-        let mut plan = self.plan_visible(index, query, false, None, head, &snapshot.allowed)?;
+        let mut plan = self.plan_visible(index, query, semantic, None, head, &snapshot.allowed)?;
         plan.snapshot = Some(snapshot);
         Ok(plan)
     }

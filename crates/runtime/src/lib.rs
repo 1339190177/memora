@@ -63,10 +63,14 @@ mod hook;
 mod lifecycle;
 #[cfg(feature = "code")]
 mod task;
+#[cfg(feature = "code")]
+mod task_evidence;
 mod verify;
 mod work_ops;
 #[cfg(feature = "code")]
 pub use task::{TaskContext, TaskRequest};
+#[cfg(feature = "code")]
+pub use task_evidence::{ContextEnvelope, EvidenceSource, TaskEvidenceOptions};
 
 use anyhow::Result;
 use memora_context::{Context, ContextEngine, ContextPack, ContextRequest, PackRequest};
