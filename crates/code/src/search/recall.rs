@@ -132,7 +132,14 @@ impl<'a> Clues<'a> {
 }
 
 // Only quoted tokenizer output can enter an FTS expression.
-fn anchors(task: &str) -> (String, bool, bool) {
+struct Anchors {
+    primary: String,
+    fallback: Option<String>,
+    precise: bool,
+    byte_limit: bool,
+}
+
+fn anchors(task: &str) -> Anchors {
     let mut byte_limit = false;
     let mut constraints = BTreeSet::new();
     let mut phrases = BTreeSet::new();
@@ -204,20 +211,24 @@ fn anchors(task: &str) -> (String, bool, bool) {
         }
     }
     let precise = !constraints.is_empty();
-    if precise {
-        phrases = constraints;
-    }
-    if phrases.is_empty() {
-        return (String::new(), false, false);
-    }
-    (
-        format!(
-            "body : ({})",
-            phrases.into_iter().collect::<Vec<_>>().join(" OR ")
-        ),
+    let expression = |set: BTreeSet<String>| {
+        if set.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "body : ({})",
+                set.into_iter().collect::<Vec<_>>().join(" OR ")
+            )
+        }
+    };
+    let fallback = (mixed && words.len() > 1 && !phrases.is_empty())
+        .then(|| expression(std::mem::take(&mut phrases)));
+    Anchors {
+        primary: expression(if precise { constraints } else { phrases }),
+        fallback,
         precise,
         byte_limit,
-    )
+    }
 }
 
 impl CodeIndex<'_> {
@@ -225,7 +236,12 @@ impl CodeIndex<'_> {
         // Do not fetch passage bodies for the top-k sorter unless we need
         // to verify literals, qualified access or byte-limit context.
         let literals = Clues::new(task, self.modules)?;
-        let (anchor, precise, byte_limit) = anchors(task);
+        let Anchors {
+            primary: anchor,
+            fallback,
+            mut precise,
+            byte_limit,
+        } = anchors(task);
         let context = if byte_limit {
             terms(task)
                 .split_whitespace()
@@ -247,7 +263,16 @@ impl CodeIndex<'_> {
             }
             let mut rank = 0;
             let with_body = literals.matcher.is_some() || (q == anchor && !context.is_empty());
-            let rows = self.passage_rows(lookup, q, with_body)?;
+            let mut rows = self.passage_rows(lookup, q, with_body)?;
+            if q == anchor
+                && rows.is_empty()
+                && let Some(phrase) = &fallback
+            {
+                // A compound name alone does not corroborate the whole
+                // conjunction or any quantity attached to it.
+                precise = false;
+                rows = self.passage_rows(lookup, phrase, with_body)?;
+            }
             timer.lap(
                 if q == query {
                     "passages.main"
@@ -268,7 +293,7 @@ impl CodeIndex<'_> {
                 }
                 // The same byte limit may occur across unrelated languages.
                 // Prefer a passage containing multiple distinct query terms too.
-                if q == anchor && !context.is_empty() && c.literal < 2 {
+                if precise && q == anchor && !context.is_empty() && c.literal < 2 {
                     let text = terms(row.body.as_deref().unwrap_or(""));
                     let words = text
                         .split_whitespace()
@@ -584,7 +609,7 @@ mod tests {
                 |r| r.get(0),
             )?;
             assert_eq!(count, 1);
-            let (anchor, _, _) = anchors(&query);
+            let anchor = anchors(&query).primary;
             let count: i64 = db.query_row(
                 "SELECT count(*) FROM sample WHERE sample MATCH ?",
                 [anchor],
@@ -606,7 +631,12 @@ mod tests {
     #[test]
     fn quantity_after_long_prose_is_still_a_constraint() {
         let task = format!("{} limit 128 KiB", "读取 buffer ".repeat(70));
-        let (q, precise, bytes) = anchors(&task);
+        let Anchors {
+            primary: q,
+            precise,
+            byte_limit: bytes,
+            ..
+        } = anchors(&task);
         assert!(precise && bytes);
         assert!(q.contains("\"131072\""));
         assert!(q.contains("\"128 1024\""));
@@ -615,7 +645,7 @@ mod tests {
     #[test]
     fn anchors_keep_identifiers_regardless_of_dedup_order() -> Result<()> {
         let task = (0..300).map(|i| format!("key_{i} ")).collect::<String>() + "zzLastIdentifier";
-        let (q, _, _) = anchors(&task);
+        let q = anchors(&task).primary;
         let db = rusqlite::Connection::open_in_memory()?;
         db.execute_batch(
             "CREATE VIRTUAL TABLE sample USING fts5(body);
@@ -632,14 +662,50 @@ mod tests {
 
     #[test]
     fn short_content_pairs_and_grammatical_terms_use_the_same_lexical_filter() {
-        let (q, _, _) = anchors("which API key should expire");
+        let q = anchors("which API key should expire").primary;
         assert!(q.contains("\"api key\""), "{q}");
         assert!(!q.contains("which"));
     }
 
     #[test]
+    fn mixed_phrase_recovers_only_when_conjunction_misses() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        std::fs::write(
+            root.join("lib.rs"),
+            "fn read_packet() { retry_queue(); }\nfn flush_cache() { retry_queue(); }",
+        )?;
+        for args in [vec!["init", "-q"], vec!["add", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        index.refresh()?;
+        let mut scores = Scores::default();
+        assert!(!index.passages("查找 retryQueue 和 missingModule", "", &mut scores)?);
+        assert_eq!(
+            scores.values().filter(|s| s.anchor_rank.is_some()).count(),
+            2
+        );
+        scores.clear();
+        assert!(index.passages("查找 retryQueue 和 readPacket", "", &mut scores)?);
+        assert_eq!(scores.len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn mixed_identifier_conjunction_has_no_five_word_cliff() {
-        let (q, precise, _) = anchors("追踪 queue sender packet stream target client");
+        let Anchors {
+            primary: q,
+            precise,
+            ..
+        } = anchors("追踪 queue sender packet stream target client");
         assert!(precise, "{q}");
         assert_eq!(q.matches(" AND ").count(), 5);
     }
