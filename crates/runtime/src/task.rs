@@ -237,15 +237,16 @@ impl TaskContext {
         let reserved = self.evidence.len();
         let remaining = self.remaining()?.context("task context exceeds budget")?;
         let tokens = self.limit_tokens.map(|_| remaining);
-        plan.prioritize_functions(self.limit_bytes - self.used_bytes, tokens, |block| {
-            let record = Self::source_records(block)
-                .next()
-                .context("empty definition")?;
-            // Include a separator. The final pass remeasures after merging
-            // neighbouring ranges and accounting for the envelope.
-            let wire = serde_json::to_string(&record)?;
-            Ok((wire.len() + 1, tokens.map_or(0, |_| token_count(&wire) + 1)))
-        })?;
+        let charge = |block| {
+            let mut cost = (0, 0);
+            for record in Self::source_records(block) {
+                let wire = serde_json::to_string(&record)?;
+                cost.0 += wire.len() + 1;
+                cost.1 += tokens.map_or(0, |_| token_count(&wire) + 1);
+            }
+            Ok(cost)
+        };
+        plan.prioritize_functions(self.limit_bytes - self.used_bytes, tokens, charge)?;
         // A long first line can consume the entire budget. Skip only leading
         // lines that cannot fit individually, and issue exactly the measured slice.
         let mut start = 0;
@@ -276,10 +277,11 @@ impl TaskContext {
             .try_source(plan, selection.clone(), reserved)?
             .ok_or_else(|| anyhow::anyhow!("task context exceeds budget"))?;
         let tokens = self.limit_tokens.map(|_| remaining);
-        let packed = plan.pack_tail(
+        let packed = plan.pack_tail_with_cost(
             selection.clone(),
             self.limit_bytes - self.used_bytes,
             tokens,
+            charge,
         )?;
         let selection = if packed == selection {
             selection

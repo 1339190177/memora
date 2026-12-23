@@ -113,13 +113,33 @@ impl TaskPlan {
         bytes: usize,
         tokens: Option<usize>,
     ) -> Result<Range<usize>> {
+        self.pack_tail_with_cost(kept, bytes, tokens, |page| {
+            let wire = serde_json::to_string(&page.entries)?;
+            Ok((wire.len(), tokens.map_or(0, |_| token_count(&wire))))
+        })
+    }
+
+    /// Use the caller's source record format for marginal block costs.
+    /// The caller must still check the assembled response against both limits.
+    pub fn pack_tail_with_cost(
+        &mut self,
+        kept: Range<usize>,
+        bytes: usize,
+        tokens: Option<usize>,
+        charge: impl FnMut(Compact) -> Result<(usize, usize)>,
+    ) -> Result<Range<usize>> {
         ensure!(
             self.order.get(kept.clone()).is_some(),
             "invalid task selection"
         );
-        let blocks =
-            self.plan
-                .additions(&self.order, &self.boundaries, kept.clone(), bytes, tokens);
+        let blocks = self.plan.additions(
+            &self.order,
+            &self.boundaries,
+            kept.clone(),
+            bytes,
+            tokens,
+            charge,
+        )?;
         let mut end = kept.end;
         for block in blocks {
             // Later indexes are unchanged by rotations ending before them.
@@ -434,6 +454,17 @@ mod tests {
             "first\ntiny\nlast"
         );
         assert_eq!(task.page(0..1)?.entries[0].ranges[0].handle, handle);
+        assert_eq!(task.order[3], (0, 4));
+
+        // Bridging two ranges removes a header, so even a saturated page
+        // can afford this line. Never pull in the oversized fourth line.
+        task.order = vec![(0, 1), (0, 3), (0, 4), (0, 2)];
+        task.boundaries = vec![1, 2, 3, 4];
+        let before = serde_json::to_string(&task.page(0..2)?)?;
+        let kept = task.pack_tail(0..2, 0, Some(0))?;
+        assert_eq!(kept, 0..3);
+        let after = serde_json::to_string(&task.page(kept)?)?;
+        assert!(after.len() < before.len() && token_count(&after) < token_count(&before));
         assert_eq!(task.order[3], (0, 4));
         Ok(())
     }

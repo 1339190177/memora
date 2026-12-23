@@ -662,17 +662,14 @@ impl CodeIndex<'_> {
             c.identifier = Some(name);
             c.identifier_score = 1.25;
         }
-        // Reuse the file scan for heading terms. Include a bounded number
-        // of definitions even if the original body drowned out the heading.
+        // A heading stem can corroborate a retrieved definition. Its
+        // contribution is shared across files with the same basename.
         let mut files = self
             .db
             .prepare_cached("SELECT id,path FROM code_file WHERE project=? ORDER BY path")?;
         let mut defs = self.db.prepare_cached("SELECT id FROM code_symbol WHERE file=? AND kind IN ('function','type','enum','interface','macro')")?;
-        let mut seeds = self
-            .db
-            .prepare_cached("SELECT id FROM code_symbol WHERE file=? ORDER BY id LIMIT 8")?;
+        let mut heading_files = HashMap::<String, Vec<i64>>::new();
         let mut rows = files.query([self.project])?;
-        let mut budget = 8;
         while let Some(row) = rows.next()? {
             let Some(stem) = Path::new(row.get_ref(1)?.as_str()?)
                 .file_stem()
@@ -681,11 +678,11 @@ impl CodeIndex<'_> {
                 continue;
             };
             let lower = stem.to_ascii_lowercase();
-            if budget > 0 && stems.contains(&lower) {
-                budget -= 1;
-                for id in seeds.query_map([row.get::<_, i64>(0)?], |r| r.get::<_, i64>(0))? {
-                    scores.entry(id?).or_default().focus += 1.5;
-                }
+            if stems.contains(&lower) {
+                heading_files
+                    .entry(lower.clone())
+                    .or_default()
+                    .push(row.get(0)?);
             }
             if tokens.contains(&lower) {
                 for id in defs.query_map([row.get::<_, i64>(0)?], |r| r.get::<_, i64>(0))? {
@@ -694,6 +691,16 @@ impl CodeIndex<'_> {
                     {
                         c.identifier = Some(stem.to_string());
                         c.identifier_score = 0.55;
+                    }
+                }
+            }
+        }
+        for files in heading_files.values() {
+            let vote = 1. / files.len() as f32;
+            for file in files {
+                for id in defs.query_map([file], |r| r.get::<_, i64>(0))? {
+                    if let Some(c) = scores.get_mut(&id?) {
+                        c.focus += vote;
                     }
                 }
             }
