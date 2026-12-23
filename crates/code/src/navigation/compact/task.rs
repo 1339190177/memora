@@ -84,6 +84,24 @@ impl TaskPlan {
         self.order.len()
     }
 
+    /// Count-only diagnostics at the task planner boundary. Counts describe
+    /// materialized source intervals, not the index's entire matching set.
+    pub fn source_counts(&self) -> (usize, usize, usize, usize) {
+        let candidate_files = self
+            .plan
+            .items
+            .iter()
+            .map(|e| e.file)
+            .collect::<HashSet<_>>()
+            .len();
+        (
+            candidate_files,
+            self.plan.items.len(),
+            self.files.len(),
+            self.order.len(),
+        )
+    }
+
     /// Prefer a complete final block. A single oversized block still admits
     /// a partial excerpt so a tight budget never discards all the evidence.
     pub fn complete_end(&self, selection: Range<usize>) -> usize {

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Component, Path};
 
+mod forward;
 mod review;
 
 const SOURCE_LINES: usize = 192;
@@ -213,6 +214,37 @@ pub struct ContextEnvelope {
     review: Option<review::ReviewScope>,
 }
 
+#[derive(Default, Serialize)]
+struct CodeTrace {
+    generated_files: usize,
+    generated_intervals: usize,
+    shortlisted_files: usize,
+    ranked_lines: usize,
+    materialized_lines: usize,
+    materialized_intervals: usize,
+    graph_intervals: usize,
+}
+
+fn evidence_trace_enabled() -> bool {
+    std::env::var("MEMORA_TASK_EVIDENCE_TRACE").as_deref() == Ok("1")
+}
+
+fn write_trace(code: &Option<CodeTrace>, output: &ContextEnvelope, verification: &str) {
+    use std::io::Write;
+    let trace = json!({
+        "schema": "memora.task-evidence-trace/v1",
+        "code": code,
+        "providers": output.providers.iter().map(|p| json!({
+            "source":p.source,"state":p.state,"candidates":p.candidates,
+            "selected":p.selected,"deduplicated":p.deduplicated,
+            "budget_omitted":p.budget_omitted,"filtered_unverifiable":p.filtered_unverifiable,
+        })).collect::<Vec<_>>(),
+        "used_bytes": output.used_bytes,
+        "verification": verification,
+    });
+    let _ = writeln!(std::io::stderr().lock(), "memora.task_evidence {trace}");
+}
+
 struct BudgetAllocator {
     bytes: usize,
     tokens: Option<usize>,
@@ -372,11 +404,36 @@ impl MemoraService {
         } else {
             None
         };
+        // Only a caller who opted into both sources can use Domain IR to
+        // contribute code candidates. Its failure must not stop lexical code.
+        let mut forward = if review.is_none()
+            && matches!(plan.intent, "what" | "should")
+            && plan.uses(EvidenceSource::Code)
+            && plan.uses(EvidenceSource::Knowledge)
+            && let Some(head) = &head
+        {
+            (|| {
+                let store = self.knowledge()?;
+                if store.revision()? == 0 {
+                    return Ok(forward::Forward::default());
+                }
+                let mut request = PackRequest::new(plan.q);
+                request.include_memory = false;
+                request.include_code = false;
+                let nodes = engine.domain_matches(&request, now)?;
+                forward::discover(&repo, &index, &store, head, nodes, now)
+            })()
+            .unwrap_or_default()
+        } else {
+            forward::Forward::default()
+        };
         let mut pending = NavigationSession::default();
         let mut files = Vec::new();
         let mut symbols = Vec::new();
         let mut memory_versions = Vec::new();
 
+        let trace_enabled = evidence_trace_enabled();
+        let mut trace = None;
         let code: Batch = if plan.uses(EvidenceSource::Code) {
             (|| {
                 let q = review.as_ref().map(|r| r.source_query(plan.q));
@@ -398,7 +455,35 @@ impl MemoraService {
                 }
                 let selection = 0..source.lines().min(SOURCE_LINES);
                 let page = source.page(selection.clone())?;
-                let mut items = review.as_mut().map(|r| r.code_items()).unwrap_or_default();
+                let mut items = review
+                    .as_mut()
+                    .map(|r| r.code_items())
+                    .unwrap_or_else(|| std::mem::take(&mut forward.code));
+                if trace_enabled {
+                    let (generated_files, generated_intervals, shortlisted_files, ranked_lines) =
+                        source.source_counts();
+                    trace = Some(CodeTrace {
+                        generated_files,
+                        generated_intervals,
+                        shortlisted_files,
+                        ranked_lines,
+                        materialized_lines: selection.len(),
+                        materialized_intervals: page.entries.iter().map(|f| f.ranges.len()).sum(),
+                        graph_intervals: items.len(),
+                    });
+                }
+                if review.is_none() {
+                    for item in &items {
+                        if !files.contains(&item.reference.record) {
+                            files.push(item.reference.record.clone());
+                        }
+                        if let Some(symbol) = item.excerpt["symbol"].as_str()
+                            && !symbols.iter().any(|s| s == symbol)
+                        {
+                            symbols.push(symbol.into());
+                        }
+                    }
+                }
                 for file in page.entries {
                     if review.as_ref().is_some_and(|r| !r.allowed_path(&file.path)) {
                         continue;
@@ -434,6 +519,7 @@ impl MemoraService {
             Ok((vec![], None, 0))
         };
 
+        let code_available = code.is_ok();
         let mut code = Some(code);
         let mut batches = Vec::new();
         for source in &plan.sources {
@@ -544,7 +630,22 @@ impl MemoraService {
                     query.symbols.clone_from(&symbols);
                     let (nodes, relations, mut rejected) = match &review {
                         Some(review) => review.knowledge(&repo, &store, now)?,
-                        None => (engine.domain_matches(&query, now)?, vec![], 0),
+                        None => {
+                            let mut nodes = std::mem::take(&mut forward.nodes);
+                            for node in engine.domain_matches(&query, now)? {
+                                if !nodes.iter().any(|existing| existing.id == node.id) {
+                                    nodes.push(node);
+                                }
+                            }
+                            // A failed Code provider cannot leave orphaned
+                            // graph supplements under the knowledge source.
+                            let edges = if code_available {
+                                std::mem::take(&mut forward.relations)
+                            } else {
+                                vec![]
+                            };
+                            (nodes, edges, forward.filtered)
+                        }
                     };
                     let mut items = Vec::new();
                     for node in nodes {
@@ -602,77 +703,118 @@ impl MemoraService {
             .iter()
             .filter_map(|item| item.handle.clone())
             .collect();
-        if !output.evidence.iter().all(|item| item.handle.is_none()) {
-            pending.verify_task_files(self.project(), &handles)?;
-        }
-        let mut saved_memories = Vec::new();
-        for candidate in &output.evidence {
-            if candidate.reference.provider == EvidenceSource::ApprovedMemory {
-                let record = memory_versions
-                    .iter()
-                    .find(|m| m.id.to_string() == candidate.reference.record)
-                    .context("missing memory version")?;
-                ensure!(
-                    self.matches_active(record.id, &record.content, now)?,
-                    "approved memory changed during retrieval"
-                );
-                saved_memories.push(record.id);
+        let verified = (|| -> Result<Vec<i64>> {
+            if !output.evidence.iter().all(|item| item.handle.is_none()) {
+                pending.verify_task_files(self.project(), &handles)?;
             }
-        }
-        if output
-            .evidence
-            .iter()
-            .any(|item| item.reference.provider == EvidenceSource::Knowledge)
-        {
-            let store = self.knowledge()?;
-            let allowed = repo.evidence_paths()?;
-            for candidate in output
+            let mut saved_memories = Vec::new();
+            for candidate in &output.evidence {
+                if candidate.reference.provider == EvidenceSource::ApprovedMemory {
+                    let record = memory_versions
+                        .iter()
+                        .find(|m| m.id.to_string() == candidate.reference.record)
+                        .context("missing memory version")?;
+                    ensure!(
+                        self.matches_active(record.id, &record.content, now)?,
+                        "approved memory changed during retrieval"
+                    );
+                    saved_memories.push(record.id);
+                }
+            }
+            if output
                 .evidence
                 .iter()
-                .filter(|item| item.reference.provider == EvidenceSource::Knowledge)
+                .any(|item| item.reference.provider == EvidenceSource::Knowledge)
             {
-                if candidate.kind == "relation" {
-                    review::verify_relation(
-                        &repo,
-                        &store,
-                        candidate,
-                        &allowed,
-                        output.head.as_deref(),
-                        now,
-                    )?;
-                    continue;
+                let store = self.knowledge()?;
+                let allowed = repo.evidence_paths()?;
+                for candidate in output
+                    .evidence
+                    .iter()
+                    .filter(|item| item.reference.provider == EvidenceSource::Knowledge)
+                {
+                    if candidate.kind == "relation" {
+                        review::verify_relation(
+                            &repo,
+                            &store,
+                            candidate,
+                            &allowed,
+                            output.head.as_deref(),
+                            now,
+                        )?;
+                        continue;
+                    }
+                    let node = store
+                        .node_at(&candidate.reference.record, now)?
+                        .filter(|node| node.provenance.review_state.eligible())
+                        .context("Domain IR evidence changed during retrieval")?;
+                    ensure!(
+                        node.digest == candidate.reference.revision
+                            && candidate.reference.digest.as_deref() == Some(&node.source_digest)
+                            && source_current(repo.root(), &node, &allowed)
+                            && (review.is_none()
+                                || review::node_is_committed(
+                                    &repo,
+                                    &node,
+                                    output.head.as_deref()
+                                )?),
+                        "Domain IR evidence changed during retrieval"
+                    );
                 }
-                let node = store
-                    .node_at(&candidate.reference.record, now)?
-                    .filter(|node| node.provenance.review_state.eligible())
-                    .context("Domain IR evidence changed during retrieval")?;
+            }
+            if review.is_some() {
+                let head = output.head.as_deref().context("missing review HEAD")?;
+                for item in output.evidence.iter().filter(|item| item.handle.is_some()) {
+                    ensure!(
+                        review::verify_excerpt(&repo, head, item)?,
+                        "review source does not match committed HEAD"
+                    );
+                }
                 ensure!(
-                    node.digest == candidate.reference.revision
-                        && candidate.reference.digest.as_deref() == Some(&node.source_digest)
-                        && source_current(repo.root(), &node, &allowed)
-                        && (review.is_none()
-                            || review::node_is_committed(&repo, &node, output.head.as_deref())?),
-                    "Domain IR evidence changed during retrieval"
+                    repo.tracked_checkout_clean()?,
+                    "tracked checkout changed during review"
                 );
             }
-        }
-        if review.is_some() {
-            let head = output.head.as_deref().context("missing review HEAD")?;
-            for item in output.evidence.iter().filter(|item| item.handle.is_some()) {
-                ensure!(
-                    review::verify_excerpt(&repo, head, item)?,
-                    "review source does not match committed HEAD"
-                );
+            for item in output
+                .evidence
+                .iter()
+                .filter(|e| e.kind.starts_with("domain_linked_"))
+            {
+                let store = self.knowledge()?;
+                let allowed = repo.evidence_paths()?;
+                let support = forward
+                    .support
+                    .iter()
+                    .find(|(key, _)| key == &item.reference)
+                    .map(|(_, relation)| relation)
+                    .context("missing evidence route")?;
+                review::verify_relation(
+                    &repo,
+                    &store,
+                    support,
+                    &allowed,
+                    output.head.as_deref(),
+                    now,
+                )?;
             }
             ensure!(
-                repo.tracked_checkout_clean()?,
-                "tracked checkout changed during review"
+                repo.head()? == output.head,
+                "workspace changed during retrieval"
+            );
+            Ok(saved_memories)
+        })();
+        if trace_enabled {
+            write_trace(
+                &trace,
+                &output,
+                if verified.is_ok() {
+                    "passed"
+                } else {
+                    "rejected"
+                },
             );
         }
-        ensure!(
-            repo.head()? == output.head,
-            "workspace changed during retrieval"
-        );
+        let saved_memories = verified?;
         nav.adopt_task(pending, &handles);
         for id in saved_memories {
             let _ = self.record_vitality(id, "memory.recall", output.head.as_deref(), plan.q, now);

@@ -92,6 +92,8 @@ memora task-context retry_payment --sources code,history,knowledge,approved_memo
 
 各提供方保留本地排名，按任务意图轮流分配整个 JSON 共用的 byte/token 预算，不混比异构相似度分数。`providers` 的 `candidates` 是该提供方到达装配边界的候选数，等于 `selected + deduplicated + budget_omitted + filtered_unverifiable`（最后一项为零时省略）。`available` 表示有可验证候选，不保证预算选中；`no_match` 表示本次没有候选；`unverifiable` 表示匹配到了领域记录，但当前原文无法验证；`unavailable` 表示提供方失败，例如 Domain IR 未构建。没有匹配不代表不存在规则。只返回能核对原始 UTF-8 文件摘要的领域节点；知识来源不会绕过记忆的显式选择，已审批记忆需单独请求。该模式还不接受外部记录或多工作区请求；其他入口和现有离线回退不变。
 
+当任务意图为 `what` 或 `should`，同时启用 `code,knowledge` 时，会尝试 Domain IR → 代码/测试的一跳补检。使用查询命中的已审批领域节点、已审批的实现/约束/断言关系，以及当前 Git 中的精确路径与稳定符号 ID；不把同名符号作为替代。边证据落选时，已选代码仍要复核原来的关系和两端。缺少索引或关系时，单独的代码检索仍可工作。
+
 ### 固定版本的领域规则审查
 
 `review_base`（CLI `--review-base`）和 `expected_head` 必须是完整 Git commit ID，base 必须是当前 HEAD 的祖先。使用干净的 tracked checkout，查询不会切换提交。必须显式选择 `code,history,knowledge`；需要已批准的历史决策时增加 `approved_memory`。
@@ -118,6 +120,8 @@ memora task-context 'refund limit' --sources code,history,knowledge,approved_mem
 ### 语句切片和遗漏诊断
 
 常规任务复用按源码摘要缓存的语法树布局。候选包含函数内部的条件、赋值、调用和返回语句，最多沿局部定义、控制依赖和返回或断言消费关系走两跳。仅处理有界的高分候选，不保证追踪别名、动态调用或所有分支汇合。设置 `MEMORA_EVIDENCE_SLICES=0` 可关闭新增语句候选，`MEMORA_EVIDENCE_FLOW=0` 可单独关闭依赖扩展。
+
+新版多源任务可单独设置 `MEMORA_TASK_EVIDENCE_TRACE=1`，把只含数量的诊断写入 stderr：已物化的候选文件和区间、文件短名单、排序/读取行数、图补检区间、预算和最终复核结果。计数反映阶段已处理的候选，不是索引里所有匹配。新版诊断不会输出查询、路径、Git ID、摘录或原始错误。
 
 宿主显式设置 `MEMORA_TASK_TRACE=1` 后，每次任务完成时 stderr 会记录候选区间、打包后的行顺序及选中范围。只在可信环境启用，记录含项目相对路径。单仓评测通过 `eval/evidence/budget/task/stages.py` 离线比对行号。多仓日志描述各仓汇总前的候选页。
 

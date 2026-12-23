@@ -999,7 +999,7 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
 
 ## Rules
 
-- `refund_limit` must reject refunds above 100 cents.
+- Customer reimbursement ceiling: `refund_limit` must reject refunds above 100 cents.
 ",
     )?;
     git(&root, &["add", "."]);
@@ -1047,6 +1047,8 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
     db.review(memory, Review::Approve, "owner", 53)?;
     let run = |head: &str, base: &str| -> Result<std::process::Output> {
         Ok(Command::new(env!("CARGO_BIN_EXE_memora"))
+            .env("MEMORA_TASK_TRACE", "0")
+            .env("MEMORA_TASK_EVIDENCE_TRACE", "1")
             .args([
                 "--project",
                 root.to_str().unwrap(),
@@ -1079,6 +1081,16 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let stderr = String::from_utf8(output.stderr)?;
+        let trace = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("memora.task_evidence "))
+            .expect("count-only trace is written to stderr");
+        let trace: serde_json::Value = serde_json::from_str(trace)?;
+        assert_eq!(trace["verification"], "passed");
+        assert!(!trace.to_string().contains("refund"));
+        assert!(!trace.to_string().contains(head));
+        assert!(trace["code"]["materialized_intervals"].as_u64().is_some());
         Ok(serde_json::from_slice(&output.stdout)?)
     };
     let receipt = run_json(&head, &base)?;
@@ -1108,6 +1120,85 @@ fn refund_above_cap_is_rejected() { assert!(!refund_limit(101)); }
             .any(|c| c["ref"]["record"] == relation.id && c["provenance"] == "needs_verification")
     );
     assert!(!receipt.to_string().contains("database_timeout"));
+    // Plain-language domain term (not a code identifier) finds the exact
+    // approved graph target, not the unrelated function with the same name.
+    let forward = || -> Result<serde_json::Value> {
+        use memora::runtime::{
+            EvidenceSource::{Code, Knowledge},
+            TaskEvidenceOptions,
+        };
+        Ok(serde_json::to_value(db.task_evidence(
+            TaskRequest {
+                query: "Customer reimbursement ceiling",
+                intent: "should",
+                budget: 8192,
+                sessions: false,
+                semantic: false,
+                workspace: "default",
+            },
+            TaskEvidenceOptions {
+                sources: &[Code, Knowledge],
+                expected_head: Some(&head),
+                review_base: None,
+            },
+            &mut NavigationSession::default(),
+            55,
+            Some(2048),
+        )?)?)
+    };
+    let linked = forward()?;
+    assert!(
+        linked["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "domain_linked_code" && e["ref"]["record"] == "src/refund.rs"),
+        "{linked}"
+    );
+    assert!(!linked.to_string().contains("database_timeout"), "{linked}");
+    db.knowledge_review(&rule.id, ReviewAction::Revoke, "owner", 56)?;
+    let revoked = run_json(&head, &base)?;
+    assert!(
+        revoked["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["ref"]["record"] != relation.id && e["ref"]["record"] != rule.id),
+        "{revoked}"
+    );
+    assert!(
+        forward()?["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["kind"] != "domain_linked_code"),
+        "a revoked rule is not a route seed"
+    );
+    db.knowledge_review(&rule.id, ReviewAction::Reopen, "owner", 57)?;
+    db.knowledge_review(&rule.id, ReviewAction::Approve, "owner", 58)?;
+    fs::write(root.join("docs/adr/refunds.md"), "# Refund cap replaced\n")?;
+    git(
+        &root,
+        &["commit", "-qam", "Replace ADR without rebuilding the index"],
+    );
+    let stale = run_json(&repo.head()?.unwrap(), &base)?;
+    assert!(
+        stale["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["ref"]["record"] != relation.id && e["ref"]["record"] != rule.id),
+        "{stale}"
+    );
+    assert!(
+        stale["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["source"] == "knowledge" && p["state"] == "unverifiable"),
+        "{stale}"
+    );
+    git(&root, &["checkout", "-q", "--detach", &head]);
     fs::write(root.join("src/refund.rs"), original)?;
     assert!(
         !run(&head, &base)?.status.success(),

@@ -50,7 +50,7 @@ fn safe(value: &str) -> bool {
     !value.is_empty() && !memora_storage::sensitive(value)
 }
 
-fn line_text(blob: &str, start: usize, end: usize) -> Option<String> {
+pub(super) fn line_text(blob: &str, start: usize, end: usize) -> Option<String> {
     let len = end.checked_sub(start)?.checked_add(1)?;
     let skip = start.checked_sub(1)?;
     if len > 192 {
@@ -60,7 +60,7 @@ fn line_text(blob: &str, start: usize, end: usize) -> Option<String> {
     (lines.len() == len).then(|| lines.join("\n"))
 }
 
-fn checked_blob(repo: &GitRepo, head: &str, path: &str) -> Result<Option<String>> {
+pub(super) fn checked_blob(repo: &GitRepo, head: &str, path: &str) -> Result<Option<String>> {
     let Some(blob) = repo.blob(head, path)? else {
         return Ok(None);
     };
@@ -429,7 +429,9 @@ pub(super) fn verify_relation(
             .node_at(&id, now)?
             .context("missing Domain IR endpoint")?;
         ensure!(
-            source_current(repo.root(), &node, allowed) && node_is_committed(repo, &node, head)?,
+            node.provenance.review_state.eligible()
+                && source_current(repo.root(), &node, allowed)
+                && node_is_committed(repo, &node, head)?,
             "Domain IR endpoint changed during retrieval"
         );
     }
