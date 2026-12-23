@@ -202,9 +202,21 @@ impl NavigationSession {
         query: &str,
         progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<TaskPlan> {
+        self.prepare_source_task(index, query, false, progress)
+    }
+
+    /// Plan only selected working-tree source; callers explicitly request
+    /// history from the separate lineage provider when they need it.
+    pub fn prepare_source_task(
+        &mut self,
+        index: CodeIndex<'_>,
+        query: &str,
+        semantic: bool,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<TaskPlan> {
         let repo = crate::GitRepo::open(index.project)?;
         let (snapshot, head) = Snapshot::refresh(self, &repo, &index, progress)?;
-        let mut plan = self.plan_visible(index, query, false, None, head, &snapshot.allowed)?;
+        let mut plan = self.plan_visible(index, query, semantic, None, head, &snapshot.allowed)?;
         plan.snapshot = Some(snapshot);
         Ok(plan)
     }

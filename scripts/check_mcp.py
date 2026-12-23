@@ -350,6 +350,22 @@ def run(binary, root, server=None):
                 read = call("code.read", handle=handle, workspace=workspace)
                 assert f"{{ {i} }}" in read["content"][0]["text"], read
                 previous = handle
+            read = call("code.task", query="shared_function", lexical=True, workspace="other",
+                        sources=["code", "approved_memory"], budget_bytes=4096, budget_tokens=1024)
+            assert not read.get("isError"), read
+            wire = read["content"][0]["text"]
+            result = json.loads(wire)
+            assert result["schema"] == "memora.task-evidence/v1"
+            assert result["used_bytes"] == len(wire.encode()) <= 4096
+            assert "shared_function rule 1" in wire
+            assert "shared_function rule 0" not in wire and "unapproved" not in wire
+            handle = next(e["handle"] for e in result["evidence"] if e["ref"]["provider"] == "code")
+            assert "{ 1 }" in call("code.read", workspace="other", handle=handle)["content"][0]["text"]
+            assert call("code.read", workspace="default", handle=handle)["isError"]
+            assert call("code.task", query="shared_function", workspace="other",
+                        sources=["code"], expected_head="old")["isError"]
+            assert call("code.task", query="shared_function",
+                        workspaces=["default", "other"], sources=["code"])["isError"]
         configured(["--code", "--workspace", f"other={projects[1]}",
                     "--workspace", f"branch={projects[2]}"], workspaces, args)
 

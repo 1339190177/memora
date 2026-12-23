@@ -210,6 +210,104 @@ fn task_keeps_approved_passage_under_shared_wire_budget() -> Result<()> {
 }
 
 #[test]
+fn versioned_task_combines_only_requested_sources_under_shared_budget() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fixture(root.path())?;
+    let adr = root.path().join("docs/adr");
+    fs::create_dir_all(&adr)?;
+    fs::write(
+        adr.join("retry.md"),
+        "# retry_payment Decision\n\n- Rule: retry_payment must respect the payment timeout.\n",
+    )?;
+    git(root.path(), &["add", "docs"]);
+    git(
+        root.path(),
+        &["commit", "-qm", "Document retry_payment decision"],
+    );
+    let mut db = MemoraService::open(":memory:", root.path())?;
+    let approved = db.propose("review", proposal("retry_payment must use jitter"), 1)?;
+    db.review(approved, Review::Approve, "owner", 2)?;
+    db.propose("review", proposal("retry_payment private_unapproved"), 3)?;
+    let head = memora::code::GitRepo::open(db.project())?.head()?.unwrap();
+    let mut session = NavigationSession::default();
+    let mut read = |sources: &[memora::runtime::EvidenceSource], expected_head: &str| {
+        db.task_evidence(
+            TaskRequest {
+                query: "retry_payment",
+                intent: "should",
+                budget: 8192,
+                sessions: false,
+                semantic: false,
+                workspace: "default",
+            },
+            memora::runtime::TaskEvidenceOptions {
+                sources,
+                expected_head: Some(expected_head),
+            },
+            &mut session,
+            50,
+            Some(2048),
+        )
+    };
+    use memora::runtime::EvidenceSource::{ApprovedMemory, Code, History, Knowledge};
+    let request = [Code, History, Knowledge, ApprovedMemory];
+    assert!(read(&request, "old").is_err());
+    assert!(read(&[Code, Code], &head).is_err());
+    let cold = serde_json::to_value(read(&request, &head)?)?;
+    assert!(
+        cold["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["source"] == "knowledge" && p["state"] == "unavailable")
+    );
+    assert!(
+        cold["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["ref"]["provider"] == "code")
+    );
+
+    db.knowledge_build(50)?;
+    let code_only = serde_json::to_value(read(&[Code], &head)?)?;
+    assert_eq!(code_only["providers"].as_array().unwrap().len(), 1);
+    assert!(!code_only["evidence"].as_array().unwrap().is_empty());
+    assert!(
+        code_only["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["ref"]["provider"] == "code")
+    );
+    let pack = read(&request, &head)?;
+    let wire = serde_json::to_string(&pack)?;
+    let result: serde_json::Value = serde_json::from_str(&wire)?;
+    assert_eq!(result["used_bytes"], wire.len());
+    assert!(wire.len() <= 8192 && memora::code::token_count(&wire) <= 2048);
+    assert!(!wire.contains("private_unapproved"));
+    let evidence = result["evidence"].as_array().unwrap();
+    for source in ["code", "history", "knowledge", "approved_memory"] {
+        assert!(
+            evidence.iter().any(|e| e["ref"]["provider"] == source),
+            "{source}: {wire}"
+        );
+    }
+    fs::write(adr.join("retry.md"), "# unrelated changed file\n")?;
+    let stale = serde_json::to_string(&read(&[Knowledge], &head)?)?;
+    assert!(!stale.contains("must respect"), "{stale}");
+
+    let handle = evidence.iter().find_map(|e| e["handle"].as_str()).unwrap();
+    assert!(
+        !session
+            .read(&db.engine().code_index(), handle, 0, 1024)?
+            .text
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
 fn branch_changes_and_dirty_files_invalidate_handles_and_prune_lineage() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path();

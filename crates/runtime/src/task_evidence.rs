@@ -1,0 +1,578 @@
+//! Opt-in evidence orchestration. Source ranks remain local to their provider;
+//! the only global comparison is a measured, diverse response budget.
+use crate::{MemoraService, TaskRequest, task};
+use anyhow::{Context, Result, ensure};
+use memora_code::{GitRepo, NavigationSession, token_count};
+use memora_context::{ContextRequest, PackRequest};
+use memora_knowledge::{Modality, Node, NodeKind, Origin};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::{HashSet, VecDeque};
+use std::path::{Component, Path};
+
+const SOURCE_LINES: usize = 192;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceSource {
+    Code,
+    History,
+    Knowledge,
+    ApprovedMemory,
+}
+
+impl EvidenceSource {
+    pub fn parse(name: &str) -> Result<Self> {
+        Ok(match name {
+            "code" => Self::Code,
+            "history" => Self::History,
+            "knowledge" => Self::Knowledge,
+            "approved_memory" => Self::ApprovedMemory,
+            _ => anyhow::bail!("expected source code, history, knowledge or approved_memory"),
+        })
+    }
+}
+
+/// Explicit opt-in; absence of these options keeps the legacy task JSON.
+pub struct TaskEvidenceOptions<'a> {
+    pub sources: &'a [EvidenceSource],
+    pub expected_head: Option<&'a str>,
+}
+
+struct QueryPlan<'a> {
+    q: &'a str,
+    intent: &'a str,
+    sources: Vec<EvidenceSource>,
+    semantic: bool,
+}
+
+impl<'a> QueryPlan<'a> {
+    fn new(request: &TaskRequest<'a>, options: &TaskEvidenceOptions<'_>) -> Result<Self> {
+        let mut sources = options.sources.to_vec();
+        ensure!(
+            !sources.is_empty() && sources.iter().collect::<HashSet<_>>().len() == sources.len(),
+            "expected distinct task sources"
+        );
+        ensure!(
+            !request.sessions,
+            "task evidence does not include raw sessions"
+        );
+        let q = request.query.trim();
+        ensure!(
+            !q.is_empty() && q.len() <= 4096 && !memora_storage::sensitive(q),
+            "invalid or sensitive query"
+        );
+        let intent = task::intent(request.intent, q)?;
+        sources.sort_by_key(|source| match (intent, source) {
+            ("why", EvidenceSource::History) | ("should", EvidenceSource::ApprovedMemory) => 0,
+            (_, EvidenceSource::Code) => 1,
+            (_, EvidenceSource::Knowledge) => 2,
+            _ => 3,
+        });
+        Ok(Self {
+            q,
+            intent,
+            sources,
+            semantic: request.semantic,
+        })
+    }
+
+    fn uses(&self, source: EvidenceSource) -> bool {
+        self.sources.contains(&source)
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Anchor {
+    Lines {
+        start: usize,
+        end: usize,
+    },
+    Bytes {
+        ranges: Vec<memora_memory::passage::Passage>,
+    },
+    Document {
+        locator: String,
+    },
+    Record,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+struct EvidenceRef {
+    provider: EvidenceSource,
+    record: String,
+    revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
+    anchor: Anchor,
+}
+
+#[derive(Serialize)]
+struct Candidate {
+    #[serde(rename = "ref")]
+    reference: EvidenceRef,
+    kind: String,
+    provenance: &'static str,
+    rank: usize,
+    excerpt: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handle: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ProviderState {
+    Available,
+    NoMatch,
+    Unavailable,
+}
+
+#[derive(Clone, Serialize)]
+struct Coverage {
+    source: EvidenceSource,
+    state: ProviderState,
+    candidates: usize,
+    selected: usize,
+    deduplicated: usize,
+    budget_omitted: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+}
+
+struct ProviderResult {
+    coverage: Coverage,
+    items: VecDeque<Candidate>,
+}
+
+impl ProviderResult {
+    fn new(source: EvidenceSource, result: Result<(Vec<Candidate>, Option<String>)>) -> Self {
+        // Error text may contain local paths or query material. Only emit the
+        // provider identity and a distinct unavailable state.
+        let (state, items, revision) = match result {
+            Ok((items, revision)) => (
+                if items.is_empty() {
+                    ProviderState::NoMatch
+                } else {
+                    ProviderState::Available
+                },
+                items,
+                revision,
+            ),
+            Err(_) => (ProviderState::Unavailable, Vec::new(), None),
+        };
+        Self {
+            coverage: Coverage {
+                source,
+                state,
+                candidates: items.len(),
+                selected: 0,
+                deduplicated: 0,
+                budget_omitted: 0,
+                revision,
+            },
+            items: items.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ContextEnvelope {
+    schema: &'static str,
+    workspace: String,
+    head: Option<String>,
+    intent: String,
+    untrusted: bool,
+    limit_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_tokens: Option<usize>,
+    used_bytes: usize,
+    providers: Vec<Coverage>,
+    evidence: Vec<Candidate>,
+}
+
+struct BudgetAllocator {
+    bytes: usize,
+    tokens: Option<usize>,
+}
+
+impl BudgetAllocator {
+    fn new(bytes: usize, tokens: Option<usize>) -> Result<Self> {
+        ensure!(
+            (1024..=65536).contains(&bytes),
+            "expected budget 1024..65536 bytes"
+        );
+        ensure!(
+            tokens.is_none_or(|n| (512..=32768).contains(&n)),
+            "expected budget_tokens 512..32768"
+        );
+        Ok(Self { bytes, tokens })
+    }
+
+    fn fits(&self, output: &mut ContextEnvelope) -> Result<bool> {
+        loop {
+            let wire = serde_json::to_string(output)?;
+            if wire.len() == output.used_bytes {
+                return Ok(wire.len() <= self.bytes
+                    && self.tokens.is_none_or(|limit| token_count(&wire) <= limit));
+            }
+            output.used_bytes = wire.len();
+        }
+    }
+
+    fn pack(&self, output: &mut ContextEnvelope, batches: &mut [ProviderResult]) -> Result<()> {
+        let mut seen = HashSet::new();
+        for batch in &mut *batches {
+            let coverage = &mut batch.coverage;
+            batch
+                .items
+                .retain(|candidate| seen.insert(candidate.reference.clone()));
+            coverage.deduplicated = coverage.candidates - batch.items.len();
+            coverage.budget_omitted = batch.items.len();
+            output.providers.push(coverage.clone());
+        }
+        ensure!(self.fits(output)?, "task evidence metadata exceeds budget");
+        // At most one candidate per source per round. This preserves each
+        // provider's ranking without pretending raw source scores are comparable.
+        while batches.iter().any(|batch| !batch.items.is_empty()) {
+            for (index, batch) in batches.iter_mut().enumerate() {
+                let Some(item) = batch.items.pop_front() else {
+                    continue;
+                };
+                output.evidence.push(item);
+                output.providers[index].selected += 1;
+                output.providers[index].budget_omitted -= 1;
+                if !self.fits(output)? {
+                    output.evidence.pop();
+                    output.providers[index].selected -= 1;
+                    output.providers[index].budget_omitted += 1;
+                }
+            }
+        }
+        ensure!(self.fits(output)?, "task evidence exceeds budget");
+        Ok(())
+    }
+}
+
+fn digest(text: &str) -> String {
+    format!("blake3:{}", blake3::hash(text.as_bytes()).to_hex())
+}
+
+fn source_current(root: &Path, node: &Node, allowed: &HashSet<String>) -> bool {
+    if node.memory_id.is_some() {
+        // KnowledgeStore::node_at checks memory eligibility. Content digest
+        // also travels in the reference; a memory source is never a path.
+        return node.path.is_none();
+    }
+    let Some(path) = node.path.as_deref().filter(|p| allowed.contains(*p)) else {
+        return false;
+    };
+    let relative = Path::new(path);
+    if !relative
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return false;
+    }
+    let file = root.join(relative);
+    if file.canonicalize().ok().as_deref() != Some(file.as_path())
+        || !file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 4_194_304)
+    {
+        return false;
+    }
+    // These source families are compiled from raw text. Structured documents
+    // that only carry a digest of extracted blocks are not asserted current.
+    let raw_source = node.kind == NodeKind::CodeSymbol
+        || node.provenance.source.starts_with("crate:")
+        || node.provenance.source.starts_with("claim:")
+        || relative
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    if !raw_source {
+        return false;
+    }
+    std::fs::read_to_string(file).is_ok_and(|text| {
+        let hashed = blake3::hash(text.as_bytes()).to_hex();
+        !memora_storage::sensitive(&text)
+            && node.source_digest.rsplit(':').next() == Some(hashed.as_str())
+    })
+}
+
+fn node_provenance(node: &Node) -> &'static str {
+    match node.provenance.modality {
+        Modality::Inferred | Modality::Hypothesis | Modality::Unknown => "needs_verification",
+        _ if node.provenance.origin == Origin::ExplicitDeclaration => "declared",
+        _ if node.memory_id.is_some() => "approved",
+        _ => "extracted",
+    }
+}
+
+type Batch = Result<(Vec<Candidate>, Option<String>)>;
+
+impl MemoraService {
+    pub fn task_evidence(
+        &self,
+        request: TaskRequest<'_>,
+        options: TaskEvidenceOptions<'_>,
+        nav: &mut NavigationSession,
+        now: i64,
+        tokens: Option<usize>,
+    ) -> Result<ContextEnvelope> {
+        let plan = QueryPlan::new(&request, &options)?;
+        let budget = BudgetAllocator::new(request.budget, tokens)?;
+        let repo = GitRepo::open(self.project())?;
+        let head = repo.head()?;
+        if let Some(expected) = options.expected_head {
+            ensure!(
+                head.as_deref() == Some(expected),
+                "stale task evidence: expected_head does not match HEAD"
+            );
+        }
+        let engine = self.engine();
+        let index = engine.code_index();
+        let mut pending = NavigationSession::default();
+        let mut files = Vec::new();
+        let mut symbols = Vec::new();
+        let mut memory_versions = Vec::new();
+        let mut knowledge_nodes = Vec::new();
+
+        let code: Batch = if plan.uses(EvidenceSource::Code) {
+            (|| {
+                let source = pending.prepare_source_task(
+                    engine.code_index(),
+                    plan.q,
+                    plan.semantic,
+                    |_, _| Ok(()),
+                )?;
+                ensure!(
+                    source.head() == head.as_deref(),
+                    "workspace changed during retrieval"
+                );
+                files.clone_from(&source.files);
+                symbols.clone_from(&source.symbols);
+                let selection = 0..source.lines().min(SOURCE_LINES);
+                let page = source.page(selection.clone())?;
+                let mut items = Vec::new();
+                for file in page.entries {
+                    let kind = file.category();
+                    for range in file.ranges {
+                        items.push(Candidate {
+                            reference: EvidenceRef {
+                                provider: EvidenceSource::Code,
+                                record: file.path.clone(),
+                                revision: head.clone().unwrap_or_else(|| "unborn".into()),
+                                digest: Some(digest(&range.text)),
+                                anchor: Anchor::Lines {
+                                    start: range.start,
+                                    end: range.end,
+                                },
+                            },
+                            kind: kind.into(),
+                            provenance: "working_tree",
+                            rank: items.len() + 1,
+                            excerpt: json!(range.text),
+                            handle: Some(range.handle),
+                        });
+                    }
+                }
+                source.issue(&mut pending, selection)?;
+                Ok((items, head.clone()))
+            })()
+        } else {
+            Ok((vec![], None))
+        };
+
+        let mut code = Some(code);
+        let mut batches = Vec::new();
+        for source in &plan.sources {
+            let result = match source {
+                EvidenceSource::Code => code.take().expect("distinct providers"),
+                EvidenceSource::History => (|| {
+                    let Some(head) = &head else {
+                        return Ok((vec![], None));
+                    };
+                    let mut commits = index.lineage(head)?;
+                    if plan.intent == "why" && plan.semantic {
+                        index.rank_lineage(&mut commits, plan.q);
+                    }
+                    let items = task::history_hits(commits, plan.q, &files)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(rank, item)| {
+                            let data = &item["history"];
+                            let commit = data["commit"].as_str().context("missing commit")?;
+                            Ok(Candidate {
+                                reference: EvidenceRef {
+                                    provider: *source,
+                                    record: commit.into(),
+                                    revision: commit.into(),
+                                    digest: None,
+                                    anchor: Anchor::Record,
+                                },
+                                kind: "commit".into(),
+                                provenance: "git",
+                                rank: rank + 1,
+                                excerpt: data.clone(),
+                                handle: None,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    Ok((items, Some(head.clone())))
+                })(),
+                EvidenceSource::ApprovedMemory => (|| {
+                    crate::lifecycle::refresh(&self.store, now)?;
+                    let mut query = ContextRequest::new(plan.q, budget.bytes);
+                    query.files.clone_from(&files);
+                    query.symbols.clone_from(&symbols);
+                    let (recall, records) = engine.recall_with_sources(&query, now)?;
+                    let mut items = Vec::new();
+                    for record in records {
+                        let Some(text) = recall.memory_content(record.id, &record.content) else {
+                            continue;
+                        };
+                        if !self.matches_active(record.id, &record.content, now)? {
+                            continue;
+                        }
+                        let ranges = recall.passages_for(record.id);
+                        let revision = digest(&record.content);
+                        items.push(Candidate {
+                            reference: EvidenceRef {
+                                provider: *source,
+                                record: record.id.to_string(),
+                                revision,
+                                digest: None,
+                                anchor: if ranges.is_empty() {
+                                    Anchor::Record
+                                } else {
+                                    Anchor::Bytes {
+                                        ranges: ranges.to_vec(),
+                                    }
+                                },
+                            },
+                            kind: "approved_memory".into(),
+                            provenance: "approved",
+                            rank: items.len() + 1,
+                            excerpt: json!({"kind": record.kind, "content": text}),
+                            handle: None,
+                        });
+                        memory_versions.push(record);
+                    }
+                    Ok((items, None))
+                })(),
+                EvidenceSource::Knowledge => (|| {
+                    let store = self.knowledge()?;
+                    let revision = store.revision()?;
+                    ensure!(revision > 0, "Domain IR index has not been built");
+                    let allowed = repo.evidence_paths()?;
+                    let mut query = PackRequest::new(plan.q);
+                    query.include_code = plan.uses(EvidenceSource::Code);
+                    // Memory records use the approved-memory provider; do not
+                    // expose their content through the knowledge-only route.
+                    query.include_memory = false;
+                    query.symbols.clone_from(&symbols);
+                    let nodes = engine.domain_matches(&query, now)?;
+                    let mut items = Vec::new();
+                    for node in nodes {
+                        if !source_current(repo.root(), &node, &allowed)
+                            || memora_storage::sensitive(&node.summary)
+                        {
+                            continue;
+                        }
+                        let provenance = node_provenance(&node);
+                        items.push(Candidate {
+                            reference: EvidenceRef {
+                                provider: *source,
+                                record: node.id.clone(),
+                                revision: node.digest.clone(),
+                                digest: Some(node.source_digest.clone()),
+                                anchor: Anchor::Document {
+                                    locator: node.provenance.source.clone(),
+                                },
+                            },
+                            kind: node.kind.as_str().into(),
+                            provenance,
+                            rank: items.len() + 1,
+                            excerpt: json!({"name":node.name, "statement":node.summary}),
+                            handle: None,
+                        });
+                        knowledge_nodes.push(node);
+                    }
+                    Ok((items, Some(revision.to_string())))
+                })(),
+            };
+            batches.push(ProviderResult::new(*source, result));
+        }
+
+        let mut output = ContextEnvelope {
+            schema: "memora.task-evidence/v1",
+            workspace: request.workspace.into(),
+            head,
+            intent: plan.intent.into(),
+            untrusted: true,
+            limit_bytes: budget.bytes,
+            limit_tokens: budget.tokens,
+            used_bytes: 0,
+            providers: Vec::new(),
+            evidence: Vec::new(),
+        };
+        budget.pack(&mut output, &mut batches)?;
+        // Revalidate only references that survived the final shared budget.
+        let handles = output
+            .evidence
+            .iter()
+            .filter_map(|item| item.handle.clone())
+            .collect();
+        if !output.evidence.iter().all(|item| item.handle.is_none()) {
+            pending.verify_task_files(self.project(), &handles)?;
+        }
+        let mut saved_memories = Vec::new();
+        for candidate in &output.evidence {
+            if candidate.reference.provider == EvidenceSource::ApprovedMemory {
+                let record = memory_versions
+                    .iter()
+                    .find(|m| m.id.to_string() == candidate.reference.record)
+                    .context("missing memory version")?;
+                ensure!(
+                    self.matches_active(record.id, &record.content, now)?,
+                    "approved memory changed during retrieval"
+                );
+                saved_memories.push(record.id);
+            }
+        }
+        if output
+            .evidence
+            .iter()
+            .any(|item| item.reference.provider == EvidenceSource::Knowledge)
+        {
+            let store = self.knowledge()?;
+            let allowed = repo.evidence_paths()?;
+            for candidate in output
+                .evidence
+                .iter()
+                .filter(|item| item.reference.provider == EvidenceSource::Knowledge)
+            {
+                let node = store
+                    .node_at(&candidate.reference.record, now)?
+                    .filter(|node| node.provenance.review_state.eligible())
+                    .context("Domain IR evidence changed during retrieval")?;
+                ensure!(
+                    node.digest == candidate.reference.revision
+                        && candidate.reference.digest.as_deref() == Some(&node.source_digest)
+                        && source_current(repo.root(), &node, &allowed),
+                    "Domain IR evidence changed during retrieval"
+                );
+            }
+        }
+        ensure!(
+            repo.head()? == output.head,
+            "workspace changed during retrieval"
+        );
+        nav.adopt_task(pending, &handles);
+        for id in saved_memories {
+            let _ = self.record_vitality(id, "memory.recall", output.head.as_deref(), plan.q, now);
+        }
+        Ok(output)
+    }
+}

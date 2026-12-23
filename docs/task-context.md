@@ -74,6 +74,24 @@ memora --db ~/.memora.db --project /work/api mcp --code \
 
 在同一连接里用相同别名回读，下一页传入返回的 `next_offset`。句柄绑定项目、HEAD、文件摘要和行区间。普通导航、紧凑分页和任务查询都会检查版本。空提交、首次提交、路径被忽略或目标文件变化都会使旧定位失效。过期后重新发起原查询。CLI 进程退出时会话结束。MCP 的任务接口不提供原始会话开关。
 
+### 显式多源证据
+
+单工作区请求可以传 `sources`（CLI `--sources`）启用 `memora.task-evidence/v1`。省略则保留原有任务响应和排序。只读取显式选择的提供方；`code` 不自动读取记忆或提交。
+
+```sh
+memora knowledge build
+memora task-context retry_payment --sources code,history,knowledge,approved_memory \
+  --expected-head "$(git rev-parse HEAD)" --budget-tokens 4096
+```
+
+```json
+{"name":"code.task","arguments":{"query":"retry_payment","sources":["code","history","knowledge","approved_memory"],"budget_tokens":4096}}
+```
+
+证据引用包含提供方、记录、版本、定位、来源和可选读取句柄。在同一 MCP 连接使用 `code.read` 回读代码。代码引用的 BLAKE3 摘要针对所返回的区间文本，句柄另绑定完整源文件摘要；普通查询可能读取带未提交改动的工作树。记忆的 byte 区间指向被批准的原始记录，而不是带省略标记的返回摘录。`expected_head` 是精确 HEAD 比对，不会检出其他提交。
+
+各提供方保留本地排名，按任务意图轮流分配整个 JSON 共用的 byte/token 预算，不混比异构相似度分数。`providers` 分别报告 `available`、`no_match`、`unavailable`、去重及预算落选数。未构建 Domain IR 是不可用，不是没有领域规则。当前只返回可复核原文件的领域节点，不把过期索引、审批候选或推断当作事实。该模式还不接受外部记录或多工作区请求；其他入口和现有离线回退不变。
+
 ### 跨仓任务
 
 ```json

@@ -108,6 +108,18 @@ struct TaskQuery {
     /// Host-approved alias, default if omitted.
     workspace: Option<String>,
     lexical: Option<bool>,
+    /// Opt into versioned evidence with these sources: code, history, knowledge, approved_memory.
+    /// Single workspace only. Omit to keep the original response shape.
+    sources: Option<Vec<String>>,
+    /// Exact current Git commit required for a versioned evidence request.
+    expected_head: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TaskReply {
+    Legacy(crate::runtime::TaskContext),
+    Evidence(crate::runtime::ContextEnvelope),
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1193,6 +1205,9 @@ impl Server {
     fn code_task(&self, Parameters(p): Parameters<TaskQuery>) -> Reply {
         self.code.as_ref().ok_or("code search disabled")?;
         if let Some(names) = &p.workspaces {
+            if p.sources.is_some() || p.expected_head.is_some() {
+                return Err("versioned task evidence requires a single workspace".into());
+            }
             return self.federated_task(&p, names).map_err(|e| e.to_string());
         }
         let alias = p.workspace.as_deref().unwrap_or("default");
@@ -1201,23 +1216,41 @@ impl Server {
                 .navigation
                 .lock()
                 .map_err(|_| anyhow::anyhow!("navigation unavailable"))?;
-            db.task_context_with_tokens(
-                crate::runtime::TaskRequest {
-                    query: &p.query,
-                    intent: p.intent.as_deref().unwrap_or("auto"),
-                    budget: p.budget_bytes.unwrap_or(if p.budget_tokens.is_some() {
-                        65536
-                    } else {
-                        8192
-                    }),
-                    sessions: false,
-                    semantic: !p.lexical.unwrap_or(false),
-                    workspace: alias,
-                },
+            let request = crate::runtime::TaskRequest {
+                query: &p.query,
+                intent: p.intent.as_deref().unwrap_or("auto"),
+                budget: p.budget_bytes.unwrap_or(if p.budget_tokens.is_some() {
+                    65536
+                } else {
+                    8192
+                }),
+                sessions: false,
+                semantic: !p.lexical.unwrap_or(false),
+                workspace: alias,
+            };
+            if let Some(sources) = &p.sources {
+                let sources = sources
+                    .iter()
+                    .map(|source| crate::runtime::EvidenceSource::parse(source))
+                    .collect::<Result<Vec<_>>>()?;
+                return Ok(TaskReply::Evidence(db.task_evidence(
+                    request,
+                    crate::runtime::TaskEvidenceOptions {
+                        sources: &sources,
+                        expected_head: p.expected_head.as_deref(),
+                    },
+                    &mut nav,
+                    now(),
+                    p.budget_tokens,
+                )?));
+            }
+            ensure!(p.expected_head.is_none(), "expected_head requires sources");
+            Ok(TaskReply::Legacy(db.task_context_with_tokens(
+                request,
                 &mut nav,
                 now(),
                 p.budget_tokens,
-            )
+            )?))
         })
     }
 

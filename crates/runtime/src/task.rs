@@ -32,7 +32,7 @@ pub struct TaskContext {
     pub evidence: Vec<Value>,
 }
 
-fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
+pub(crate) fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
     let q = TaskPlan::intent_text(q).to_lowercase();
     let has = |terms: &[&str]| {
         terms.iter().any(|w| {
@@ -82,7 +82,7 @@ fn intent<'a>(hint: &'a str, q: &str) -> Result<&'a str> {
 }
 
 // Select the most relevant files within a commit before charging for it.
-fn history_hits(commits: Vec<Lineage>, q: &str, files: &[String]) -> Vec<Value> {
+pub(crate) fn history_hits(commits: Vec<Lineage>, q: &str, files: &[String]) -> Vec<Value> {
     let mut keys = terms(q);
     keys.retain(|k| {
         !matches!(
