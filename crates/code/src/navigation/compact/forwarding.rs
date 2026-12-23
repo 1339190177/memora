@@ -106,8 +106,17 @@ impl Plan {
         };
         let mut lookup = index.db.prepare_cached(
             "
-            SELECT s.id,f.path,f.digest FROM code_symbol s JOIN code_file f ON s.file=f.id
-            WHERE s.name=? AND s.qualified=? AND s.kind='function' AND s.is_test=0 AND f.project=?
+            SELECT s.id,f.path,f.digest,t.name
+            FROM code_file src
+            LEFT JOIN code_import i ON i.file=src.id AND i.local=?1
+            JOIN code_file f ON f.project=src.project
+              AND f.id=CASE WHEN i.file IS NULL THEN src.id ELSE i.target END
+            JOIN code_symbol t ON t.file=f.id AND t.kind='type'
+              AND t.name=coalesce(i.original,?1)
+            JOIN code_symbol s ON s.file=f.id AND s.kind='function' AND s.is_test=0
+              AND s.name=?2 AND s.qualified=t.qualified||'::'||?2
+            WHERE src.project=?3 AND src.path=?4 AND src.digest=?5
+              AND (SELECT count(*) FROM code_import WHERE file=src.id AND local=?1)<=1
             LIMIT 2",
         )?;
         let mut tuple_calls = Vec::new();
@@ -171,16 +180,14 @@ impl Plan {
                         && row.get_ref(14)?.as_str()? == "*"
                         && let Some(ty) = structural::tuple_receiver(layouts, src, owner, line)
                     {
-                        let mut found = lookup.query(params![
-                            callee,
-                            format!("{ty}::{callee}"),
-                            self.project
-                        ])?;
+                        let mut found =
+                            lookup.query(params![ty, callee, self.project, src.path, src.hash])?;
                         if let Some(t) = found.next()?
                             && let Some(&dest) =
                                 paths.get(&(t.get_ref(1)?.as_str()?, t.get_ref(2)?.as_str()?))
                         {
                             let target = t.get::<_, i64>(0)?;
+                            let ty = t.get::<_, String>(3)?;
                             if found.next()?.is_none() && target != id {
                                 let class = weight(file, owner).hypot(weight(dest, &ty));
                                 receivers.insert(target);
@@ -556,6 +563,62 @@ mod regression {
             confidence: 1.,
         }
     }
+    #[test]
+    fn tuple_alias_uses_import_target_and_never_project_wide_spelling() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let project = root.to_str().unwrap();
+        std::fs::write(
+            root.join("lib.rs"),
+            "mod real;\nmod unrelated;\nuse crate::real::Backend as Inner;\nstruct Proxy(Inner);\nimpl Proxy {\nfn size(&self)->usize { self.0.size() }\n}",
+        )?;
+        for (name, ty) in [("real.rs", "Backend"), ("unrelated.rs", "Inner")] {
+            std::fs::write(
+                root.join(name),
+                format!(
+                    "pub struct {ty} {{ size: usize }}\nimpl {ty} {{\npub fn size(&self)->usize {{\nself.size\n}}\n}}"
+                ),
+            )?;
+        }
+        for args in [&["init", "-q"][..], &["add", "."]] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            );
+        }
+        let db = rusqlite::Connection::open_in_memory()?;
+        let index = CodeIndex::new(&db, project);
+        index.refresh()?;
+        let run = |visible: bool| -> Result<Vec<String>> {
+            let mut p = empty();
+            p.project = project.into();
+            let allowed = HashSet::from(["lib.rs".into(), "unrelated.rs".into(), "real.rs".into()]);
+            p.file(&allowed, "lib.rs", None)?.unwrap();
+            p.file(&allowed, "unrelated.rs", None)?.unwrap();
+            if visible {
+                p.file(&allowed, "real.rs", None)?.unwrap();
+            }
+            p.forwarding(
+                &index,
+                &[seed(0, "size", 6, 6)],
+                "Proxy size",
+                &Layouts::default(),
+            )?;
+            Ok(p.items
+                .iter()
+                .map(|e| p.files[e.file].path.clone())
+                .collect())
+        };
+        let targets = run(true)?;
+        assert!(!targets.iter().any(|p| p == "unrelated.rs"), "{targets:?}");
+        assert!(targets.iter().any(|p| p == "real.rs"), "{targets:?}");
+        assert!(run(false)?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn unrelated_accessor() -> Result<()> {
         let tmp = tempfile::tempdir()?;
