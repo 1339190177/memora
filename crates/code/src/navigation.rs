@@ -631,6 +631,10 @@ mod admission_tests {
             "module.py",
             "user, password = url.user, url.password\nconnect(password=password)"
         ));
+        assert!(admissible(
+            "client.py",
+            "connect(proxy_password=self.password, remote_api_key=config.key)"
+        ));
         for expr in ["value", "None", "pair[1]", "self.config.key"] {
             let src = format!(
                 "def build(value, pair):\n    return connect(password={expr}, api_key=None)"
@@ -661,6 +665,11 @@ mod admission_tests {
             "connect(password=key",
             "msg = 'connect(password=value)'",
             "connect(password=42)",
+            "connect(proxy_password='sample')",
+            "connect(proxy_password=self.password, remote_api_key='secret')",
+            "connect(proxy_password=self.password)\nother_password: str = 'secret'",
+            "connect(proxy_password=self.password",
+            "connect(proxy_password=self.password) # remote_api_key=sample",
         ] {
             assert!(!admissible("settings.py", src), "{src}");
         }

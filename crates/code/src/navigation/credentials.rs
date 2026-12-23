@@ -26,7 +26,9 @@ fn reference(mut node: Node<'_>) -> bool {
 
 fn forwarding(node: Node<'_>, offset: usize) -> bool {
     if node.kind() == "keyword_argument"
-        && node.start_byte() == offset
+        // A credential marker can be the suffix of a longer parameter.
+        // Only the parsed keyword name may contain the matched offset.
+        && node.child_by_field_name("name").is_some_and(|name| name.byte_range().contains(&offset))
         && node.parent().is_some_and(|p| p.kind() == "argument_list")
     {
         return node.child_by_field_name("value").is_some_and(reference);
