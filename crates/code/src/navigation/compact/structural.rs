@@ -8,6 +8,15 @@ mod rank;
 mod statements;
 pub(in crate::navigation) use blocks::Layouts;
 
+pub(super) fn guard_end(cache: &Layouts, src: &File, line: usize) -> usize {
+    cache
+        .get(src)
+        .conditions
+        .iter()
+        .find(|p| p.0 == line)
+        .map_or(line, |p| p.2)
+}
+
 fn compact_tests(lower: &str) -> bool {
     supplement::wants_tests(lower)
         || lower.contains("assert")

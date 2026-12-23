@@ -42,6 +42,7 @@ impl Plan {
         index: &CodeIndex<'_>,
         seeds: &[Seed],
         q: &str,
+        layouts: &Layouts,
     ) -> Result<()> {
         let search = seeds.iter().filter(|s| s.origin == Origin::Search);
         let Some(top) = search.clone().next() else {
@@ -93,10 +94,97 @@ impl Plan {
             .fold(top.score, f32::max);
         let mut links = index.db.prepare_cached(LINKS)?;
         let mut reads = index.db.prepare_cached(READS)?;
+        let mut joint = index.db.prepare_cached(
+            "
+          SELECT s.id, a.name, a.line
+          FROM code_file f JOIN code_symbol s ON s.file=f.id
+          JOIN code_rel a ON a.src=s.id AND a.kind='READS_FIELD'
+          WHERE f.project=?1 AND f.path=?2 AND f.digest=?3 AND s.is_test=0
+          ORDER BY s.id,a.line,a.name",
+        )?;
+        let mut edges = index.db.prepare_cached(
+            "
+            SELECT s.qualified, s.name, t.name, c.line
+            FROM code_file f JOIN code_symbol s ON s.file=f.id
+            JOIN code_call c ON c.caller=s.id JOIN code_symbol t ON t.id=c.target
+            WHERE f.project=? AND f.path=? AND f.digest=? AND t.file=f.id AND t.id!=s.id
+            AND s.is_test=0 AND t.is_test=0 AND c.forwarded IS NULL AND c.declared IS NULL
+            ORDER BY s.id,c.line,t.id",
+        )?;
+        let mut wrapped = index.db.prepare_cached(
+            "
+          SELECT s.qualified,t.name,c.line,d.line FROM code_file f
+          JOIN code_symbol s ON s.file=f.id
+          JOIN code_call c ON c.caller=s.id
+          JOIN code_symbol t ON c.target=t.id AND t.file=f.id AND t.id!=s.id
+          JOIN code_call d ON d.caller=t.id AND d.name=t.name AND d.receiver!=''
+          WHERE f.project=? AND f.path=? AND f.digest=? AND s.is_test=0 AND t.is_test=0
+          ORDER BY s.id,t.id,c.line,d.line",
+        )?;
         let mut offers = Vec::new();
         let mut accessors = HashMap::new();
         for file in files {
             let src = &self.files[file];
+            if file == top.file {
+                let mut rows = wrapped.query(params![self.project, src.path, src.hash])?;
+                while let Some(row) = rows.next()? {
+                    let Some((_owner, _)) = row.get_ref(0)?.as_str()?.rsplit_once("::") else {
+                        continue;
+                    };
+                    let name = row.get_ref(1)?.as_str()?;
+                    if !direct.iter().any(|&(i, n)| i != file && n == name)
+                        || !related_names(name, &top.symbol)
+                    {
+                        continue;
+                    }
+                    for k in [2, 3] {
+                        let start = row.get::<_, u32>(k)? as usize;
+                        let end = if k == 2 {
+                            structural::guard_end(layouts, src, start)
+                        } else {
+                            start
+                        };
+                        offers.push(Seed {
+                            file,
+                            start,
+                            end,
+                            symbol: name.into(),
+                            origin: Origin::Companion,
+                            role: Role::Call,
+                            confidence: 1.,
+                            score: upper,
+                        });
+                    }
+                }
+            }
+            let mut rows = edges.query(params![self.project, src.path, src.hash])?;
+            while let Some(row) = rows.next()? {
+                let Some((owner, _)) = row.get_ref(0)?.as_str()?.rsplit_once("::") else {
+                    continue;
+                };
+                let caller = row.get_ref(1)?.as_str()?;
+                let callee = row.get_ref(2)?.as_str()?;
+                let line = row.get::<_, u32>(3)? as usize;
+                if !direct.contains(&(file, caller)) || !direct.contains(&(file, callee)) {
+                    continue;
+                }
+                let parts = crate::search::terms(owner);
+                let name = crate::search::terms(callee);
+                if parts.split_whitespace().any(|w| explicit.contains(w))
+                    && name.split_whitespace().any(|w| explicit.contains(w))
+                {
+                    offers.push(Seed {
+                        file,
+                        start: line,
+                        end: line,
+                        symbol: callee.into(),
+                        origin: Origin::Companion,
+                        role: Role::Call,
+                        confidence: 1.,
+                        score: upper,
+                    });
+                }
+            }
             let mut rows = links.query(params![self.project, src.path, src.hash])?;
             while let Some(row) = rows.next()? {
                 let path = row.get_ref(4)?.as_str()?;
@@ -151,6 +239,37 @@ impl Plan {
                         confidence: 1.,
                         score,
                     });
+                }
+            }
+            let mut rows = joint.query(params![self.project, src.path, src.hash])?;
+            // Group by statement, without the quadratic self join on fields.
+            let mut previous: Option<(i64, usize, Option<String>)> = None;
+            while let Some(row) = rows.next()? {
+                let name = row.get_ref(1)?.as_str()?;
+                if !direct.contains(&(file, name)) {
+                    continue;
+                }
+                let id = row.get::<_, i64>(0)?;
+                let start = row.get::<_, u32>(2)? as usize;
+                if let Some((last, line, first)) = &previous
+                    && *last == id
+                    && *line == start
+                {
+                    if let Some(symbol) = first.clone() {
+                        offers.push(Seed {
+                            file,
+                            start,
+                            end: start,
+                            symbol,
+                            role: Role::Read,
+                            origin: Origin::Companion,
+                            confidence: 1.,
+                            score: upper,
+                        });
+                        previous = Some((id, start, None));
+                    }
+                } else {
+                    previous = Some((id, start, Some(name.to_owned())));
                 }
             }
             let mut rows = reads.query(params![self.project, src.path, src.hash])?;
@@ -248,7 +367,7 @@ mod tests {
                 score: 1.,
                 confidence: 1.,
             };
-            plan.forwarding(&index, &[seed], q)?;
+            plan.forwarding(&index, &[seed], q, &Layouts::default())?;
             Ok(plan.items.iter().map(|e| (e.file, e.start)).collect())
         };
         assert_eq!(run("View 如何转发给 Config", true)?, [(0, 4), (1, 4)]);

@@ -11,6 +11,10 @@ pub(in crate::navigation) struct Layout {
     pub(super) chunks: Vec<Span>,
     pub(super) links: Vec<(usize, usize)>,
     pub(super) prefix: Vec<usize>,
+    pub(super) bindings: Vec<(usize, usize, usize)>,
+    pub(super) conditions: Vec<(usize, usize, usize)>,
+    pub(super) identifiers: Vec<(usize, usize, usize)>,
+    pub(super) guards: Vec<(usize, usize)>,
     pub(super) comments: Vec<bool>,
 }
 #[derive(Default)]
@@ -32,7 +36,12 @@ impl Layouts {
         cache.push_front((f.path.clone(), f.hash.clone(), layout.clone()));
         let mut units = 0;
         cache.retain(|(_, _, l)| {
-            units += 4 * l.statements.len() + l.prefix.len() + 2 * (l.chunks.len() + l.links.len());
+            units += 3 * (l.bindings.len() + l.identifiers.len())
+                + 2 * l.guards.len()
+                + 3 * l.conditions.len()
+                + 4 * l.statements.len()
+                + l.prefix.len()
+                + 2 * (l.chunks.len() + l.links.len());
             units <= 512 * 1024
         });
         cache.truncate(64);
@@ -47,6 +56,10 @@ impl Layout {
             chunks: vec![],
             links: vec![],
             prefix: vec![0],
+            bindings: vec![],
+            conditions: vec![],
+            identifiers: vec![],
+            guards: vec![],
             comments: vec![false; f.lines.len()],
         };
         for line in &f.lines {
@@ -78,6 +91,57 @@ impl Layout {
                 {
                     out.statements.push(stmt);
                 }
+                if owner != 0
+                    && let Some(target) = match n.kind() {
+                        "field_initializer" => n.child_by_field_name("field"),
+                        "assignment_expression" | "assignment" => n.child_by_field_name("left"),
+                        _ => None,
+                    }
+                    && matches!(target.kind(), "identifier" | "field_identifier")
+                {
+                    let a = target.start_position();
+                    let b = target.end_position();
+                    if a.row == b.row {
+                        out.bindings.push((a.row + 1, a.column, b.column));
+                    }
+                }
+                if owner != 0
+                    && matches!(
+                        n.kind(),
+                        "identifier" | "field_identifier" | "property_identifier"
+                    )
+                {
+                    let a = n.start_position();
+                    let b = n.end_position();
+                    if a.row == b.row {
+                        out.identifiers.push((a.row + 1, a.column, b.column));
+                    }
+                }
+                if owner != 0
+                    && let Some(condition) = n.child_by_field_name("condition")
+                {
+                    let start = n.start_position().row + 1;
+                    let end = n.end_position().row + 1;
+                    let stop = condition.end_position().row + 1;
+                    if end <= f.lines.len() && out.cost(start, end) <= TARGET {
+                        out.conditions.push((start, stop, end));
+                    } else if stop <= f.lines.len() && out.cost(start, stop) <= TARGET {
+                        out.conditions.push((start, stop, stop));
+                    }
+                    if stop > start && stop <= f.lines.len() && out.cost(start, stop) <= TARGET {
+                        out.guards.push((start, stop));
+                    }
+                    let stmt = n
+                        .parent()
+                        .filter(|p| p.kind() == "expression_statement")
+                        .unwrap_or(n);
+                    if let Some(next) = stmt.next_named_sibling().filter(|c| !c.is_extra()) {
+                        let line = next.start_position().row + 1;
+                        if line > end && line <= f.lines.len() && out.cost(start, line) <= TARGET {
+                            out.guards.push((start, line));
+                        }
+                    }
+                }
                 if n.kind().contains("comment") {
                     let a = n.start_position().row;
                     let pos = n.end_position();
@@ -98,6 +162,9 @@ impl Layout {
                     nodes.extend(n.named_children(&mut n.walk()).map(|c| (c, owner)));
                 }
             }
+            out.guards
+                .sort_unstable_by_key(|&(start, next)| (next, start));
+            out.identifiers.sort_unstable();
             out.statements.sort_by_key(|s| s.start);
             out.split(root, 1, f.lines.len(), 0);
             out.links = flow::dependencies(root, &src);
@@ -105,6 +172,19 @@ impl Layout {
             out.fallback(1, f.lines.len());
         }
         out
+    }
+
+    pub(super) fn names<'a>(
+        &'a self,
+        f: &'a File,
+        start: usize,
+        end: usize,
+    ) -> impl Iterator<Item = &'a str> {
+        let i = self.identifiers.partition_point(|&(n, _, _)| n < start);
+        self.identifiers[i..]
+            .iter()
+            .take_while(move |&&(n, _, _)| n <= end)
+            .filter_map(|&(n, a, b)| f.lines.get(n - 1)?.get(a..b))
     }
 
     pub(super) fn cost(&self, start: usize, end: usize) -> usize {
@@ -177,6 +257,42 @@ mod tests {
             lines: text.lines().map(str::to_owned).collect(),
         })
     }
+    #[test]
+    fn distinguish_guard_inputs_from_its_body_and_literal_text() {
+        let f=File{path:"sample.py".into(),hash:String::new(),lines:
+            "def handle(job, flag):\n    if job.ready and flag:\n        send('other')\n    return job\n".lines().map(str::to_owned).collect()};
+        let tree = Layout::new(&f);
+        assert_eq!(tree.conditions, [(2, 2, 3)]);
+        assert_eq!(tree.guards, [(2, 4)]);
+        assert_eq!(
+            tree.names(&f, 2, 2).collect::<Vec<_>>(),
+            ["job", "ready", "flag"]
+        );
+        assert_eq!(tree.names(&f, 3, 3).collect::<Vec<_>>(), ["send"]);
+    }
+
+    #[test]
+    fn capture_assignment_targets_and_keep_identifier_byte_offsets() {
+        let src = "fn run(x:i32) {\n let mut résumé=0;\n résumé = x; // ignored = x\n let y=Report{total: résumé};\n}";
+        let tree = layout(src, "sample.rs");
+        let lines = src.lines().collect::<Vec<_>>();
+        let mut names = tree
+            .bindings
+            .iter()
+            .map(|&(n, a, b)| &lines[n - 1][a..b])
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["résumé", "total"]);
+    }
+
+    #[test]
+    fn multiline_conditions_and_following_functions_stay_separate() {
+        let src = "def done(task):\n    if (task.started\n        and task.finished):\n        return True\ndef later():\n    unrelated()";
+        let tree = layout(src, "sample.py");
+        assert_eq!(tree.conditions, [(2, 3, 4)]);
+        assert_eq!(tree.guards, [(2, 3)]);
+    }
+
     #[test]
     fn excludes_comment_only_lines_even_when_node_includes_newline() {
         let l = layout(

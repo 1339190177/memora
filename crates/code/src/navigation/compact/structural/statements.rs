@@ -180,6 +180,174 @@ impl Plan {
                 );
             }
         }
+        let mut locations = HashMap::<String, HashSet<usize>>::new();
+        for e in self.items.iter().filter(|e| e.origin == Origin::Search) {
+            locations
+                .entry(e.symbol.clone())
+                .or_default()
+                .insert(e.file);
+        }
+        let strongest = self
+            .items
+            .iter()
+            .filter(|e| e.origin == Origin::Search)
+            .map(|e| e.score)
+            .fold(0., f32::max);
+        for (file, f) in self.files.iter().enumerate() {
+            if !layouts.contains_key(&file)
+                && Path::new(&f.path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|w| query.contains(w))
+            {
+                let size = f.lines.iter().map(|s| s.len() + 1).sum::<usize>();
+                if size <= budget {
+                    budget -= size;
+                    layouts.insert(file, cache.get(f));
+                }
+            }
+        }
+        let mut explicit = vec![];
+        let upper = self
+            .items
+            .iter()
+            .filter(|e| e.origin != Origin::Explicit)
+            .map(|e| e.score)
+            .fold(strongest, f32::max);
+        let mut ordered = layouts.keys().copied().collect::<Vec<_>>();
+        ordered.sort_unstable();
+        for file in ordered {
+            let layout = &layouts[&file];
+            let f = &self.files[file];
+            let local = Path::new(&f.path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|w| query.contains(w));
+            for &(start, stop, end) in &layout.conditions {
+                let mut votes = HashSet::new();
+                for word in layout.names(f, start, stop) {
+                    if locations.contains_key(word) {
+                        votes.insert(word);
+                    }
+                }
+                if votes.len() > 1
+                    && votes
+                        .iter()
+                        .any(|&w| locations[w].iter().any(|&f| f != file))
+                    && votes.iter().any(|&w| locations[w].contains(&file))
+                    && let Some(name) = votes.into_iter().min()
+                {
+                    explicit.push(Seed {
+                        file,
+                        start,
+                        end,
+                        role: Role::Read,
+                        symbol: name.into(),
+                        score: upper,
+                        origin: Origin::Companion,
+                        confidence: 1.,
+                    });
+                }
+            }
+            let incoming = layout
+                .links
+                .iter()
+                .map(|&(_, to)| to)
+                .collect::<HashSet<_>>();
+            for &(n, a, b) in &layout.bindings {
+                let Some(name) = f.lines[n - 1].get(a..b) else {
+                    continue;
+                };
+                let lexical = local
+                    && crate::search::terms(name)
+                        .split_whitespace()
+                        .any(|w| query.contains(w));
+                if (locations
+                    .get(name)
+                    .is_some_and(|files| files.contains(&file) && files.len() > 1)
+                    && incoming.contains(&n))
+                    || lexical
+                {
+                    let seed = Seed {
+                        file,
+                        start: n,
+                        end: n,
+                        role: Role::Write,
+                        symbol: name.to_owned(),
+                        score: strongest,
+                        origin: Origin::Companion,
+                        confidence: 1.,
+                    };
+                    if lexical {
+                        explicit.push(Seed {
+                            score: upper,
+                            ..seed
+                        })
+                    } else {
+                        additions.push(seed);
+                    }
+                }
+            }
+        }
+        // Keep guards together with the next statement where they share a short span.
+        for e in &mut self.items {
+            if let Some(layout) = layouts.get(&e.file) {
+                let i = layout.guards.partition_point(|&(_, n)| n < e.start);
+                for &(start, next) in layout.guards[i..].iter().take_while(|&&(_, n)| n <= e.end) {
+                    if e.start > start
+                        && e.start <= next
+                        && next <= e.end
+                        && layout.cost(start, e.end) <= blocks::TARGET
+                        && self.files[e.file].lines[start - 1..e.start - 1]
+                            .iter()
+                            .all(|l| l.len() <= 2048)
+                    {
+                        e.start = start;
+                        e.cost = self.files[e.file].lines[start - 1..e.end]
+                            .iter()
+                            .map(|l| 1 + l.len() / 3)
+                            .sum();
+                    }
+                }
+            }
+        }
+        for e in &self.items {
+            if e.origin != Origin::Search {
+                continue;
+            }
+            let Some(layout) = layouts.get(&e.file) else {
+                continue;
+            };
+            let f = &self.files[e.file];
+            let i = layout.guards.partition_point(|&(_, n)| n < e.start);
+            for &(start, next) in layout.guards[i..].iter().take_while(|&&(_, n)| n <= e.end) {
+                if next >= e.start
+                    && next <= e.end
+                    && layout.terminal(start + 1)
+                    && layout
+                        .names(f, next, next)
+                        .any(|word| word != e.symbol && locations.contains_key(word))
+                {
+                    explicit.push(Seed {
+                        file: e.file,
+                        start,
+                        end: next,
+                        role: Role::Read,
+                        symbol: e.symbol.clone(),
+                        score: upper,
+                        origin: Origin::Companion,
+                        confidence: 1.,
+                    });
+                }
+            }
+        }
+        let mut emitted = HashSet::new();
+        for seed in explicit
+            .into_iter()
+            .filter(|s| emitted.insert((s.file, s.start, s.end)))
+        {
+            self.offer(&seed, seed.start, seed.end, seed.score);
+        }
         additions.sort_by(|a, b| b.score.total_cmp(&a.score));
         for seed in additions.iter().take(48) {
             self.offer(seed, seed.start, seed.end, seed.score);
