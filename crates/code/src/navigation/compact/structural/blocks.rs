@@ -134,50 +134,68 @@ impl Layout {
             && let Some(tree) = parser.parse(&src, None)
         {
             let root = tree.root_node();
-            let mut nodes = vec![(root, 0)];
-            let mut shadow = crate::parse::shadow::Bindings::default();
+            let mut nodes = vec![(root, 0, None)];
+            let mut shadow = crate::parse::shadow::Scopes::default();
+            let family = crate::lang::Family::of(Path::new(&f.path));
+            let mut owners = HashSet::new();
+            let mut duplicates = HashSet::new();
             let mut locals = vec![];
-            while let Some((n, parent)) = nodes.pop() {
-                let owner = if crate::parse::function_boundary(n) {
-                    n.start_position().row + 1
+            while let Some((n, parent, enclosing)) = nodes.pop() {
+                let (owner, scope) = if crate::parse::function_boundary(n) {
+                    // Rust function items cannot capture their surroundings.
+                    let outer = if n.kind() == "function_item" {
+                        None
+                    } else {
+                        enclosing
+                    };
+                    (n.start_position().row + 1, Some(shadow.enter(outer)))
+                } else if family == Some(crate::lang::Family::Rust)
+                    && parent != 0
+                    && n.kind() == "block"
+                {
+                    (parent, Some(shadow.enter(enclosing)))
                 } else {
-                    parent
+                    (parent, enclosing)
                 };
-                if owner != 0 {
-                    shadow.observe(Some(owner), n, &src);
+                if let Some(scope) = scope {
+                    shadow.observe(scope, n, &src, family);
                     if n.kind() == "identifier"
                         && !n
                             .parent()
                             .is_some_and(|p| p.child_by_field_name("attribute") == Some(n))
                     {
-                        locals.push((owner, n));
+                        locals.push((scope, n));
                     }
                 }
                 if n.kind() == "struct_item"
                     && let Some(name) = n.child_by_field_name("name")
-                    && let Some(body) = n
+                {
+                    // Count owners before filtering the slot type. Even an
+                    // unsupported declaration can hide a simple one.
+                    let owner = &src[name.byte_range()];
+                    if !owners.insert(owner) {
+                        duplicates.insert(owner);
+                    } else if let Some(body) = n
                         .child_by_field_name("body")
                         .filter(|b| b.kind() == "ordered_field_declaration_list")
-                {
-                    let owner = &src[name.byte_range()];
-                    for (i, ty) in body
-                        .children_by_field_name("type", &mut body.walk())
-                        .enumerate()
                     {
-                        if ty.kind() == "type_identifier" {
-                            // Same owner name in another module of this file
-                            // must not silently overwrite: ambiguous slots
-                            // fail closed instead of resolving to either.
-                            let key = (owner.to_owned(), i);
-                            let value = src[ty.byte_range()].to_owned();
-                            match out.tuples.get(&key) {
-                                Some(existing) if *existing != value => {
-                                    out.tuples.insert(key, String::new());
+                        let mut parameters = HashSet::new();
+                        if let Some(params) = n.child_by_field_name("type_parameters") {
+                            for param in params.named_children(&mut params.walk()) {
+                                if param.kind() == "type_parameter"
+                                    && let Some(id) = param.child_by_field_name("name")
+                                {
+                                    parameters.insert(&src[id.byte_range()]);
                                 }
-                                Some(_) => {}
-                                None => {
-                                    out.tuples.insert(key, value);
-                                }
+                            }
+                        }
+                        for (i, ty) in body
+                            .children_by_field_name("type", &mut body.walk())
+                            .enumerate()
+                        {
+                            let value = &src[ty.byte_range()];
+                            if ty.kind() == "type_identifier" && !parameters.contains(value) {
+                                out.tuples.insert((owner.to_owned(), i), value.to_owned());
                             }
                         }
                     }
@@ -301,6 +319,7 @@ impl Layout {
                                         | "assignment_expression"
                                         | "assignment_statement"
                                         | "augmented_assignment"
+                                        | "augmented_assignment_expression"
                                         | "compound_assignment_expr"
                                 ) {
                                     return None;
@@ -359,17 +378,19 @@ impl Layout {
                         out.comments[a..=b].fill(true);
                     }
                 } else {
-                    nodes.extend(n.named_children(&mut n.walk()).map(|c| (c, owner)));
+                    nodes.extend(n.named_children(&mut n.walk()).map(|c| (c, owner, scope)));
                 }
             }
+            out.tuples
+                .retain(|(name, _), _| !duplicates.contains(name.as_str()));
             // Do not cast file-symbol votes for parameters or locals.
             // Keep attribute names, even on a locally bound receiver.
             let hidden = locals
                 .into_iter()
-                .filter_map(|(owner, n)| {
+                .filter_map(|(scope, n)| {
                     let pos = n.start_position();
                     shadow
-                        .shadows(owner, &src[n.byte_range()])
+                        .shadows(scope, &src[n.byte_range()], n.start_byte())
                         .then_some((pos.row + 1, pos.column))
                 })
                 .collect::<HashSet<_>>();
@@ -573,7 +594,106 @@ mod tests {
     #[test]
     fn ambiguous_tuple_owner_in_another_module_fails_closed() {
         let tree = layout("struct Proxy(A);\nmod inner { struct Proxy(B); }", "a.rs");
-        assert_eq!(tree.tuples[&("Proxy".into(), 0)], "");
+        assert!(tree.tuples.is_empty());
+    }
+
+    fn inputs(path: &str, src: &str) -> Vec<String> {
+        let file = File {
+            path: path.into(),
+            hash: String::new(),
+            lines: src.lines().map(str::to_owned).collect(),
+        };
+        let l = Layout::new(&file);
+        l.inputs(&file, &l.conditions[0])
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn tuple_parameter_does_not_resolve_through_a_same_named_import() {
+        let l = layout(
+            "use crate::real::Backend as Inner;\nstruct Proxy<Inner>(Inner, Concrete);",
+            "a.rs",
+        );
+        assert!(!l.tuples.contains_key(&("Proxy".into(), 0)));
+        assert_eq!(l.tuples[&("Proxy".into(), 1)], "Concrete");
+    }
+
+    #[test]
+    fn unsupported_slot_also_makes_a_duplicate_owner_ambiguous() {
+        let l = layout(
+            "struct Proxy(A); mod inner { struct Proxy(Vec<B>); }",
+            "a.rs",
+        );
+        assert!(l.tuples.is_empty());
+    }
+
+    #[test]
+    fn python_conditions_respect_walrus_and_explicit_scope() {
+        assert_eq!(
+            inputs(
+                "a.py",
+                "def f():\n    if (ready := check()) and ready: pass"
+            ),
+            ["check"]
+        );
+        assert_eq!(
+            inputs(
+                "a.py",
+                "def f():\n    global ready\n    ready = check()\n    if ready: pass"
+            ),
+            ["ready"]
+        );
+        assert_eq!(
+            inputs("a.py", "def f():\n    if ready: pass\n    ready = check()"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn captured_names_do_not_vote_for_file_symbols() {
+        assert_eq!(
+            inputs(
+                "a.py",
+                "def outer(ready, allowed):\n    def inner():\n        nonlocal allowed\n        if ready and allowed and valid: pass"
+            ),
+            ["valid"]
+        );
+    }
+
+    #[test]
+    fn rust_let_visibility_starts_after_the_initializer_and_ends_at_block_exit() {
+        assert_eq!(
+            inputs(
+                "a.rs",
+                "fn f() { { let x = false; } let y = true; if ready() && x() && y { send(); } let ready = false; }"
+            ),
+            ["ready", "x"]
+        );
+        assert_eq!(
+            inputs(
+                "a.rs",
+                "fn f() { let ready = if ready() { true } else { false }; }"
+            ),
+            ["ready"]
+        );
+    }
+
+    #[test]
+    fn javascript_augmented_write_controls_return_but_arithmetic_does_not() {
+        let l = layout(
+            "function f(flag) {\n if (flag) {\n value += 1;\n }\n return value;\n}",
+            "a.js",
+        );
+        assert_eq!(l.guards, [(2, 5)]);
+        assert!(
+            layout(
+                "function f(flag) {\n if (flag) {\n value + 1;\n }\n return value;\n}",
+                "a.js"
+            )
+            .guards
+            .is_empty()
+        );
     }
 
     #[test]

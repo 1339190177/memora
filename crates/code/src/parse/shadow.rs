@@ -1,6 +1,6 @@
 //! Syntactic bindings that can hide a file or import name. The shallow linker
 //! gives up for the enclosing definition when a binding could hide a target.
-use super::{Symbol, text};
+use super::{Family, Symbol, text};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -12,12 +12,6 @@ pub(crate) struct Bindings<'src> {
 }
 
 impl<'src> Bindings<'src> {
-    pub(crate) fn shadows(&self, scope: usize, name: &str) -> bool {
-        self.names
-            .get(&Some(scope))
-            .is_some_and(|set| set.contains(name))
-    }
-
     pub(crate) fn enter(&mut self, parent: Option<usize>) {
         self.parents.push(parent);
     }
@@ -181,5 +175,84 @@ impl<'src> Bindings<'src> {
             }
             symbol.constructs.retain(|site| keep(site, true));
         }
+    }
+}
+
+/// Binding visibility for excerpt selection. The shallow linker deliberately
+/// remains more conservative and does not depend on use positions.
+#[derive(Default)]
+pub(crate) struct Scopes<'src> {
+    bindings: Bindings<'src>,
+    lexical: HashMap<(usize, &'src str), usize>,
+    directives: HashMap<(usize, &'src str), bool>,
+}
+
+impl<'src> Scopes<'src> {
+    pub(crate) fn enter(&mut self, parent: Option<usize>) -> usize {
+        let id = self.bindings.parents.len();
+        self.bindings.enter(parent);
+        id
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        scope: usize,
+        node: Node,
+        src: &'src str,
+        family: Option<Family>,
+    ) {
+        if family == Some(Family::Python) {
+            if matches!(node.kind(), "global_statement" | "nonlocal_statement") {
+                for id in node
+                    .named_children(&mut node.walk())
+                    .filter(|c| c.kind() == "identifier")
+                {
+                    self.directives
+                        .insert((scope, text(id, src)), node.kind() == "global_statement");
+                }
+                return;
+            }
+            self.bindings.observe_python(Some(scope), node, src);
+        }
+        if family == Some(Family::Rust) {
+            match node.kind() {
+                "let_declaration" => {
+                    // The layout walk may visit siblings in reverse order.
+                    // Only the earliest binding in this block matters.
+                    let mut pattern = Bindings::default();
+                    pattern.observe(None, node, src);
+                    for name in pattern.names.into_values().flatten() {
+                        let start = self.lexical.entry((scope, name)).or_insert(node.end_byte());
+                        *start = (*start).min(node.end_byte());
+                    }
+                    return;
+                }
+                "assignment_expression" => return,
+                _ => {}
+            }
+        }
+        self.bindings.observe(Some(scope), node, src);
+    }
+
+    pub(crate) fn shadows(&self, scope: usize, name: &str, at: usize) -> bool {
+        let mut current = Some(scope);
+        while let Some(id) = current {
+            let key = (id, name);
+            match self.directives.get(&key) {
+                Some(true) => return false, // global
+                Some(false) => {}           // nonlocal: look in enclosing functions
+                None => {
+                    if self.lexical.get(&key).is_some_and(|&start| start <= at)
+                        || [&self.bindings.names, &self.bindings.python_names]
+                            .iter()
+                            .any(|map| map.get(&current).is_some_and(|names| names.contains(name)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            current = self.bindings.parents[id];
+        }
+        false
     }
 }
