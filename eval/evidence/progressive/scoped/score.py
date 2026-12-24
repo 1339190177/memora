@@ -11,6 +11,10 @@ import sys
 import tiktoken
 
 
+CAPS = {(2048, None), (2048, 512), (4096, None), (4096, 1024)}
+SOURCE_KINDS = {"code", "test", "document"}
+
+
 def interval(span):
     return {(span["path"], n) for n in range(span["start"], span["end"] + 1)}
 
@@ -40,7 +44,7 @@ def run(args):
     source = {}
     score = defaultdict(list)
     changes = defaultdict(list)
-    seen = set()
+    seen = defaultdict(set)
     fields = ("first_file", "complete_target", "complete_candidates", "complete_dependencies", "dependencies",
               "used_bytes", "used_tokens", "elapsed_ms")
     writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
@@ -48,8 +52,13 @@ def run(args):
     for line in args.capture.open():
         row = json.loads(line)
         repo, key, lang, cap, tokens = (row[k] for k in ("repo", "key", "lang", "budget", "tokens"))
-        assert (repo, key, cap, tokens) not in seen
-        seen.add((repo, key, cap, tokens))
+        quota = (cap, tokens)
+        if quota not in CAPS or quota in seen[repo, key]:
+            raise ValueError(f"{repo}/{key}: unexpected or duplicate cap {quota}")
+        seen[repo, key].add(quota)
+        expected = {"baseline", args.candidate}
+        if args.candidate == "baseline" or row["results"].keys() != expected:
+            raise ValueError(f"{repo}/{key} {quota}: expected variants {sorted(expected)}")
         case = row["case"]
         target = interval(case)
         hits = [h for h in row["hits"] if h["kind"] == "function"]
@@ -65,7 +74,7 @@ def run(args):
             coords = set()
             first = None
             for record in page["evidence"]:
-                if record["source"] != "code":
+                if record["source"] not in SOURCE_KINDS:
                     continue
                 path = record["path"]
                 first = first or path
@@ -76,8 +85,9 @@ def run(args):
                 assert len(text) == record["end"] - record["start"] + 1
                 for n, actual in enumerate(text, record["start"]):
                     assert actual == source[repo, path][n - 1].removesuffix("\r"), (repo, path, n)
-                    assert (path, n) not in coords
-                    coords.add((path, n))
+                    if record["source"] == "code":
+                        assert (path, n) not in coords
+                        coords.add((path, n))
             metrics = (
                 int(first == case["path"]), int(target <= coords), sum(c <= coords for c in candidates),
                 sum(d <= coords for d in deps), len(deps), page["used_bytes"], used_tokens,
@@ -93,7 +103,8 @@ def run(args):
                 for i, field in enumerate(fields[:4]):
                     if previous[i] != metrics[i]:
                         changes[cap, tokens or 0, name, field].append((key, previous[i], metrics[i]))
-    assert len(seen) == args.cases * 4
+    if len(seen) != args.cases or any(caps != CAPS for caps in seen.values()):
+        raise ValueError("capture is missing an expected case or cap")
     for (cap, tokens, group, name), metrics in sorted(score.items()):
         counts = [sum(m[k] for m in metrics) for k in range(5)]
         ms = sorted(m[-1] for m in metrics)
@@ -108,5 +119,6 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("capture", type=Path)
     cli.add_argument("--cases", type=int, required=True)
+    cli.add_argument("--candidate", default="anchor")
     cli.add_argument("--source", type=Path, action="append", required=True)
     run(cli.parse_args())
