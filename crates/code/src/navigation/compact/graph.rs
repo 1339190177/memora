@@ -189,6 +189,7 @@ mod tests {
                 project: index.project.into(),
                 files: vec![],
                 items: vec![],
+                trace_items: vec![],
                 limit: 2,
                 semantic: false,
                 offline: false,

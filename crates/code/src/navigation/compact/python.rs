@@ -546,6 +546,7 @@ class Other:
             project: project.into(),
             files: vec![],
             items: vec![],
+            trace_items: vec![],
             limit: 8,
             semantic: false,
             offline: false,

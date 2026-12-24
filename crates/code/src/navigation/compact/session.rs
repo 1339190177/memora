@@ -111,6 +111,7 @@ impl NavigationSession {
             project: index.project.into(),
             files: vec![],
             items: vec![],
+            trace_items: vec![],
             limit: cursor.files.len(),
             semantic: cursor.semantic,
             offline: cursor.offline,

@@ -387,6 +387,46 @@ fn forward_expansion_follows_verified_aliases_but_not_unused_imports() -> Result
 }
 
 #[test]
+fn dependency_expansion_counts_distinct_definitions_against_the_link_limit() -> Result<()> {
+    let aliases = (0..8)
+        .map(|i| format!("from types import SharedRecord as Alias{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mentions = (0..8)
+        .map(|i| format!("    seen{i} = Alias{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handler = format!(
+        "{aliases}\nfrom types import LaterRecord as Later\n\ndef handle():\n    item = Later\n{mentions}\n    return item\n"
+    );
+    let (tmp, db) = project(&[
+        (
+            "types.py",
+            "class SharedRecord:\n    pass\n\nclass LaterRecord:\n    pass\n",
+        ),
+        ("handler.py", &handler),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let result = index.search("handle later record submission", 12, false, &[])?;
+    let originals = result
+        .hits
+        .iter()
+        .filter_map(|hit| {
+            hit.imported_from
+                .as_ref()
+                .map(|edge| edge.original.as_str())
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        originals.contains(&"LaterRecord"),
+        "later distinct dependency lost to alias slots: {result:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn implementation_query_follows_test_out_to_production() -> Result<()> {
     let (tmp, db) = project(&[(
         "src/lib.rs",

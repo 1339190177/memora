@@ -926,6 +926,7 @@ mod tests {
                 .to_vec(),
             }],
             items: vec![],
+            trace_items: vec![],
             limit: 1,
             semantic: false,
             offline: false,

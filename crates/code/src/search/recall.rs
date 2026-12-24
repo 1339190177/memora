@@ -417,7 +417,11 @@ impl CodeIndex<'_> {
             .collect::<HashMap<_, _>>();
         // Pool the best evidence in each channel across definitions. Files
         // with many near-identical definitions get no extra votes.
-        let pending = fusion.pending_phrases(self.db, scores, limit)?;
+        // Pending-phrase retention is an optimisation; a lookup failure
+        // must degrade to plain fusion, never fail the whole search.
+        let pending = fusion
+            .pending_phrases(self.db, scores, limit)
+            .unwrap_or_default();
         let mut shortlist = HashMap::new();
         let source = &query.source;
         let reranker = (!scores

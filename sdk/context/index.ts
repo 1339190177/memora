@@ -83,18 +83,22 @@ function fail(message: string): never {
   throw new ContextError("INVALID_ARGUMENT", message)
 }
 
+// Only a structured status may trigger snapshot deletion. Never guess an
+// HTTP status from an error message: a destructive action needs typed data.
 function statusOf(error: unknown) {
   if (typeof error === "object" && error && "status" in error) {
     const status = Number((error as { status: unknown }).status)
     if (Number.isInteger(status)) return status
   }
-  const message = error instanceof Error ? error.message : ""
-  const match = /\bHTTP (401|403|404|429|5\d\d)\b/.exec(message)
-  return match ? Number(match[1]) : undefined
+  return undefined
 }
 
 function revoked(error: unknown) {
   if (error instanceof ContextError && error.code === "ACCESS_DENIED") return true
+  // Rate limiting (429, or 403 flagged by the connector) is transient:
+  // keep the snapshot and its ETags instead of treating it as revocation.
+  if (typeof error === "object" && error && "rateLimited" in error &&
+    (error as { rateLimited: unknown }).rateLimited === true) return false
   const status = statusOf(error)
   return status === 401 || status === 403 || status === 404
 }

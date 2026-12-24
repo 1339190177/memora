@@ -11,13 +11,30 @@ use serde::Serialize;
 use std::collections::HashMap;
 
 pub use memora_model::{
-    Client, DIM, LEGACY_LLAMA_BACKEND, MODEL, Unit, client, client_with_timeout, encode,
-    identify_backend,
+    Client, DIM, EmbeddingSpace, LEGACY_LLAMA_BACKEND, MODEL, Unit, client, client_with_timeout,
+    encode, identify_backend, resolve_embedding_space,
 };
+
+/// Memory rows are keyed by the full embedding space, not just the backend
+/// family: swapping GGUF weights on the same port (or verified/unverified
+/// flipping) must not mix vector spaces, matching the code-side namespace
+/// isolation. Rows written under the old family-only key (`llama.cpp` /
+/// `onnxruntime`) simply stop matching and are rebuilt on the next explicit
+/// embed.
+pub fn space_backend_key(space: &EmbeddingSpace) -> String {
+    let weights: String = space.weights[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{}:{weights}", space.namespace_backend())
+}
 
 pub fn current_backend(db: &Connection) -> Result<String> {
     let port = crate::models::Settings::read(db)?.embedding;
-    Ok(identify_backend(&client(2), port)?.kind().to_owned())
+    Ok(space_backend_key(&resolve_embedding_space(
+        &client(2),
+        port,
+    )?))
 }
 
 const LEGACY_PREFIX_CHARS: usize = 640;
@@ -353,6 +370,15 @@ mod tests {
             -1.
         );
         Ok(())
+    }
+
+    #[test]
+    fn space_key_isolates_weights_and_verification() {
+        let a = EmbeddingSpace::managed_llama([1; 32]);
+        let b = EmbeddingSpace::managed_llama([2; 32]);
+        assert_ne!(space_backend_key(&a), space_backend_key(&b));
+        assert_eq!(space_backend_key(&a), space_backend_key(&a.clone()));
+        assert!(space_backend_key(&a).starts_with("llama.cpp:"));
     }
 
     #[test]

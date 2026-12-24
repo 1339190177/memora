@@ -29,6 +29,10 @@ pub struct TaskContext {
     pub limit_tokens: Option<usize>,
     pub omitted_lines: usize,
     pub omitted: usize,
+    /// "evidence" | "none" | "undetermined" (abstention cleared source
+    /// hits). Lets hosts distinguish no/weak relevance from real evidence
+    /// instead of treating every non-empty pack as equally grounded.
+    pub coverage: String,
     pub evidence: Vec<Value>,
 }
 
@@ -259,6 +263,7 @@ impl TaskContext {
                 omitted_lines: self.omitted_lines,
                 omitted: self.omitted,
                 evidence: vec![],
+                coverage: self.coverage.clone(),
             };
             if small.fits()? {
                 plan.trial_symbols(|p| small.pack_source(p, 0, true))?
@@ -311,7 +316,21 @@ impl TaskContext {
         reserved: usize,
         use_scope: bool,
     ) -> Result<Range<usize>> {
-        let remaining = self.remaining()?.context("task context exceeds budget")?;
+        // Reserved evidence may already fill the token budget; degrade to a
+        // zero token allowance for function prioritisation instead of
+        // failing the whole task response. An oversized byte envelope is
+        // still an error: remaining() is also None when used_bytes exceeds
+        // limit_bytes, and subtracting those values would underflow.
+        let remaining = match self.remaining()? {
+            Some(tokens) => tokens,
+            None => {
+                ensure!(
+                    self.used_bytes <= self.limit_bytes,
+                    "task context exceeds budget"
+                );
+                0
+            }
+        };
         let tokens = self.limit_tokens.map(|_| remaining);
         let charge = |block| {
             let mut cost = (0, 0);
@@ -322,7 +341,7 @@ impl TaskContext {
             }
             Ok(cost)
         };
-        let bytes = self.limit_bytes - self.used_bytes;
+        let bytes = self.limit_bytes.saturating_sub(self.used_bytes);
         if use_scope {
             plan.prioritize_scoped_functions(bytes, tokens, charge)?;
         } else {
@@ -554,10 +573,22 @@ impl MemoraService {
             limit_tokens,
             omitted_lines: 0,
             omitted: 0,
+            // Longest value first so budget measurement during assembly
+            // already charges for the final coverage string.
+            coverage: "undetermined".into(),
             evidence: vec![],
         };
+        let abstained = plan.abstained;
         let selected =
             output.assemble(&mut plan, [history, approved, sessions], requested.history)?;
+        output.coverage = if abstained {
+            "undetermined".into()
+        } else if output.evidence.is_empty() {
+            "none".into()
+        } else {
+            "evidence".into()
+        };
+        output.measure()?;
         plan.issue(nav, selected)?;
         for item in &output.evidence {
             if item["source"] == "approved_memory"
@@ -816,6 +847,7 @@ mod tests {
             limit_tokens: None,
             omitted_lines: 0,
             omitted: 1,
+            coverage: "evidence".into(),
             evidence: vec![json!({"source":"code"})],
         };
         // The record fits by itself, but used_bytes grows from three to

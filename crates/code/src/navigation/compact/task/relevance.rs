@@ -3,11 +3,22 @@
 use super::*;
 
 pub(super) fn abstain(q: &str, result: &Results, allowed: &HashSet<String>) -> bool {
-    let Some(floor) = std::env::var("MEMORA_TASK_MIN_SIMILARITY")
-        .ok()
+    let raw = std::env::var("MEMORA_TASK_MIN_SIMILARITY").ok();
+    let floor = raw
+        .as_deref()
         .and_then(|s| s.parse::<f32>().ok())
-        .filter(|v| *v > 0. && *v <= 1.)
-    else {
+        .filter(|v| *v > 0. && *v <= 1.);
+    let Some(floor) = floor else {
+        // A set-but-invalid value silently disabling abstention hides a
+        // configuration error; warn once instead of failing open quietly.
+        if let Some(value) = raw {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                eprintln!(
+                    "memora: ignoring invalid MEMORA_TASK_MIN_SIMILARITY={value:?} (expected 0 < value <= 1); abstention disabled"
+                );
+            });
+        }
         return false;
     };
     below_floor(q, result, allowed, floor)
@@ -44,8 +55,14 @@ fn below_floor(q: &str, result: &Results, allowed: &HashSet<String>, floor: f32)
         .collect::<HashSet<_>>();
     !result.hits.iter().any(|h| {
         let name = h.location.name.rsplit("::").next().unwrap_or_default();
+        // An exact symbol mention is explicit evidence even for lowercase
+        // names (render, parse, main); require a minimum length so short
+        // common words cannot veto abstention on their own.
         if names.contains(name)
-            && (name.contains('_') || name.chars().any(char::is_uppercase) || q.contains("::"))
+            && (name.contains('_')
+                || name.chars().any(char::is_uppercase)
+                || q.contains("::")
+                || name.len() >= 4)
         {
             return true;
         }

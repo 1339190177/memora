@@ -83,11 +83,14 @@ impl VectorCache {
     /// Large resident snapshots previously streamed every candidate.
     /// Capacity must not opt them into the 1,536-row shortlist.
     pub(super) fn exceeds_shortlist_rows(&self) -> bool {
-        self.0.lock().ok().is_some_and(|guard| {
-            guard
-                .as_ref()
-                .is_some_and(|matrix| matrix.rows.len() > SHORTLIST_MAX_ROWS)
-        })
+        // A poisoned lock must fail safe: assume large so the shortlist cap
+        // is not applied to a snapshot whose size we cannot verify.
+        let Ok(guard) = self.0.lock() else {
+            return true;
+        };
+        guard
+            .as_ref()
+            .is_some_and(|matrix| matrix.rows.len() > SHORTLIST_MAX_ROWS)
     }
 
     /// Score every resident row for action/anchor evidence. Unlike the primary

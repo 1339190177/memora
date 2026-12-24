@@ -269,6 +269,7 @@ mod tests {
             project: "/tmp".into(),
             files,
             items,
+            trace_items: vec![],
             limit: 8,
             semantic: false,
             offline: false,

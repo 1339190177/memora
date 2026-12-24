@@ -111,6 +111,9 @@ impl CodeIndex<'_> {
             return Ok(());
         }
         // Bound work by seed files, bindings and chunks, independent of machine load.
+        // The binding cap is applied before the mentions filter, so keep it
+        // generous (512) or late imports in large files are never seen; the
+        // chunk cap (16) bounds mention checks for very large symbols.
         let normalized = super::terms(task);
         let words = normalized
             .split_whitespace()
@@ -129,12 +132,12 @@ impl CodeIndex<'_> {
              WHERE i.file=? AND f.project=? AND i.file!=i.target AND i.original!='*' AND i.local!='*'
                AND NOT EXISTS (SELECT 1 FROM code_import j WHERE j.file=i.file AND j.local=i.local
                      AND (j.target IS NOT i.target OR j.original!=i.original))
-             ORDER BY i.line,i.local,i.original,i.target LIMIT 64")?;
+             ORDER BY i.line,i.local,i.original,i.target LIMIT 512")?;
         let mut defs = self.db.prepare_cached(
             "SELECT id FROM code_symbol WHERE file=? AND name=? AND qualified=name LIMIT 2",
         )?;
         let mut bodies = self.db.prepare_cached(
-            "SELECT body FROM code_chunk WHERE symbol=? ORDER BY first_line,id LIMIT 3",
+            "SELECT body FROM code_chunk WHERE symbol=? ORDER BY first_line,id LIMIT 16",
         )?;
         let mut seen = HashSet::new();
         let root = Path::new(self.project);
@@ -169,6 +172,11 @@ impl CodeIndex<'_> {
                 };
                 let def = def.get::<_, i64>(0)?;
                 if definitions.next()?.is_some() {
+                    continue;
+                }
+                // Aliases of one definition share a single link slot so a
+                // wider chunk window cannot crowd out a later distinct import.
+                if links.iter().any(|(seen, _, _)| *seen == def) {
                     continue;
                 }
                 let related = [local, original].iter().any(|s| {

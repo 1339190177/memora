@@ -55,6 +55,9 @@ pub struct TaskPlan {
     anchored_call: Option<callsite::AnchoredCall>,
     pub files: Vec<String>,
     pub source_first: bool,
+    /// True when relevance abstention cleared the source hits: the host
+    /// must be able to tell "undetermined" apart from weak evidence.
+    pub abstained: bool,
     pub symbols: Vec<String>,
 }
 
@@ -103,12 +106,13 @@ impl TaskPlan {
             .plan
             .items
             .iter()
+            .chain(self.plan.trace_items.iter())
             .map(|e| e.file)
             .collect::<HashSet<_>>()
             .len();
         (
             candidate_files,
-            self.plan.items.len(),
+            self.plan.items.len() + self.plan.trace_items.len(),
             self.files.len(),
             self.order.len(),
         )
@@ -210,6 +214,7 @@ impl TaskPlan {
                 .plan
                 .items
                 .iter()
+                .chain(self.plan.trace_items.iter())
                 .map(|e| (e.file, e.start, e.end))
                 .collect();
             let trace = serde_json::json!({
@@ -365,6 +370,7 @@ impl NavigationSession {
             project: index.project.into(),
             files: vec![],
             items: vec![],
+            trace_items: vec![],
             limit: if source_first {
                 NavigationOptions::default().limit
             } else {
@@ -448,6 +454,7 @@ impl NavigationSession {
             functions,
             snapshot: None,
             source_first,
+            abstained,
             plan,
             order,
             boundaries,
@@ -475,6 +482,7 @@ mod tests {
         };
         let mut task = TaskPlan {
             source_first: false,
+            abstained: false,
             snapshot: None,
             plan: Plan {
                 head: None,
@@ -482,6 +490,7 @@ mod tests {
                 project: ".".into(),
                 files: vec![file],
                 items: vec![],
+                trace_items: vec![],
                 limit: 1,
                 semantic: false,
                 offline: false,
@@ -493,6 +502,22 @@ mod tests {
             functions: vec![],
             anchored_call: None,
         };
+        let counts = task.source_counts();
+        assert_eq!(counts.1, 0);
+        task.plan.trace_items.push(Evidence {
+            file: 0,
+            start: 1,
+            end: 2,
+            symbol: "trace".into(),
+            role: Role::Read,
+            origin: Origin::Supplement,
+            confidence: 1.,
+            score: 1.,
+            cost: 1,
+        });
+        let traced = task.source_counts();
+        assert_eq!(traced.0, 1);
+        assert_eq!(traced.1, 1);
         let handle = task.page(0..1)?.entries[0].ranges[0].handle.clone();
         assert_eq!(task.pack_tail(0..1, 8, None)?, 0..1);
         assert_eq!(task.pack_tail(0..1, 32, Some(1))?, 0..1);

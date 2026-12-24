@@ -287,11 +287,8 @@ impl CodeIndex<'_> {
                 }
                 timer.lap("expand.importers", 1);
                 let from_test = test && intent == Intent::IMPLEMENTATION;
-                if from_test {
-                    if prose.is_none() || test_budget == 0 {
-                        continue;
-                    }
-                    test_budget -= 1;
+                if from_test && (prose.is_none() || test_budget == 0) {
+                    continue;
                 }
                 let mut links = self.neighbors(id, verified, scores, intent)?;
                 if from_test {
@@ -300,6 +297,13 @@ impl CodeIndex<'_> {
                             && !link.test
                             && link.loc.resolution.as_deref().is_some_and(first::resolved)
                     });
+                    // Only productive test seeds consume the budget: a test
+                    // with no qualified outgoing link must not starve later
+                    // useful test seeds.
+                    if links.is_empty() {
+                        continue;
+                    }
+                    test_budget -= 1;
                 }
                 timer.lap("expand.neighbors", links.len());
                 let anchored = scores[&id].identifier.is_some() && intent != Intent::GENERAL;

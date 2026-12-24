@@ -530,6 +530,7 @@ mod tests {
             lines: (1..=9).map(|n| format!("line {n}")).collect(),
         };
         TaskPlan {
+            abstained: false,
             snapshot: None,
             plan: Plan {
                 head: None,
@@ -537,6 +538,7 @@ mod tests {
                 project: ".".into(),
                 files: vec![file],
                 items: vec![],
+                trace_items: vec![],
                 limit: 1,
                 semantic: false,
                 offline: false,

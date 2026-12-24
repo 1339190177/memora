@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { readFile, rename, rm, writeFile } from "node:fs/promises"
+import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import {
   assertCacheOutsideWorktrees,
@@ -11,11 +11,15 @@ import { type ContextSource, digest, type SourceSnapshot } from "./retrieval.js"
 
 export type Loaded = SourceSnapshot & { generation: string }
 
+const SNAPSHOT_DIGEST = /^[0-9a-f]{64}$/
+
 // Persist only validated records, change hints and the connector's opaque cursor.
 // No clients, credentials or handles are serialized.
 export class SourceState {
   data?: Loaded
   readonly #name?: string
+  readonly #prefix?: string
+  readonly #legacy?: string
   readonly #roots: string[]
   constructor(
     readonly alias: string,
@@ -26,7 +30,14 @@ export class SourceState {
   ) {
     this.#roots = roots
     if (directory && source.cacheKey && source.authorize && source.sync) {
-      this.#name = digest(JSON.stringify([root, alias, source.repository, source.cacheKey])) + ".json"
+      // Stable prefix per (root, alias, repository); the suffix varies with
+      // cacheKey (which embeds the token), so token rotation can find and
+      // remove the previous plaintext snapshot instead of orphaning it.
+      this.#prefix = digest(JSON.stringify([root, alias, source.repository])) + "."
+      this.#name = this.#prefix + digest(source.cacheKey) + ".json"
+      // Pre-upgrade snapshots hashed the cache key into a single digest.
+      this.#legacy =
+        digest(JSON.stringify([root, alias, source.repository, source.cacheKey])) + ".json"
     }
   }
 
@@ -36,12 +47,45 @@ export class SourceState {
     return join(this.directory, this.#name)
   }
 
+  #completedSnapshot(entry: string) {
+    if (this.#legacy && entry === this.#legacy) return true
+    if (!this.#prefix || !entry.startsWith(this.#prefix) || !entry.endsWith(".json")) return false
+    const key = entry.slice(this.#prefix.length, -".json".length)
+    return SNAPSHOT_DIGEST.test(key)
+  }
+
+  async #listCache(directory: string) {
+    try {
+      return await readdir(directory)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [] as string[]
+      throw error
+    }
+  }
+
+  async #removeSiblings(directory: string) {
+    if (!this.#prefix || !this.#name) return
+    const entries = await this.#listCache(directory)
+    await Promise.all(entries
+      .filter((entry) => entry !== this.#name && this.#completedSnapshot(entry))
+      .map((entry) => rm(join(directory, entry), { force: true })))
+  }
+
+  async #removeLegacy(directory: string) {
+    if (!this.#legacy) return
+    await rm(join(directory, this.#legacy), { force: true })
+  }
+
   async invalidate() {
     this.data = undefined
     const file = await this.#cacheFile().catch(() => this.#name && this.directory
       ? join(this.directory, this.#name)
       : undefined)
     if (file) await rm(file, { force: true })
+    if (this.directory) {
+      await this.#removeLegacy(this.directory)
+      await this.#removeSiblings(this.directory)
+    }
   }
 
   async authorize(signal: AbortSignal) {
@@ -108,6 +152,8 @@ export class SourceState {
         const integrity = digest(JSON.stringify([loaded.generation, loaded.cursor]))
         await writeFile(temp, JSON.stringify({ ...loaded, integrity }), { flag: "wx", mode: 0o600, signal })
         await rename(temp, file)
+        await this.#removeLegacy(directory)
+        await this.#removeSiblings(directory)
       } finally {
         await rm(temp, { force: true })
       }
