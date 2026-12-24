@@ -1,0 +1,17 @@
+id	repo	declarations	complete_declarations	same_name_declarations	complete_same_name_declarations	removed_lines	changed
+project_cc_python/552	davidmaamoaix_singleline	0	0	0	0	0	False
+project_cc_python/6097	continuum-llms_chatgpt-memory	0	0	0	0	0	False
+project_cc_python/1763	K024_chatglm-q	0	0	0	0	0	False
+project_cc_python/9100	CassioML_cassio	0	0	0	0	0	False
+project_cc_python/859	FrancescoSaverioZuppichini_LinkedInGPT	0	0	0	0	0	False
+project_cc_python/4298	SuperpoweredAI_task-tree-agent	0	0	0	0	0	False
+project_cc_python/3365	marcpage_pylavi	0	0	0	0	0	False
+project_cc_python/5708	kaiko-ai_typedspark	1	1	0	0	15	True
+project_cc_python/780	nobu-g_JGLUE-evaluation-scripts	0	0	0	0	0	False
+project_cc_python/3351	fuzzylabs_matcha-examples	0	0	0	0	0	False
+project_cc_python/9278	axelmunch_laser-tag	1	1	0	0	0	True
+project_cc_python/5811	Gage-Technologies_embedding-server	0	0	0	0	0	False
+project_cc_python/1471	fbdp1202_tts_data_engine	0	0	0	0	0	False
+project_cc_python/6760	sprite-neu_SPREAD-API	2	2	1	1	0	True
+project_cc_python/4945	operand_agency	0	0	0	0	0	False
+project_cc_python/4439	hcmlab_GANonymization	0	0	0	0	0	False
