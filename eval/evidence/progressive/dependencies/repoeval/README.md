@@ -147,3 +147,5 @@ To reproduce the holdout, check out HashiCorp HCL at `6b5068090eef06b1f127f61529
 [Offline stopping replay with a query-visible call coordinate](anchored-stopping.md) compares the current small and wide pages across Python and Go.
 
 [Masked RepoEval completion pilot](completion-pilot.md) compares generation given Memora, Auggie and control evidence.
+
+[Masked RepoEval usage comparison](completion-usage.md) measures generation on 32 statements across eight Python snapshots.
