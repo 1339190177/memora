@@ -36,7 +36,7 @@ With `MEMORA_EVAL_CALLSITE=1`, a single affirmative inline `path:line` reference
 
 At 4 KB, the first source file matches the caller in 54 → 61 English and 55 → 62 Chinese queries. Auggie reaches 62 and 56 respectively. The experimental page displaces three complete retrieved definitions across two English cases and four across three Chinese cases. Complete caller coverage falls from 19 to 17 in English and from 19 to 16 in Chinese. No previously complete pair was lost to the new policy at a fixed cap. No complete pair at 2 KB was lost at 4 KB in either cap family. The two Chinese dual-cap losses from the previous trial (Fortuna `snapshot-4c348b30406d` and ACE `snapshot-08471ef48974`) now fit at both caps.
 
-All 1,024 Memora pages passed checked-out source reconciliation and their byte and applicable cl100k_base limits. Non-source records matched within each pair. At the 4 KB byte cap, Memora P50/P95 moved from 173/384 to 192/422 ms in English and 205/439 to 212/487 ms in Chinese. Auggie's full-response P50/P95 was 1,902/2,333 ms in English and 1,872/2,279 ms in Chinese. The local and hosted timings use different execution paths and include host and network effects. [Live per-case results](callsite.tsv)
+All 1,024 Memora pages from source revision `d0d6964` passed checked-out source reconciliation and their byte and applicable cl100k_base limits. Non-source records matched within each pair. At the 4 KB byte cap, Memora P50/P95 moved from 173/384 to 192/422 ms in English and 205/439 to 212/487 ms in Chinese. Auggie's full-response P50/P95 was 1,902/2,333 ms in English and 1,872/2,279 ms in Chinese. The local and hosted timings use different execution paths and include host and network effects. [Live per-case results](callsite.tsv)
 
 With answer labels, serving the 2 KB page whenever it already contains the requested pair keeps all 4 KB hits and saves 26.0–26.3% of bytes. The same replay on the dual caps saves 23.0–24.0% of bytes and 22.5–23.3% of tokens. This is an offline estimate with answer labels. A live policy requires evidence of correct resolution and calibration on held-out repositories.
 
@@ -110,5 +110,14 @@ Three public Go repositories provide 24 same-package, cross-file calls. The fixt
 | Hugo | v0.133.0 | `c9777473d1369f812d727a6c07dc57ad7be7bf62` |
 
 Memora returned identical pages with the flag off and on across 192 pairs. Pair coverage at 4 KB was 9/24 in English and 7/24 in Chinese. First-file coverage was 15/24 and 24/24. All 24 labeled edges were present in the index with `go_package` resolution. A separate fixture demonstrated that a function-valued parameter can shadow a same-named package function while the index still reports a `go_package` edge to the package declaration. The call-site packer requires extracted provenance and conservatively declines these edges.
+
+All 384 Memora pages passed source and budget checks. Auggie 1.3.1 supplied 48 fresh responses following index completion. The table shows complete call and callee counts at 4 KB, with eight distinct calls per repository and language. [Go per-case results](go.tsv)
+
+| Repository | Memora English / Chinese | Auggie 4 KB prefix English / Chinese | Auggie full English / Chinese |
+| --- | ---: | ---: | ---: |
+| Cobra | 3 / 2 | 0 / 0 | 5 / 3 |
+| Gin | 6 / 5 | 3 / 2 | 8 / 6 |
+| Hugo | 0 / 0 | 1 / 0 | 6 / 6 |
+| Total | 9 / 7 | 4 / 2 | 19 / 15 |
 
 Clone the three commits into `/tmp/go-transfer/{cobra,gin,hugo}` and use the same capture and scoring commands as the live comparison. Add `--cases go-cases.jsonl` to each invocation. Regenerate the manifest with `go run freeze_go.go /tmp/go-transfer/cobra /tmp/go-transfer/gin /tmp/go-transfer/hugo`. The cases file pins the Git tree for each clone.
