@@ -198,6 +198,7 @@ fn symbol(mode: ExtractMode, spec: SymbolSpec) -> Symbol {
         signature,
         docstring_bytes: 0,
         body_hash: hash_body(&body),
+        legacy_body_hash: hash_body(&body).into(),
         similarity_sketch: None,
     }
 }

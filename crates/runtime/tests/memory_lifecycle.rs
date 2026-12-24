@@ -110,6 +110,26 @@ fn vitality_and_drift_demote_recall_without_hiding_records() -> Result<()> {
         drifted_fresh.signals.demotion > stale_signal.signals.demotion
             || drifted_fresh.signals.drift.is_some()
     );
+    assert!(
+        matches!(drifted_fresh.outcome, memora_context::Outcome::Withheld),
+        "stale code-bound memory should be withheld from default packing"
+    );
+    let isolated = service.recall(&ContextRequest::new("retry bounded", 4096), later)?;
+    assert!(
+        !isolated.selected.contains(&fresh) && !isolated.selected.contains(&stale),
+        "{isolated:?}"
+    );
+    assert!(
+        isolated.withheld.contains(&fresh) && isolated.withheld.contains(&stale),
+        "{isolated:?}"
+    );
+    let explained = service.explain(fresh, later)?;
+    let applicability = explained.applicability.expect("audit applicability");
+    assert_eq!(
+        applicability.applicability,
+        memora_memory::Applicability::Stale,
+        "{applicability:?}"
+    );
     let remaining: i64 = service.connection().query_row(
         "SELECT count(*) FROM memory WHERE id IN (?1, ?2) AND state='active'",
         rusqlite::params![fresh, stale],

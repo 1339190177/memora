@@ -58,4 +58,6 @@ walkdir = { version = "2", optional = true }
 tempfile = "3"
 blake3 = "1"
 memora-context = { path = "../context" }
+memora-code = { path = "../code" }
+rusqlite = { version = "0.41", features = ["bundled"] }
 zstd = "0.13"

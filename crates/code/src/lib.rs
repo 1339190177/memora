@@ -59,6 +59,7 @@ pub use git::{ChangedFile, CommitInfo, GitRepo};
 pub use history::{HistoryEvent, HistoryReport};
 pub use identity::STABLE_ID_VERSION;
 pub use impact::{CochangeHit, ImpactReport, RouteHit};
+pub use parse::legacy_body_hashes;
 pub use profile::{IndexProfile, IndexTimer};
 pub use provenance::{Provenance, from_resolution as relation_provenance};
 pub use query::{

@@ -150,6 +150,8 @@ pub struct Signals {
     pub vitality: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applicability: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub demotion: i32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -340,6 +342,15 @@ pub(crate) fn blend(
                     similarity: scores.get(&m.id).copied(),
                     lifecycle: (lifecycle != "fresh").then_some(lifecycle),
                     vitality: (vitality != "fresh").then_some(vitality),
+                    applicability: Some(if drift == "unchecked" {
+                        "unchecked".into()
+                    } else if drift == "current" {
+                        "current".into()
+                    } else if drift == "unverifiable" {
+                        "uncertain".into()
+                    } else {
+                        "stale".into()
+                    }),
                     drift: (drift != "current").then_some(drift),
                     demotion,
                     reasons,

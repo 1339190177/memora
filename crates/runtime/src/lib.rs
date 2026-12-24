@@ -50,6 +50,7 @@ pub use workbench::{Command, Workbench};
 #[cfg(all(test, feature = "workbench"))]
 mod navigation_tests;
 
+mod applicability;
 mod checkpoint_ops;
 mod context_pack;
 mod continue_ops;
@@ -155,19 +156,81 @@ impl MemoraService {
         now: i64,
     ) -> Result<memora_context::RecallTrace> {
         lifecycle::refresh(&self.store, now)?;
-        self.engine().inspect(request, now)
+        let ranked = self.engine().inspect(request, now)?;
+        let candidate_ids: Vec<_> = ranked.candidates.iter().map(|c| c.id).collect();
+        let evaluations = applicability::evaluate_all(self, &candidate_ids, now)?;
+        let stale: Vec<_> = candidate_ids
+            .iter()
+            .copied()
+            .filter(|id| evaluations[id].applicability.withheld_from_default_recall())
+            .collect();
+        let mut trace = if stale.is_empty() {
+            ranked
+        } else {
+            self.engine().inspect_excluding(request, now, &stale)?
+        };
+        trace.context.withheld = stale;
+        self.attach_applicability(&mut trace.context, now, &evaluations)?;
+        Ok(trace)
     }
 
     pub fn explain(&self, id: i64, now: i64) -> Result<memora_memory::Explanation> {
         lifecycle::refresh(&self.store, now)?;
-        self.store.explain(id, now)
+        let mut explained = self.store.explain(id, now)?;
+        explained.applicability = Some(applicability::evaluate(self, id, now)?);
+        Ok(explained)
     }
 
     pub fn context(&self, request: &ContextRequest, now: i64) -> Result<Context> {
         lifecycle::refresh(&self.store, now)?;
-        let mut context = self.engine().recall(request, now)?;
+        let mut context = self.deliver(request, now)?;
         self.attach_recall_metadata(&mut context, request, "memory.recall", now)?;
         Ok(context)
+    }
+
+    /// Rank approved memories, withhold stale code-bound records, and pack the rest.
+    pub(crate) fn deliver(&self, request: &ContextRequest, now: i64) -> Result<Context> {
+        lifecycle::refresh(&self.store, now)?;
+        let ranked = self.engine().inspect(request, now)?;
+        let candidate_ids: Vec<_> = ranked.candidates.iter().map(|c| c.id).collect();
+        let evaluations = applicability::evaluate_all(self, &candidate_ids, now)?;
+        let stale: Vec<_> = candidate_ids
+            .iter()
+            .copied()
+            .filter(|id| evaluations[id].applicability.withheld_from_default_recall())
+            .collect();
+        let mut context = if stale.is_empty() {
+            ranked.context
+        } else {
+            self.engine()
+                .inspect_excluding(request, now, &stale)?
+                .context
+        };
+        context.withheld = stale;
+        self.attach_applicability(&mut context, now, &evaluations)?;
+        Ok(context)
+    }
+
+    fn attach_applicability(
+        &self,
+        context: &mut Context,
+        now: i64,
+        cached: &std::collections::HashMap<i64, memora_memory::MemoryApplicability>,
+    ) -> Result<()> {
+        let mut ids = context.selected.clone();
+        ids.extend(context.withheld.iter().copied());
+        ids.extend(context.over_budget.iter().copied());
+        ids.sort_unstable();
+        ids.dedup();
+        let mut rows = Vec::new();
+        for id in ids {
+            rows.push(match cached.get(&id) {
+                Some(row) => row.clone(),
+                None => applicability::evaluate(self, id, now)?,
+            });
+        }
+        context.applicability = rows;
+        Ok(())
     }
 
     pub fn recall(&self, request: &ContextRequest, now: i64) -> Result<Context> {
@@ -181,12 +244,16 @@ impl MemoraService {
         surface: &str,
         now: i64,
     ) -> Result<()> {
-        let drift = drift::memory_hints(self, &context.selected)?;
+        let mut drift_ids = context.selected.clone();
+        drift_ids.extend(context.withheld.iter().copied());
+        let drift = drift::memory_hints(self, &drift_ids)?;
         context.drift = drift
             .into_iter()
             .map(|item| serde_json::to_value(item).unwrap_or(serde_json::Value::Null))
             .collect();
-        context.demotions = self.recall_demotions(&context.selected, now)?;
+        let mut demotion_ids = context.selected.clone();
+        demotion_ids.extend(context.withheld.iter().copied());
+        context.demotions = self.recall_demotions(&demotion_ids, now)?;
         let head = hook::head_commit(self.project());
         for id in &context.selected {
             let _ = self.record_vitality(*id, surface, head.as_deref(), &request.task, now);
@@ -349,6 +416,17 @@ impl MemoraService {
     pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
         lifecycle::refresh(&self.store, now)?;
         let mut pack = self.engine().context_pack(request, now)?;
+        let stale = applicability::stale_ids(
+            self,
+            &pack
+                .memory_context
+                .iter()
+                .map(|memory| memory.id)
+                .collect::<Vec<_>>(),
+            now,
+        )?;
+        pack.memory_context
+            .retain(|memory| !stale.contains(&memory.id));
         self.attach_pack_drift(&mut pack, now)?;
         rebudget_pack(&mut pack)?;
         let head = hook::head_commit(self.project());
@@ -418,6 +496,24 @@ impl MemoraService {
                 .iter()
                 .map(|reason| redact_reason(reason))
                 .collect();
+            if let Some(applicability) = &mut memory.applicability {
+                applicability.reason = redact_reason(&applicability.reason);
+                applicability.unchecked = applicability
+                    .unchecked
+                    .iter()
+                    .map(|reason| redact_reason(reason))
+                    .collect();
+                applicability.stale = applicability
+                    .stale
+                    .iter()
+                    .map(|reason| redact_reason(reason))
+                    .collect();
+                for locus in &mut applicability.checked {
+                    if locus.path.contains('/') || locus.path.contains('\\') {
+                        locus.path = "redacted".into();
+                    }
+                }
+            }
         }
         Ok(report)
     }

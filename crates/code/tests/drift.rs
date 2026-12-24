@@ -75,9 +75,37 @@ fn drift_states_are_distinguished() -> Result<()> {
 
     fs::write(
         tmp.path().join("lib.rs"),
+        "fn keep() {\n    1; // still keep\n}\nfn travel() {\n    2;\n}\n",
+    )?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &current)?.kind,
+        DriftKind::Current,
+        "comment-only edits must not stale a symbol locus"
+    );
+
+    fs::write(
+        tmp.path().join("lib.rs"),
+        "fn keep() {\n    1;\n}\n\nfn travel() {\n    2;\n}\n",
+    )?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &current)?.kind,
+        DriftKind::Current,
+        "whitespace-only edits must not stale a symbol locus"
+    );
+
+    fs::write(
+        tmp.path().join("lib.rs"),
         "fn keep() {\n    1;\n}\nfn travel() {\n    3;\n}\n",
     )?;
     CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &current)?.kind,
+        DriftKind::Current,
+        "unrelated function edits must not stale a symbol locus"
+    );
+
     let body = locus(&project, &db, "travel")?;
     let mut stale_body = body.clone();
     stale_body.body_hash = "old-body".into();
@@ -152,5 +180,211 @@ fn drift_states_are_distinguished() -> Result<()> {
         },
     )?;
     assert_eq!(deleted.kind, DriftKind::SymbolDeleted);
+    Ok(())
+}
+
+/// Pre-PR `main` hashed the raw symbol text after masking the declared name
+/// and recursive call targets with U+001E. These fixtures declare the name
+/// once and do not recurse, so masking the first occurrence is the full
+/// `main` formula.
+fn main_legacy_hash(symbol_src: &str, name: &str) -> String {
+    let masked = symbol_src.replacen(name, "\u{1e}", 1);
+    blake3::hash(masked.as_bytes()).to_hex().to_string()
+}
+
+fn language_repo(file: &str, src: &str) -> Result<(tempfile::TempDir, Connection, String)> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join(file), src)?;
+    git(&root, &["init", "-q"]);
+    git(&root, &["config", "user.email", "dev@example.com"]);
+    git(&root, &["config", "user.name", "dev"]);
+    git(&root, &["add", file]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    let db = Connection::open_in_memory()?;
+    let project = root.to_str().unwrap().to_owned();
+    CodeIndex::new(&db, &project).refresh()?;
+    Ok((tmp, db, project))
+}
+
+fn assert_legacy_hash_survives_refresh(
+    file: &str,
+    src: &str,
+    symbol_src: &str,
+    name: &str,
+    changed: &str,
+) -> Result<()> {
+    let (tmp, db, project) = language_repo(file, src)?;
+    let mut stored = locus(&project, &db, name)?;
+    stored.body_hash = main_legacy_hash(symbol_src, name);
+    assert!(
+        !stored.body_hash.starts_with("ast1:"),
+        "{}",
+        stored.body_hash
+    );
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::Current,
+        "{file} legacy hash should stay current after refresh"
+    );
+    fs::write(tmp.path().join(file), changed)?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::BodyChanged,
+        "{file} body edit should stale the legacy hash"
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_raw_body_hash_stays_current_until_the_symbol_changes() -> Result<()> {
+    assert_legacy_hash_survives_refresh(
+        "lib.rs",
+        "fn keep() {\n    1;\n}\n",
+        "fn keep() {\n    1;\n}",
+        "keep",
+        "fn keep() {\n    2;\n}\n",
+    )?;
+    assert_legacy_hash_survives_refresh(
+        "lib.rs",
+        "fn keep() { 1; }\n",
+        "fn keep() { 1; }",
+        "keep",
+        "fn keep() { 2; }\n",
+    )?;
+    assert_legacy_hash_survives_refresh(
+        "app.py",
+        "def keep():\n    return 1\n",
+        "def keep():\n    return 1",
+        "keep",
+        "def keep():\n    return 2\n",
+    )?;
+    assert_legacy_hash_survives_refresh(
+        "app.js",
+        "function keep() {\n  return 1;\n}\n",
+        "function keep() {\n  return 1;\n}",
+        "keep",
+        "function keep() {\n  return 2;\n}\n",
+    )?;
+    assert_legacy_hash_survives_refresh(
+        "app.ts",
+        "function keep(): number {\n  return 1;\n}\n",
+        "function keep(): number {\n  return 1;\n}",
+        "keep",
+        "function keep(): number {\n  return 2;\n}\n",
+    )?;
+    assert_legacy_hash_survives_refresh(
+        "app.go",
+        "package lib\n\nfunc keep() {\n\treturn\n}\n",
+        "func keep() {\n\treturn\n}",
+        "keep",
+        "package lib\n\nfunc keep() {\n\treturn 1\n}\n",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn python_block_move_changes_the_normalized_hash() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(
+        root.join("app.py"),
+        "def keep(x):\n    return 2\n    if x:\n        pass\n",
+    )?;
+    git(&root, &["init", "-q"]);
+    git(&root, &["config", "user.email", "dev@example.com"]);
+    git(&root, &["config", "user.name", "dev"]);
+    git(&root, &["add", "app.py"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    let db = Connection::open_in_memory()?;
+    let project = root.to_str().unwrap().to_owned();
+    CodeIndex::new(&db, &project).refresh()?;
+    let stored = locus(&project, &db, "keep")?;
+    fs::write(
+        root.join("app.py"),
+        "def keep(x):\n    if x:\n        return 2\n",
+    )?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::BodyChanged
+    );
+    Ok(())
+}
+
+#[test]
+fn deleting_the_last_symbol_is_stale_not_unverifiable() -> Result<()> {
+    let (tmp, db, project) = repo("fn keep() {\n    1;\n}\n")?;
+    let stored = locus(&project, &db, "keep")?;
+    fs::write(tmp.path().join("lib.rs"), "// gone\n")?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::SymbolDeleted
+    );
+    Ok(())
+}
+
+#[test]
+fn unsupported_text_anchor_is_not_symbol_deleted() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(root.join("notes.txt"), "retry later\n")?;
+    git(&root, &["init", "-q"]);
+    git(&root, &["config", "user.email", "dev@example.com"]);
+    git(&root, &["config", "user.name", "dev"]);
+    git(&root, &["add", "notes.txt"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    let db = Connection::open_in_memory()?;
+    let project = root.to_str().unwrap().to_owned();
+    CodeIndex::new(&db, &project).refresh()?;
+    let digest = format!(
+        "v8:{}",
+        blake3::hash(fs::read(root.join("notes.txt"))?.as_slice()).to_hex()
+    );
+    let stored = LocusRef {
+        path: "notes.txt".into(),
+        stable_id: String::new(),
+        symbol_name: "retry".into(),
+        body_hash: String::new(),
+        file_digest: digest,
+        signature: String::new(),
+    };
+    let hint = detect_drift(&db, &project, &stored)?;
+    assert_ne!(hint.kind, DriftKind::SymbolDeleted, "{hint:?}");
+    assert_eq!(hint.kind, DriftKind::Current, "{hint:?}");
+    Ok(())
+}
+
+#[test]
+fn member_access_rename_is_detected() -> Result<()> {
+    let (tmp, db, project) = repo(
+        "struct Counter;\nimpl Counter {\n    fn retry(&self) -> i32 {\n        self.retry()\n    }\n}\n",
+    )?;
+    let stored = locus(&project, &db, "retry")?;
+    fs::write(
+        tmp.path().join("lib.rs"),
+        "struct Counter;\nimpl Counter {\n    fn again(&self) -> i32 {\n        self.again()\n    }\n}\n",
+    )?;
+    CodeIndex::new(&db, &project).refresh()?;
+    let hint = detect_drift(&db, &project, &stored)?;
+    assert_eq!(hint.kind, DriftKind::SymbolRenamed, "{hint:?}");
+    assert_eq!(hint.current_name.as_deref(), Some("Counter::again"));
+    Ok(())
+}
+
+#[test]
+fn signature_only_anchor_still_uses_file_digest() -> Result<()> {
+    let (tmp, db, project) = repo("fn keep() {\n    1;\n}\n")?;
+    let mut stored = locus(&project, &db, "keep")?;
+    stored.body_hash.clear();
+    fs::write(tmp.path().join("lib.rs"), "fn keep() {\n    2;\n}\n")?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::BodyChanged
+    );
     Ok(())
 }

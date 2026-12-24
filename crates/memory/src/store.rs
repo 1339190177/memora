@@ -389,6 +389,7 @@ impl MemoryStore {
             audit,
             successors,
             lifecycle,
+            applicability: None,
         })
     }
     pub fn counts(&self) -> Result<Vec<(String, i64, i64)>> {

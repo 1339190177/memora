@@ -1,5 +1,7 @@
 # Memora 与 Augment 的代码定位实测
 
+[记忆适用性回归](memory-applicability/README.md)覆盖默认召回扣留过期代码建议、注释或无关改动不误伤、无锚点记忆标为 unchecked、无关查询拒答、撤回后复扫不复活，以及同分按 ID 稳定排序。
+
 [Memora 与 Graphify 的插件对照](plugins/v0.2.0.md)记录 Cursor Agent 在七个仓库上的逐题结果、Skill 与指南读取、MCP 返回和用量。另见[复跑步骤和历史基线](plugins/README.md)。
 
 [Kedro 迁移和相似断言消歧](evidence/budget/assertions/trace/kedro.md)对比真实 Auggie MCP，记录三轮严格引用、双语回归和剩余失分。

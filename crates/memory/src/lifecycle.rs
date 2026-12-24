@@ -72,7 +72,7 @@ pub fn vitality_band(now: i64, confirmed_at: i64, stats: &VitalityStats) -> &'st
 pub fn drift_severity(kind: &str) -> &'static str {
     match kind {
         "file_missing" | "symbol_deleted" => "missing",
-        "current" | "" => "current",
+        "current" | "unchecked" | "unverifiable" | "" => "current",
         _ => "drifted",
     }
 }
@@ -251,8 +251,9 @@ pub fn ranking_demotion(
     }
     let stats = vitality::stats(db, memory_id).unwrap_or_default();
     let vitality = vitality_band(now, confirmed_at, &stats);
-    let health = combine_health(vitality, "current", false);
-    Ok(demotion_for(&health, vitality, "current", false))
+    let drift = default_drift(db, memory_id)?;
+    let health = combine_health(vitality, &drift, false);
+    Ok(demotion_for(&health, vitality, &drift, false))
 }
 
 pub fn ranking_signals(
@@ -272,7 +273,8 @@ pub fn ranking_signals(
     }
     let stats = vitality::stats(db, memory_id).unwrap_or_default();
     let vitality = vitality_band(now, confirmed_at, &stats);
-    let health = combine_health(vitality, "current", false);
+    let drift = default_drift(db, memory_id)?;
+    let health = combine_health(vitality, &drift, false);
     let mut reasons = Vec::new();
     if vitality != "fresh" {
         reasons.push(format!(
@@ -281,12 +283,16 @@ pub fn ranking_signals(
         ));
     }
     Ok((
-        demotion_for(&health, vitality, "current", false),
+        demotion_for(&health, vitality, &drift, false),
         health,
         vitality.into(),
-        "current".into(),
+        drift,
         reasons,
     ))
+}
+
+fn default_drift(_db: &Connection, _memory_id: i64) -> Result<String> {
+    Ok("unchecked".into())
 }
 
 /// Lifecycle explanation for a confirmed memory, including demotion reasons.

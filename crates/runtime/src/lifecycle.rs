@@ -2,7 +2,8 @@
 //!
 //! Combines vitality receipts, code-locus drift, and conflict signals. Drifted
 //! or critically stale records enter a review queue. Confirmed memories stay
-//! stored and recall only demotes them.
+//! stored. Default recall withholds stale code-bound records and still reports
+//! them through inspect, explain, and lifecycle metadata.
 use crate::drift::detect_locus_at;
 use anyhow::Result;
 use memora_memory::lifecycle::{self, HealthInput, LifecycleReview, LifecycleSnapshot};
@@ -123,6 +124,9 @@ fn confirmed_inputs(store: &MemoryStore, now: i64) -> Result<Vec<HealthInput>> {
 }
 
 fn worst_drift(store: &MemoryStore, loci: &[CodeLocus]) -> Result<String> {
+    if loci.is_empty() {
+        return Ok("unchecked".into());
+    }
     let mut worst = "current".to_string();
     for locus in loci {
         let hint = detect_locus_at(store.connection(), store.project(), locus)?;
@@ -142,7 +146,8 @@ fn worse_drift<'a>(left: &'a str, right: &'a str) -> &'a str {
 fn rank_drift(kind: &str) -> u8 {
     match kind {
         "file_missing" | "symbol_deleted" => 3,
-        "current" | "" => 0,
+        "current" | "unchecked" | "" => 0,
+        "unverifiable" => 1,
         _ => 2,
     }
 }

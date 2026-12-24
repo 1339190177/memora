@@ -1126,6 +1126,7 @@ def run(binary, root, server=None):
         assert delegated("memory.list", {})[0]["id"] == first
         explanation = read("explain", id=first)
         assert explanation["agents"] == ["writer"] and str(root) not in json.dumps(explanation)
+        assert explanation["applicability"]["applicability"] == "unchecked", explanation
         candidate = write("update", id=first, content="Cache uses pine")
         assert read("recall", task="Cache")["selected"] == [first]
         cli("review", candidate, "reject")
@@ -1139,13 +1140,24 @@ def run(binary, root, server=None):
         hints = dict(task="lookup", files=["src/store.rs"])
         assert read("recall", **hints)["selected"] == []
         cli("review", rule, "approve")
+        (root / "src").mkdir(exist_ok=True)
+        (root / "src" / "store.rs").write_text("pub struct MemoryStore;\n")
+        subprocess.run(["git", "add", "src/store.rs"], cwd=root, check=True)
         cli("locus", rule, "--path", "src/store.rs", "--symbol", "MemoryStore")
         anchored = read("anchored", path="src/store.rs", symbol="MemoryStore")
         assert anchored[0]["memory_id"] == rule
         result = read("recall", **hints)
         assert {"text", "selected", "over_budget", "bytes"} <= set(result)
-        assert set(result) <= {"text", "selected", "over_budget", "bytes", "drift", "demotions"}
+        assert set(result) <= {
+            "text", "selected", "over_budget", "bytes", "drift", "demotions",
+            "applicability", "withheld", "excerpts",
+        }
         assert result["selected"] == [rule]
+        assert result.get("applicability"), result
+        assert any(
+            item["id"] == rule and item["applicability"] in {"current", "uncertain"}
+            for item in result["applicability"]
+        ), result
         if "demotions" in result:
             assert result["demotions"], result
             for item in result["demotions"]:
@@ -1155,6 +1167,13 @@ def run(binary, root, server=None):
         assert read("recall", task="lookup", symbols=["MemoryStore"])["selected"] == [rule]
         assert read("recall", task="lookup", files=["src/other.rs"], symbols=["Store"])["selected"] == []
         read("recall", True, include_pending=True, **hints)
+        (root / "src" / "store.rs").write_text("pub struct MemoryStore { changed: bool }\n")
+        stale_explain = read("explain", id=rule)
+        stale_applicability = json.dumps(stale_explain["applicability"])
+        assert stale_explain["applicability"]["applicability"] == "stale", stale_explain
+        assert "src/store.rs" not in stale_applicability and "src/" not in stale_applicability, stale_explain
+        assert str(root) not in json.dumps(stale_explain)
+        (root / "src" / "store.rs").write_text("pub struct MemoryStore;\n")
         cli("review", rule, "revoke")
         assert read("recall", **hints)["selected"] == []
         created = write_handoff(

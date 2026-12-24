@@ -152,6 +152,7 @@ impl Fields<'_> {
             chunks,
             signature: signature.split_whitespace().collect::<Vec<_>>().join(" "),
             body_hash: blake3::hash(value.as_bytes()).to_hex().to_string(),
+            legacy_body_hash: blake3::hash(value.as_bytes()).to_hex().to_string().into(),
             ..Symbol::default()
         });
     }
