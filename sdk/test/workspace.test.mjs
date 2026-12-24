@@ -480,6 +480,8 @@ test("transient source errors keep disk snapshots, ETags and handles", async (t)
   const feed = cachedFeed({
     authorize: async () => {
       if (mode === "429") throw Object.assign(new Error("GitHub HTTP 429"), { status: 429 })
+      if (mode === "rate403") throw Object.assign(new Error("GitHub HTTP 403"), { status: 403, rateLimited: true })
+      if (mode === "message403") throw new Error("GitHub HTTP 403 while reading /pulls/1")
       if (mode === "503") throw Object.assign(new Error("GitHub HTTP 503"), { status: 503 })
       if (mode === "timeout") throw Object.assign(new Error("network timeout"), { name: "TimeoutError" })
       if (mode === "abort") throw Object.assign(new Error("aborted"), { name: "AbortError" })
@@ -491,7 +493,7 @@ test("transient source errors keep disk snapshots, ETags and handles", async (t)
   const hit = (await ctx.search(q)).hits[0]
   const files = readdirSync(cacheDir)
   assert.equal(files.length, 1)
-  for (const next of ["429", "503", "timeout", "abort"]) {
+  for (const next of ["429", "rate403", "message403", "503", "timeout", "abort"]) {
     mode = next
     await assert.rejects(ctx.read(hit), { code: "SOURCE_UNAVAILABLE" })
     assert.deepEqual(readdirSync(cacheDir), files)
@@ -536,6 +538,7 @@ test("cacheDir inside any worktree is rejected, including from a subdirectory", 
   primary.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "pkg")
   for (const cacheDir of [
     join(primary.root, "cache"),
+    join(primary.root, "..cache"),
     join(secondary.root, "cache"),
     primary.root,
   ]) {
@@ -550,4 +553,21 @@ test("cacheDir inside any worktree is rejected, including from a subdirectory", 
     )
     if (cacheDir.endsWith("cache")) assert.equal(existsSync(cacheDir), false)
   }
+})
+
+test("token rotation removes the previous plaintext snapshot", async (t) => {
+  const { readdirSync } = await import("node:fs")
+  const { root } = fixture(t)
+  const cacheDir = mkdtempSync(join(tmpdir(), "memora rotate "))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const first = await WorkspaceContext.open({
+    root, cacheDir, sources: { feed: cachedFeed({ cacheKey: "account:old-token" }) },
+  })
+  await first.close()
+  assert.equal(readdirSync(cacheDir).length, 1)
+  const second = await WorkspaceContext.open({
+    root, cacheDir, sources: { feed: cachedFeed({ cacheKey: "account:new-token" }) },
+  })
+  t.after(() => second.close())
+  assert.equal(readdirSync(cacheDir).length, 1)
 })

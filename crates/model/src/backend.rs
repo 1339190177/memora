@@ -215,10 +215,19 @@ fn looks_like_llama_props(props: &Props) -> bool {
 fn unknown_token(catalog: &CatalogBody, props: Option<&Props>) -> String {
     let mut hash = blake3::Hasher::new();
     hash.update(b"memora-external-embedding-v1:");
-    for model in &catalog.data {
-        hash.update(model.owned_by.as_bytes());
+    // Canonicalise before hashing: catalog order or casing changes on the
+    // same server must not mint a new identity (and force a full re-embed).
+    let mut models = catalog
+        .data
+        .iter()
+        .map(|m| (m.owned_by.to_ascii_lowercase(), m.id.to_ascii_lowercase()))
+        .collect::<Vec<_>>();
+    models.sort();
+    models.dedup();
+    for (owned_by, id) in &models {
+        hash.update(owned_by.as_bytes());
         hash.update(&[0]);
-        hash.update(model.id.as_bytes());
+        hash.update(id.as_bytes());
         hash.update(&[0]);
     }
     if let Some(props) = props {

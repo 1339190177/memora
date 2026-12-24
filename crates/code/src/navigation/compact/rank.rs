@@ -240,6 +240,7 @@ mod tests {
                     cost: 3,
                 })
                 .collect(),
+            trace_items: vec![],
             limit: 2,
             semantic: false,
             offline: false,

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { readFile, rename, rm, writeFile } from "node:fs/promises"
+import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import {
   assertCacheOutsideWorktrees,
@@ -16,6 +16,7 @@ export type Loaded = SourceSnapshot & { generation: string }
 export class SourceState {
   data?: Loaded
   readonly #name?: string
+  readonly #prefix?: string
   readonly #roots: string[]
   constructor(
     readonly alias: string,
@@ -26,7 +27,11 @@ export class SourceState {
   ) {
     this.#roots = roots
     if (directory && source.cacheKey && source.authorize && source.sync) {
-      this.#name = digest(JSON.stringify([root, alias, source.repository, source.cacheKey])) + ".json"
+      // Stable prefix per (root, alias, repository); the suffix varies with
+      // cacheKey (which embeds the token), so token rotation can find and
+      // remove the previous plaintext snapshot instead of orphaning it.
+      this.#prefix = digest(JSON.stringify([root, alias, source.repository])) + "."
+      this.#name = this.#prefix + digest(source.cacheKey) + ".json"
     }
   }
 
@@ -36,12 +41,21 @@ export class SourceState {
     return join(this.directory, this.#name)
   }
 
+  async #removeSiblings(directory: string) {
+    if (!this.#prefix || !this.#name) return
+    const entries = await readdir(directory).catch(() => [] as string[])
+    await Promise.all(entries
+      .filter((entry) => entry.startsWith(this.#prefix!) && entry !== this.#name)
+      .map((entry) => rm(join(directory, entry), { force: true })))
+  }
+
   async invalidate() {
     this.data = undefined
     const file = await this.#cacheFile().catch(() => this.#name && this.directory
       ? join(this.directory, this.#name)
       : undefined)
     if (file) await rm(file, { force: true })
+    if (this.directory) await this.#removeSiblings(this.directory)
   }
 
   async authorize(signal: AbortSignal) {
@@ -108,6 +122,7 @@ export class SourceState {
         const integrity = digest(JSON.stringify([loaded.generation, loaded.cursor]))
         await writeFile(temp, JSON.stringify({ ...loaded, integrity }), { flag: "wx", mode: 0o600, signal })
         await rename(temp, file)
+        await this.#removeSiblings(directory)
       } finally {
         await rm(temp, { force: true })
       }

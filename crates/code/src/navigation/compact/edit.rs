@@ -271,6 +271,7 @@ mod tests {
                 })
                 .collect(),
             items: vec![],
+            trace_items: vec![],
             limit: 6,
             semantic: false,
             offline: false,

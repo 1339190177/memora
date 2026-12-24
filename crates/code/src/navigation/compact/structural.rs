@@ -259,7 +259,8 @@ impl Plan {
         let _ = (index, rerank);
 
         if task::trace_enabled() {
-            self.items.extend(blocks.iter().map(|b| b.evidence.clone()));
+            self.trace_items
+                .extend(blocks.iter().map(|b| b.evidence.clone()));
         }
         self.select_blocks(&mut blocks, boundaries, enabled("MMR"))
     }
@@ -383,6 +384,7 @@ mod tests {
                 lines: vec!["fn first() {}".into(), "fn second() {}".into()],
             }],
             items: vec![],
+            trace_items: vec![],
             limit: 1,
             semantic: false,
             offline: false,

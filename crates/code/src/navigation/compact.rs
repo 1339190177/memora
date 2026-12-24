@@ -129,6 +129,9 @@ struct Plan {
     project: String,
     files: Vec<File>,
     items: Vec<Evidence>,
+    // Diagnostics only: trace candidates must never enter the measured
+    // candidate pool, or MEMORA_TASK_TRACE would change retrieval results.
+    trace_items: Vec<Evidence>,
     limit: usize,
     semantic: bool,
     offline: bool,
@@ -294,6 +297,7 @@ impl NavigationSession {
             project: index.project.into(),
             files: vec![],
             items: vec![],
+            trace_items: vec![],
             limit: o.limit,
             semantic: result.as_ref().is_some_and(|r| r.semantic),
             offline: result.as_ref().is_some_and(|r| r.offline),
@@ -337,6 +341,7 @@ mod tests {
                 lines,
             }],
             items: vec![],
+            trace_items: vec![],
             limit: 1,
             semantic: false,
             offline: false,

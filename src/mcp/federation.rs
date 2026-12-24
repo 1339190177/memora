@@ -201,6 +201,7 @@ mod tests {
             limit_tokens: None,
             omitted_lines,
             omitted,
+            coverage: "evidence".into(),
             evidence: rows,
         }
     }

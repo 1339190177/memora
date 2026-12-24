@@ -55,6 +55,9 @@ pub struct TaskPlan {
     anchored_call: Option<callsite::AnchoredCall>,
     pub files: Vec<String>,
     pub source_first: bool,
+    /// True when relevance abstention cleared the source hits: the host
+    /// must be able to tell "undetermined" apart from weak evidence.
+    pub abstained: bool,
     pub symbols: Vec<String>,
 }
 
@@ -210,6 +213,7 @@ impl TaskPlan {
                 .plan
                 .items
                 .iter()
+                .chain(self.plan.trace_items.iter())
                 .map(|e| (e.file, e.start, e.end))
                 .collect();
             let trace = serde_json::json!({
@@ -365,6 +369,7 @@ impl NavigationSession {
             project: index.project.into(),
             files: vec![],
             items: vec![],
+            trace_items: vec![],
             limit: if source_first {
                 NavigationOptions::default().limit
             } else {
@@ -448,6 +453,7 @@ impl NavigationSession {
             functions,
             snapshot: None,
             source_first,
+            abstained,
             plan,
             order,
             boundaries,
@@ -475,6 +481,7 @@ mod tests {
         };
         let mut task = TaskPlan {
             source_first: false,
+            abstained: false,
             snapshot: None,
             plan: Plan {
                 head: None,
@@ -482,6 +489,7 @@ mod tests {
                 project: ".".into(),
                 files: vec![file],
                 items: vec![],
+                trace_items: vec![],
                 limit: 1,
                 semantic: false,
                 offline: false,

@@ -120,6 +120,19 @@ export function githubPullRequest(input: PullOptions | string): GitHubPullReques
     ...(token ? { Authorization: "Bearer " + token } : {}),
   }
   type Page = { etag: string; ids: number[] }
+  // GitHub signals rate limiting as 403/429 with x-ratelimit-remaining: 0
+  // or a retry-after header. That is transient, not revoked access.
+  function rateLimited(response: Response) {
+    return (response.status === 403 || response.status === 429) &&
+      (response.headers.get("x-ratelimit-remaining") === "0" ||
+        response.headers.has("retry-after"))
+  }
+  function httpError(response: Response, route?: string) {
+    return Object.assign(
+      new Error(`GitHub HTTP ${response.status}` + (route ? ` while reading ${route}` : "")),
+      { status: response.status, rateLimited: rateLimited(response) },
+    )
+  }
   async function load(signal: AbortSignal, previous?: Previous): Promise<Snapshot> {
     const pages: Record<string, Page> = {}
     const prior: Record<string, Page> = JSON.parse(previous?.cursor ?? "{}")
@@ -137,9 +150,7 @@ export function githubPullRequest(input: PullOptions | string): GitHubPullReques
       }
       if (!response.ok || !response.body) {
         await response.body?.cancel()
-        throw Object.assign(new Error(`GitHub HTTP ${response.status} while reading ${route}`), {
-          status: response.status,
-        })
+        throw httpError(response, route)
       }
       const chunks: Uint8Array[] = []
       for await (const chunk of response.body) {
@@ -255,10 +266,9 @@ export function githubPullRequest(input: PullOptions | string): GitHubPullReques
     authorize: token || live ? async (signal: AbortSignal) => {
       const response = await fetch(root + endpoint, { headers, redirect: "error", signal })
       await response.body?.cancel()
+      if (rateLimited(response)) throw httpError(response)
       if (response.status === 401 || response.status === 403 || response.status === 404) return false
-      if (!response.ok) {
-        throw Object.assign(new Error(`GitHub HTTP ${response.status}`), { status: response.status })
-      }
+      if (!response.ok) throw httpError(response)
       return true
     } : undefined,
     load: (signal: AbortSignal) => load(signal),

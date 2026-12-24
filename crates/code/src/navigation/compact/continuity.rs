@@ -350,6 +350,7 @@ mod tests {
                 score: 100.,
                 cost: 10,
             }],
+            trace_items: vec![],
             limit: 1,
             semantic: false,
             offline: false,

@@ -300,6 +300,7 @@ mod tests {
                 })
                 .into(),
             items: vec![],
+            trace_items: vec![],
             limit: 2,
             semantic: false,
             offline: false,

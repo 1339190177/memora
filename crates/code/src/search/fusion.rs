@@ -101,15 +101,20 @@ impl Fusion {
         if !matches!(self.mode, Mode::Balanced | Mode::Continuous) || self.coverage >= 1. {
             return Ok(HashSet::new());
         }
-        let ids = scores
+        // Bounded lookup: keep only the strongest corroborated candidates
+        // so the SQL probe size is capped regardless of shortlist ties.
+        let mut ranked = scores
             .iter()
             .filter_map(|(&id, c)| {
                 (c.similarity.is_none()
                     && Self::corroborated(c)
                     && c.anchor_rank.is_some_and(|r| r <= limit))
-                .then_some(id)
+                .then_some((c.anchor_rank.unwrap_or(usize::MAX), id))
             })
             .collect::<Vec<_>>();
+        ranked.sort_unstable();
+        ranked.truncate(limit.saturating_mul(4).max(1));
+        let ids = ranked.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
         if ids.is_empty() {
             return Ok(HashSet::new());
         }

@@ -289,6 +289,7 @@ mod tests {
             semantic: false,
             offline: false,
             items: vec![],
+            trace_items: vec![],
             files: files
                 .iter()
                 .map(|(path, src)| File {
