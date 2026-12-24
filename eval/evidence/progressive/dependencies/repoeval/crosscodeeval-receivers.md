@@ -6,7 +6,7 @@ The first 16 cases come from the whole-statement study. The next 24 cases use th
 
 ## Candidate generation and selection
 
-The parser recovers the expression before the last dot of the visible prefix. It checks imports, direct constructor assignments, parameter annotations, and simple instance fields. It leaves ambiguous or unsupported bindings unresolved. A resolved module or class contributes its direct declaration signatures, each checked against the masked checkout. The selector considers these signatures only if they add a source line missing from Memora's original evidence.
+The parser recovers the expression before the last dot of the visible prefix. It checks imports, direct constructor assignments, parameter annotations, and simple instance fields. Absolute imports must match a module path rooted at the checkout. Relative imports use the importing file’s package path. The resolver leaves method annotations unresolved if the defining class binds the same name. It also skips other ambiguous or unsupported bindings. A resolved module or class contributes its direct declaration signatures, each checked against the masked checkout. The selector considers these signatures only if they add a source line missing from Memora's original evidence.
 
 One arm packs signatures before Memora's ranked lines. The other keeps the first uninterrupted span of Memora evidence, then packs signatures and refills from the original ranking. Both charge the rendered bytes of every source line and its path header. They use the same signature candidates and differ in what evidence they give priority.
 
@@ -20,13 +20,13 @@ The suffix metric compares the generated first line after restoring its known pr
 | Holdout 24, 4,096 bytes | 5/24 | 11/24 | 10/24 | 13/24 | 9/24 |
 | Holdout 24, 2,048 bytes | — | 7/24 | — | 9/24 | — |
 
-The resolver found cross-file owners in 8/16 original cases and 18/24 holdout cases. The expected name had a unique direct declaration in 4 original cases and 13 holdout cases. Keeping the lead increased its signature coverage from 3 to 4 on the original set, from 5 to 13 in the 4 KB holdout, and from 4 to 11 in the 2 KB holdout.
+The resolver found cross-file owners in 5/16 original cases and 14/24 holdout cases. The expected name had a unique direct declaration in 2 original cases and 11 holdout cases. Keeping the lead increased its signature coverage from 1 to 2 on the original set, from 4 to 11 in the 4 KB holdout, and from 3 to 9 in the 2 KB holdout.
 
-At 4 KB, keeping the lead added exact suffixes on holdout cases `project_cc_python/1402` and `project_cc_python/2787` with no losses. It changed the evidence in 15 holdout cases. Signatures first gained `1402` and lost `6851` and `6253`. At 2 KB, keeping the lead gained `1402` and `6995` with no losses and changed the evidence in 13 cases. Holding the lead yielded 8/24 full-output matches at each cap. Memora had 8/24 at 4 KB and 7/24 at 2 KB. The 2 KB replay uses the same wide retrieval captures with a smaller packing budget.
+At 4 KB, keeping the lead added exact suffixes on holdout cases `project_cc_python/1402` and `project_cc_python/2787` with no losses. It changed the evidence in 12 holdout cases. Signatures first gained `1402` and lost `6851` and `6253`. At 2 KB, keeping the lead gained `1402` and `6995` with no losses and changed the evidence in 10 cases. Holding the lead yielded 8/24 full-output matches at each cap. Memora had 8/24 at 4 KB and 7/24 at 2 KB. The 2 KB replay uses the same wide retrieval captures with a smaller packing budget.
 
-At 4 KB, the original Memora retrieval gained three suffix matches relative to Auggie and lost one. The variant that keeps the lead gained five and lost one. Auggie's unique match was `project_cc_python/25`. All 219 model requests ran within the 4,096-token context window.
+At 4 KB, the original Memora retrieval gained three suffix matches relative to Auggie and lost one. The variant that keeps the lead gained five and lost one. Auggie's unique match was `project_cc_python/25`. All 210 model requests ran within the 4,096-token context window.
 
-The holdout has one task per repository. Two paired improvements per cap give a small sample of successful changes. The 2 KB replay followed the 4 KB run and reused the same cases. The resolver examines syntax and local bindings in a masked checkout. Integrating it with live editor buffers would need a source freshness check and an explicit cursor position.
+The holdout has one task per repository. Two paired improvements per cap give a small sample of successful changes. The 2 KB replay followed the 4 KB run and reused the same cases. The resolver examines syntax and local bindings in a masked checkout. It does not discover additional import roots from packaging or environment configuration. Integrating it with live editor buffers would need a source freshness check and an explicit cursor position.
 
 - [Original cases by arm](crosscodeeval-receivers.tsv)
 - [Holdout cases by arm at 4 KB](crosscodeeval-receivers-holdout.tsv)
@@ -34,7 +34,7 @@ The holdout has one task per repository. Two paired improvements per cap give a 
 
 ## Reproduce
 
-Use the dataset archive and binary pinned in the [whole-statement study](crosscodeeval-completion.md) and the model files and server setup in the [RepoEval usage study](completion-usage.md). Run the following from this directory. For the original 16, set `case_file=crosscodeeval-cases.jsonl` and omit `--reuse-identical` when generating. The holdout generation can reuse outputs of byte-identical prompts within one case.
+Use the dataset archive and binary pinned in the [whole-statement study](crosscodeeval-completion.md) and the model files and server setup in the [RepoEval usage study](completion-usage.md). Run the following from this directory. For the original 16, set `case_file=crosscodeeval-cases.jsonl` and omit `--reuse-identical` when generating. The holdout generation can reuse outputs of byte-identical prompts within one case. Regenerate any earlier outputs before reporting. The score command checks that each generation was made with the current evidence text.
 
 ```sh
 trial=/tmp/memora-receivers

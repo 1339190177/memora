@@ -3,6 +3,7 @@
 import argparse
 import ast
 from contextlib import ExitStack
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -197,7 +198,8 @@ def generate(args):
             except SyntaxError:
                 exact_ast = syntax = False
             output = dict(id=case["id"], provider=arm, syntax=syntax, exact_ast=exact_ast,
-                          evidence_bytes=len(evidence.encode()), callee_lines=covered,
+                          evidence_bytes=len(evidence.encode()), evidence_sha256=sha256(evidence.encode()).hexdigest(),
+                          callee_lines=covered,
                           callee_total=needed, model=result.get("model"), usage=result.get("usage"),
                           finish_reason=choice["finish_reason"], generated=generated)
             prior_outputs[evidence] = output

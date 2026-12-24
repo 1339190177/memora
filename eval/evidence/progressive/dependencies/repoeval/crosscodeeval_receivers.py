@@ -3,6 +3,7 @@
 import argparse
 import ast
 import csv
+from hashlib import sha256
 from io import StringIO
 import json
 from pathlib import Path
@@ -160,6 +161,8 @@ def report(args):
             generation["evidence_bytes"], generation["callee_lines"], generation["callee_total"]
         ):
             raise ValueError(f"Generated prompt metadata differs at {key}")
+        if generation.get("evidence_sha256") != sha256(evidence.encode()).hexdigest():
+            raise ValueError(f"Generated evidence differs at {key}. Regenerate from the supplied inputs.")
         if not generation["generated"].startswith(known):
             raise ValueError(f"Generated statement does not start with the supplied prefix for {key}")
         first_line = generation["generated"].partition("\n")[0]

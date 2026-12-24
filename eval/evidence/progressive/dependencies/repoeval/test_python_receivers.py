@@ -88,6 +88,32 @@ class ReceiversTest(unittest.TestCase):
         """
         self.assertIsNone(resolve(source, "    client."))
 
+    def test_absolute_import_requires_repository_root_match(self):
+        source = """
+            from service import Client
+            def main(client: Client):
+                pass
+        """
+        files = {"pkg/service.py": SERVICE}
+        self.assertIsNone(resolve(source, "    client.", files, path="app.py"))
+        owner = resolve(source, "    client.", {**files, "service.py": SERVICE}, path="app.py")
+        self.assertEqual(owner.path, "service.py")
+
+    def test_method_annotation_with_class_local_binding_abstains(self):
+        source = """
+            from .service import Client
+            class Worker:
+                from .other import Client
+                def __init__(self, client: Client):
+                    self.client = client
+                def work(self, client: Client):
+                    pass
+        """
+        files = {"pkg/service.py": SERVICE, "pkg/other.py": SERVICE}
+        for prefix in ("    client.", "    self.client."):
+            with self.subTest(prefix=prefix):
+                self.assertIsNone(resolve(source, prefix, files))
+
     def test_ambiguous_absolute_module_abstains(self):
         source = """
             from service import Client

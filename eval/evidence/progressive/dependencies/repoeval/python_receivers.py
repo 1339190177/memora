@@ -1,13 +1,12 @@
 """Resolve a Python completion receiver from its visible syntax and local bindings."""
 
 import ast
-from collections import defaultdict
 from dataclasses import dataclass
 from io import StringIO
 import textwrap
 import tokenize
 
-from freeze import FUNCTION, SCOPES, binds_name, call_path, import_name, module_suffixes, relative_module, walk_scope
+from freeze import FUNCTION, SCOPES, binds_name, call_path, import_name, relative_module, walk_scope
 
 
 def receiver_expression(prefix):
@@ -79,19 +78,12 @@ class Receivers:
     def __init__(self, bank):
         self.bank = bank
         _ = bank.usages
-        self.modules = defaultdict(dict)
-        for path, tree in bank.trees.items():
-            for suffix in module_suffixes(path):
-                self.modules[suffix][path] = tree
 
-    def module(self, parts, relative):
-        candidates = self.modules.get(tuple(parts), {})
-        if relative:
-            base = "/".join(parts)
-            candidates = {path: tree for path, tree in candidates.items()
-                          if path in (base + ".py", base + "/__init__.py")}
+    def module(self, parts):
+        base = "/".join(parts)
+        candidates = [path for path in (base + ".py", base + "/__init__.py") if path in self.bank.trees]
         if len(candidates) == 1:
-            return Owner(*next(iter(candidates.items())))
+            return Owner(candidates[0], self.bank.trees[candidates[0]])
         return None
 
     @staticmethod
@@ -112,15 +104,15 @@ class Receivers:
             bound = (*absolute, *rest) if alias.asname else (absolute[0], *rest)
             if bound[:len(absolute)] != absolute:
                 return None
-            names, relative = bound, False
+            names = bound
         else:
             if node.level and node.level > path.count("/"):
                 return None
-            module, relative = relative_module(path, node.level, node.module)
+            module, _ = relative_module(path, node.level, node.module)
             names = (*module, alias.name, *rest)
         # A qualified name can denote a module or a class defined by its parent module.
-        module_owner = self.module(names, relative)
-        enclosing = self.module(names[:-1], relative) if len(names) > 1 else None
+        module_owner = self.module(names)
+        enclosing = self.module(names[:-1]) if len(names) > 1 else None
         class_owner = self.class_in(enclosing, names[-1]) if enclosing else None
         if module_owner and class_owner:
             return None
@@ -156,9 +148,14 @@ class Receivers:
             node, alias = hits[0]
             if isinstance(node, ast.arg):
                 expr = node.annotation
-                if expr is None or rest:
+                annotation = call_path(expr)
+                if not annotation or rest:
                     return None
-                # An annotation on a parameter evaluates in the defining scope.
+                defining_class = next((cls for cls in tree.body
+                                       if isinstance(cls, ast.ClassDef) and function in cls.body), None)
+                # Method annotations can see names in the defining class body.
+                if defining_class and self.scope_binding(defining_class, annotation[0]):
+                    return None
                 return self.type_of(path, tree, None, expr, function.lineno, resolving | {name})
             if node not in scope.body or node.lineno >= line:
                 return None
