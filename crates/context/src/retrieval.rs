@@ -150,6 +150,8 @@ pub struct Signals {
     pub vitality: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applicability: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub demotion: i32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -258,7 +260,7 @@ pub(crate) fn blend(
             OR id IN (SELECT id FROM brief_item) OR id IN (SELECT value FROM json_each(?5)))"
     );
     let mut exact =
-        db.prepare(&format!("{SCOPED} SELECT terms.rowid FROM terms JOIN scoped m ON m.id=terms.rowid WHERE terms MATCH ?3 AND (m.status='active' OR (?4 AND m.status='pending')) ORDER BY bm25(terms),terms.rowid DESC"))?;
+        db.prepare(&format!("{SCOPED} SELECT terms.rowid FROM terms JOIN scoped m ON m.id=terms.rowid WHERE terms MATCH ?3 AND (m.status='active' OR (?4 AND m.status='pending')) ORDER BY bm25(terms), m.content, terms.rowid"))?;
     let order = exact
         .query_map(params![project, now, q, mixed], |r| r.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?
@@ -340,6 +342,15 @@ pub(crate) fn blend(
                     similarity: scores.get(&m.id).copied(),
                     lifecycle: (lifecycle != "fresh").then_some(lifecycle),
                     vitality: (vitality != "fresh").then_some(vitality),
+                    applicability: Some(if drift == "unchecked" {
+                        "unchecked".into()
+                    } else if drift == "current" {
+                        "current".into()
+                    } else if drift == "unverifiable" {
+                        "uncertain".into()
+                    } else {
+                        "stale".into()
+                    }),
                     drift: (drift != "current").then_some(drift),
                     demotion,
                     reasons,
@@ -348,7 +359,12 @@ pub(crate) fn blend(
             },
         ))
     }
-    hits.sort_by_key(|(score, m)| std::cmp::Reverse((*score, m.memory.id)));
+    hits.sort_by(|(left_score, left), (right_score, right)| {
+        right_score
+            .cmp(left_score)
+            .then_with(|| left.memory.content.cmp(&right.memory.content))
+            .then_with(|| right.memory.id.cmp(&left.memory.id))
+    });
     // Preserve offline fallback order. Promote each semantic hit only once.
     #[cfg(feature = "local-model")]
     if let Some(tail) = hits.get_mut(PRESERVED_LEADERS..)

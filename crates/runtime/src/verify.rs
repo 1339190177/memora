@@ -32,6 +32,8 @@ pub struct MemoryVerdict {
     pub id: i64,
     pub state: VerifyState,
     pub reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applicability: Option<memora_memory::MemoryApplicability>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -123,6 +125,7 @@ fn verify_memory(service: &MemoraService, id: i64, now: i64) -> Result<MemoryVer
             id,
             state: VerifyState::Orphaned,
             reasons,
+            applicability: Some(crate::applicability::evaluate(service, id, now)?),
         });
     }
 
@@ -169,6 +172,7 @@ fn verify_memory(service: &MemoraService, id: i64, now: i64) -> Result<MemoryVer
                 id,
                 state: VerifyState::Orphaned,
                 reasons,
+                applicability: Some(crate::applicability::evaluate(service, id, now)?),
             });
         }
         let observed = service.explain(*observation, now)?;
@@ -185,10 +189,17 @@ fn verify_memory(service: &MemoraService, id: i64, now: i64) -> Result<MemoryVer
         }
     }
 
-    for locus in service.loci(id)? {
+    let loci = service.loci(id)?;
+    if loci.is_empty() {
+        reasons.push("applicability unchecked: no code locus was examined".into());
+    }
+    for locus in loci {
         let hint = detect_locus(service, &locus)?;
         if hint.kind == "file_missing" || hint.kind == "symbol_deleted" {
             orphaned = true;
+            reasons.push(format!("locus {} {}", locus.path, hint.kind));
+        } else if hint.kind == "unverifiable" {
+            unverifiable = true;
             reasons.push(format!("locus {} {}", locus.path, hint.kind));
         } else if hint.kind != "current" {
             stale = true;
@@ -209,7 +220,12 @@ fn verify_memory(service: &MemoraService, id: i64, now: i64) -> Result<MemoryVer
     } else {
         VerifyState::Orphaned
     };
-    Ok(MemoryVerdict { id, state, reasons })
+    Ok(MemoryVerdict {
+        id,
+        state,
+        reasons,
+        applicability: Some(crate::applicability::evaluate(service, id, now)?),
+    })
 }
 
 fn evidence_owner_content(

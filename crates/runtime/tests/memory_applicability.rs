@@ -1,0 +1,300 @@
+#![cfg(feature = "code")]
+use anyhow::Result;
+use memora_context::ContextRequest;
+use memora_memory::{Applicability, CodeLocus, Kind, Proposal, Review};
+use memora_runtime::MemoraService;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn init_repo(dir: &Path, source: &str) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.email", "memora@example.com"]);
+    git(dir, &["config", "user.name", "Memora"]);
+    fs::write(dir.join("retry.rs"), source).unwrap();
+    git(dir, &["add", "retry.rs"]);
+    git(dir, &["commit", "-qm", "init"]);
+}
+
+fn proposal(content: &str) -> Proposal {
+    Proposal {
+        kind: Kind::Decision,
+        content: content.into(),
+        topic: None,
+        valid_until: None,
+        replaces: None,
+    }
+}
+
+fn approve(service: &mut MemoraService, content: &str, now: i64) -> Result<i64> {
+    let id = service.propose("local", proposal(content), now)?;
+    service.review(id, Review::Approve, "local", now + 1)?;
+    Ok(id)
+}
+
+fn bind_retry(service: &MemoraService, id: i64) -> Result<()> {
+    service.engine().code_index().refresh()?;
+    service.bind_locus(
+        id,
+        &CodeLocus {
+            path: "retry.rs".into(),
+            symbol_name: "retry".into(),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn stale_code_advice_is_withheld_from_default_recall() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(
+        dir.path(),
+        "fn retry() {\n    1;\n}\nfn other() {\n    2;\n}\n",
+    );
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(
+        &mut service,
+        "Keep retry bounded after the payment timeout",
+        10,
+    )?;
+    bind_retry(&service, id)?;
+    let before = service.recall(
+        &ContextRequest::new("retry bounded payment timeout", 4096),
+        12,
+    )?;
+    assert!(before.selected.contains(&id), "{before:?}");
+    assert!(
+        before
+            .applicability
+            .iter()
+            .any(|item| item.id == id && item.applicability == Applicability::Current),
+        "{before:?}"
+    );
+
+    fs::write(
+        dir.path().join("retry.rs"),
+        "fn retry() {\n    99;\n}\nfn other() {\n    2;\n}\n",
+    )?;
+    let after = service.recall(
+        &ContextRequest::new("retry bounded payment timeout", 4096),
+        13,
+    )?;
+    assert!(!after.selected.contains(&id), "{after:?}");
+    assert!(after.withheld.contains(&id), "{after:?}");
+    assert!(
+        after
+            .applicability
+            .iter()
+            .any(|item| item.id == id && item.applicability == Applicability::Stale),
+        "{after:?}"
+    );
+    let explained = service.explain(id, 13)?;
+    assert_eq!(
+        explained.applicability.unwrap().applicability,
+        Applicability::Stale
+    );
+    let verified = service.verify("local", 13)?;
+    assert!(
+        verified.memories.iter().any(|item| item.id == id
+            && item
+                .applicability
+                .as_ref()
+                .is_some_and(|row| row.applicability == Applicability::Stale)),
+        "{verified:?}"
+    );
+    let hook = service.hook_pre_edit(
+        r#"{"tool_input":{"file_path":"retry.rs"},"symbol":"retry"}"#,
+        14,
+    );
+    assert!(
+        !hook.text.contains("retry bounded"),
+        "stale hook injection: {}",
+        hook.text
+    );
+    Ok(())
+}
+
+#[test]
+fn uncommitted_symbol_edit_is_treated_as_stale() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path(), "fn retry() {\n    1;\n}\n");
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(&mut service, "Keep retry bounded in dirty trees", 10)?;
+    bind_retry(&service, id)?;
+    fs::write(dir.path().join("retry.rs"), "fn retry() {\n    7;\n}\n")?;
+    let recalled = service.recall(&ContextRequest::new("retry bounded dirty", 4096), 12)?;
+    assert!(!recalled.selected.contains(&id), "{recalled:?}");
+    assert!(recalled.withheld.contains(&id), "{recalled:?}");
+    Ok(())
+}
+
+#[test]
+fn comment_whitespace_and_unrelated_edits_keep_symbol_current() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(
+        dir.path(),
+        "fn retry() {\n    1;\n}\nfn other() {\n    2;\n}\n",
+    );
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(&mut service, "Keep retry bounded across formatting", 10)?;
+    bind_retry(&service, id)?;
+
+    fs::write(
+        dir.path().join("retry.rs"),
+        "fn retry() {\n    1; // comment only\n}\nfn other() {\n    2;\n}\n",
+    )?;
+    let comments = service.recall(&ContextRequest::new("retry bounded formatting", 4096), 12)?;
+    assert!(comments.selected.contains(&id), "{comments:?}");
+    assert!(!comments.withheld.contains(&id), "{comments:?}");
+
+    fs::write(
+        dir.path().join("retry.rs"),
+        "fn retry() {\n        1;\n}\nfn other() {\n    2;\n}\n",
+    )?;
+    let whitespace = service.recall(&ContextRequest::new("retry bounded formatting", 4096), 13)?;
+    assert!(whitespace.selected.contains(&id), "{whitespace:?}");
+
+    fs::write(
+        dir.path().join("retry.rs"),
+        "fn retry() {\n    1;\n}\nfn other() {\n    42;\n}\n",
+    )?;
+    let unrelated = service.recall(&ContextRequest::new("retry bounded formatting", 4096), 14)?;
+    assert!(unrelated.selected.contains(&id), "{unrelated:?}");
+    assert!(
+        unrelated
+            .applicability
+            .iter()
+            .any(|item| item.id == id && item.applicability == Applicability::Current),
+        "{unrelated:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unanchored_memories_report_unchecked_applicability() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(
+        &mut service,
+        "Keep retries bounded without a code anchor",
+        10,
+    )?;
+    let recalled = service.recall(&ContextRequest::new("retries bounded anchor", 4096), 12)?;
+    assert!(recalled.selected.contains(&id), "{recalled:?}");
+    let row = recalled
+        .applicability
+        .iter()
+        .find(|item| item.id == id)
+        .expect("applicability row");
+    assert_eq!(row.applicability, Applicability::Unchecked, "{row:?}");
+    assert_eq!(row.review_state, "active");
+    assert!(row.reason.contains("no code locus"), "{row:?}");
+    let explained = service.explain(id, 12)?;
+    assert_eq!(
+        explained.applicability.unwrap().applicability,
+        Applicability::Unchecked
+    );
+    let lifecycle = service.lifecycle_status(Some(id), 12)?;
+    assert_eq!(lifecycle.memories[0].drift, "unchecked", "{lifecycle:?}");
+    Ok(())
+}
+
+#[test]
+fn irrelevant_queries_abstain_from_memory_selection() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(&mut service, "Keep retry bounded during checkout", 10)?;
+    let recalled = service.recall(
+        &ContextRequest::new("xylophone zebra quantum teapot", 4096),
+        12,
+    )?;
+    assert!(
+        recalled.selected.is_empty(),
+        "irrelevant query selected {id}: {recalled:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn revoke_then_rescan_does_not_restore_active_recall() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("AGENTS.md"),
+        "Keep retry bounded after revoke.\n",
+    )?;
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    service.scan(dir.path(), false, 1)?;
+    let id = service.search(Some("retry"), None, 1, 1)?[0].id;
+    service.review(id, Review::Approve, "local", 2)?;
+    assert_eq!(
+        service
+            .recall(&ContextRequest::new("retry bounded revoke", 4096), 3)?
+            .selected,
+        [id]
+    );
+    service.review(id, Review::Revoke, "local", 4)?;
+    service.scan(dir.path(), false, 5)?;
+    let recalled = service.recall(&ContextRequest::new("retry bounded revoke", 4096), 6)?;
+    assert!(
+        recalled.selected.is_empty(),
+        "revoked memory returned after rescan: {recalled:?}"
+    );
+    let state: String =
+        service
+            .connection()
+            .query_row("SELECT state FROM memory WHERE id=?", [id], |row| {
+                row.get(0)
+            })?;
+    assert_eq!(state, "revoked");
+    Ok(())
+}
+
+#[test]
+fn equal_scores_break_ties_by_id_regardless_of_insert_order() -> Result<()> {
+    let first_dir = tempfile::tempdir()?;
+    let second_dir = tempfile::tempdir()?;
+    let order_a = recall_tied_ids(first_dir.path(), false)?;
+    let order_b = recall_tied_ids(second_dir.path(), true)?;
+    assert_eq!(order_a.len(), 2, "{order_a:?}");
+    assert_eq!(order_a, order_b, "tie break depended on insertion order");
+    Ok(())
+}
+
+fn recall_tied_ids(root: &Path, reverse: bool) -> Result<Vec<String>> {
+    let mut service = MemoraService::open(":memory:", root)?;
+    let texts = [
+        "Keep retry bounded for deterministic ranking.",
+        "Keep retry bounded for deterministic ranking!",
+    ];
+    if reverse {
+        approve(&mut service, texts[1], 10)?;
+        approve(&mut service, texts[0], 12)?;
+    } else {
+        approve(&mut service, texts[0], 10)?;
+        approve(&mut service, texts[1], 12)?;
+    }
+    let recalled = service.recall(
+        &ContextRequest::new("retry bounded deterministic ranking", 4096),
+        14,
+    )?;
+    let mut contents = Vec::new();
+    for id in recalled.selected {
+        contents.push(service.explain(id, 14)?.memory.content);
+    }
+    Ok(contents)
+}

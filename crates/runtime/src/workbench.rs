@@ -1008,9 +1008,9 @@ mod tests {
             )?
         );
         assert_eq!(result["actual"]["selected"], json!([ids[0]]));
-        assert_eq!(result["preview"]["selected"], json!([ids[1], ids[0]]));
+        assert_eq!(result["preview"]["selected"], json!([ids[0], ids[1]]));
         let small = handle(&mut db, experiment(1), 3)?;
-        assert_eq!(small["preview"]["over_budget"], json!([ids[1], ids[0]]));
+        assert_eq!(small["preview"]["over_budget"], json!([ids[0], ids[1]]));
         assert_eq!(db.explain(ids[1], 3)?.memory.state, State::Pending);
         Ok(())
     }

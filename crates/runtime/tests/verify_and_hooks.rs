@@ -89,6 +89,11 @@ fn verify_covers_four_states_integrity_and_audit() -> Result<()> {
 fn hooks_are_silent_budgeted_and_never_fail() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "fn retry_payment() {\n    let _ = 1;\n}\n",
+    )?;
     let mut service = MemoraService::open(":memory:", &root)?;
     let empty = service.hook_pre_edit("", 1);
     assert!(empty.text.is_empty());

@@ -75,9 +75,37 @@ fn drift_states_are_distinguished() -> Result<()> {
 
     fs::write(
         tmp.path().join("lib.rs"),
+        "fn keep() {\n    1; // still keep\n}\nfn travel() {\n    2;\n}\n",
+    )?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &current)?.kind,
+        DriftKind::Current,
+        "comment-only edits must not stale a symbol locus"
+    );
+
+    fs::write(
+        tmp.path().join("lib.rs"),
+        "fn keep() {\n    1;\n}\n\nfn travel() {\n    2;\n}\n",
+    )?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &current)?.kind,
+        DriftKind::Current,
+        "whitespace-only edits must not stale a symbol locus"
+    );
+
+    fs::write(
+        tmp.path().join("lib.rs"),
         "fn keep() {\n    1;\n}\nfn travel() {\n    3;\n}\n",
     )?;
     CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &current)?.kind,
+        DriftKind::Current,
+        "unrelated function edits must not stale a symbol locus"
+    );
+
     let body = locus(&project, &db, "travel")?;
     let mut stale_body = body.clone();
     stale_body.body_hash = "old-body".into();

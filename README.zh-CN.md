@@ -325,7 +325,7 @@ memora --project . inbox --limit 5
 ```
 
 - `discover` 列出来源，可能读取首行确认归属。`scan --archives` 额外读取 Codex 归档与压缩文件。`watch --seconds 60` 在前台轮询，退出即停止。
-- `search` 是个人历史检索，包含待审和历史版本。`search --active` 与 `recall` 只取当前已批准项。`explain ID` 在本地展示原始路径、位置、审计及版本关系。
+- `search` 是个人历史检索，包含待审和历史版本。`search --active` 与 `recall` 只取当前已批准项。默认召回会扣留代码锚点已过期的已批准记忆，并分别报告审核状态与适用性（`current` / `uncertain` / `stale` / `unchecked`）。无代码位点的记忆标为 `unchecked`。`explain ID` 在本地展示原始路径、位置、审计、版本关系及适用性原因。
 - 在 **资料库 → 历史会话** 或 `sessions` 查看本项目已导入的消息。把示例中的 42 换成搜索结果的 `occurrence`，即可核对相邻消息和会话末尾。重复文本可以分别定位。`embed --history` 可启用本机语义检索。历史搜索仅在本地开放。
 - `recall` 可重复传入 `--file` 和 `--symbol` 匹配记忆正文中的完整路径与标识符。命令不会读取指定文件。`--trace` 解释命中原因、排名及字节预算。
 - `distill "结论" ID1 ID2` 从导入记录创建摘要。`store "结论" --kind decision --topic storage.engine` 提交独立候选，`--replaces ID` 指明替代目标。`--valid-until` 使用 Unix 秒。

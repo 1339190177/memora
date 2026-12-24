@@ -9,7 +9,8 @@ pub use memora_context::{
 pub use memora_handoff as handoff;
 pub use memora_knowledge as knowledge;
 pub use memora_memory::{
-    CodeLocus, Inventory, MemoryStore, Scan, Source, domain::*, passage::Passage,
+    Applicability, CodeLocus, Inventory, MemoryApplicability, MemoryStore, Scan, Source, domain::*,
+    passage::Passage,
 };
 #[cfg(feature = "local-model")]
 pub use memora_memory::{embedding, reflection};

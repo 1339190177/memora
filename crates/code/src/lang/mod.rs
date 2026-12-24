@@ -500,37 +500,98 @@ pub fn docs_before<'a>(node: Node, src: &'a str) -> &'a str {
 
 pub fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (String, String) {
     let signature = declaration(node, src);
-    let start = node.start_byte();
-    let mut ranges = Vec::new();
-    if text(name_node, src) == name {
-        ranges.push((name_node.start_byte(), name_node.end_byte()));
-    }
-    let mut stack = vec![node];
-    while let Some(current) = stack.pop() {
-        if let Some(target) = call_target_ident(current)
-            && text(target, src) == name
-        {
-            ranges.push((target.start_byte(), target.end_byte()));
-        }
-        let mut cursor = current.walk();
-        for child in current.children(&mut cursor) {
-            stack.push(child);
-        }
-    }
-    ranges.sort_unstable();
-    ranges.dedup();
-    let mut masked = text(node, src).to_owned();
-    for (from, to) in ranges.into_iter().rev() {
-        let rel_from = from.saturating_sub(start);
-        let rel_to = to.saturating_sub(start);
-        if rel_to <= masked.len() && masked.get(rel_from..rel_to) == Some(name) {
-            masked.replace_range(rel_from..rel_to, "\u{1e}");
-        }
-    }
     (
         signature,
-        blake3::hash(masked.as_bytes()).to_hex().to_string(),
+        symbol_body_hash(node, src, name, Some(name_node)),
     )
+}
+
+/// Hash a symbol body after dropping comments and insignificant whitespace.
+/// String and character literals keep their original contents so a real body
+/// edit still changes the digest. The declaration name and recursive call
+/// targets are masked so a rename with the same body stays comparable.
+pub fn symbol_body_hash(node: Node, src: &str, name: &str, name_node: Option<Node>) -> String {
+    let mut tokens = Vec::new();
+    collect_body_tokens(node, src, name, name_node, &mut tokens);
+    blake3::hash(tokens.join(" ").as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+fn is_comment_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "comment"
+            | "line_comment"
+            | "block_comment"
+            | "multiline_comment"
+            | "doc_comment"
+            | "hash_comment"
+            | "shebang"
+    )
+}
+
+fn is_literal_kind(kind: &str) -> bool {
+    kind.contains("string")
+        || kind.contains("char_literal")
+        || matches!(
+            kind,
+            "interpreted_string_literal"
+                | "raw_string_literal"
+                | "rune_literal"
+                | "char"
+                | "character"
+        )
+}
+
+fn collect_body_tokens(
+    node: Node,
+    src: &str,
+    name: &str,
+    name_node: Option<Node>,
+    out: &mut Vec<String>,
+) {
+    if is_comment_kind(node.kind()) {
+        return;
+    }
+    if is_literal_kind(node.kind()) {
+        let text = text(node, src);
+        if !text.is_empty() {
+            out.push(text.to_owned());
+        }
+        return;
+    }
+    if node.child_count() == 0 {
+        let token = text(node, src);
+        if token.is_empty() {
+            return;
+        }
+        let mask_decl =
+            name_node.is_some_and(|declared| declared.id() == node.id()) && token == name;
+        if mask_decl {
+            out.push("\u{1e}".into());
+        } else {
+            out.push(token.to_owned());
+        }
+        return;
+    }
+    if let Some(target) = call_target_ident(node)
+        && text(target, src) == name
+    {
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.id() == target.id() {
+                out.push("\u{1e}".into());
+            } else {
+                collect_body_tokens(child, src, name, name_node, out);
+            }
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_body_tokens(child, src, name, name_node, out);
+    }
 }
 
 pub(crate) fn call_target_ident(node: Node) -> Option<Node> {

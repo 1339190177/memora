@@ -152,6 +152,8 @@ pub struct Explanation {
     pub current_topic_owner: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<crate::LifecycleSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applicability: Option<crate::MemoryApplicability>,
 }
 // FTS unicode61 treats unspaced Chinese as one token. Index each Han character
 // separately and use a phrase on lookup so adjacent characters stay adjacent.

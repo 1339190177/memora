@@ -1772,7 +1772,7 @@ impl Server {
     #[tool(
         name = "memory.recall",
         annotations(read_only_hint = true),
-        description = "Before changing behavior, describe the goal and constraints to recall current approved project decisions. Optionally provide relative files and exact symbols separately. Use memory.search for known words and memory.explain for a selected ID. An empty result is not proof that no rule exists. No transcripts are returned. Budget is in UTF-8 bytes."
+        description = "Before changing behavior, describe the goal and constraints to recall current approved project decisions. Optionally provide relative files and exact symbols separately. Use memory.search for known words and memory.explain for a selected ID. Default results withhold approved memories whose source anchors are stale; inspect applicability, withheld, explain, or verify for the reason. Unanchored memories are unchecked. An empty result is not proof that no rule exists. No transcripts are returned. Budget is in UTF-8 bytes."
     )]
     fn recall(&self, Parameters(p): Parameters<Recall>) -> Reply {
         let mut request = crate::ContextRequest::new(p.task, p.budget.unwrap_or(4096).min(32768));

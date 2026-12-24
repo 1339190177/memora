@@ -1645,12 +1645,29 @@ fn demoted_approved_passage_is_not_reintroduced_by_task_providers() -> Result<()
             && item.reasons.iter().any(|reason| reason.contains("missing"))),
         "{roomy:?}"
     );
-    // Demotion is a ranking penalty, not a revocation: the roomy response
-    // may still include it, but competition can then displace it at 4 KiB.
-    assert!(roomy.selected.contains(&old), "{roomy:?}");
+    // Stale code-bound memories stay approved and inspectable, but default
+    // recall withholds them instead of injecting outdated advice.
+    assert!(!roomy.selected.contains(&old), "{roomy:?}");
+    assert!(roomy.withheld.contains(&old), "{roomy:?}");
+    assert!(
+        roomy.applicability.iter().any(|item| item.id == old
+            && item.applicability == memora::Applicability::Stale
+            && item.review_state == "active"),
+        "{roomy:?}"
+    );
+    let explained = db.explain(old, 5)?;
+    assert_eq!(explained.memory.state, memora::State::Active);
+    assert_eq!(
+        explained
+            .applicability
+            .as_ref()
+            .map(|item| item.applicability),
+        Some(memora::Applicability::Stale),
+        "{explained:?}"
+    );
     let tight = db.recall(&memora::ContextRequest::new(query, 4096), 6)?;
     assert!(
-        tight.over_budget.contains(&old) && !tight.selected.contains(&old),
+        !tight.selected.contains(&old) && tight.withheld.contains(&old),
         "{tight:?}"
     );
     let after = fetch(7)?;

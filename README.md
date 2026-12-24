@@ -65,7 +65,7 @@ Memora stores project rules and coding sessions in local SQLite. Only approved m
 
 1. **Import** rules and supported local sessions with `discover` and `scan`.
 2. **Review** the imported evidence in the workbench or CLI. Approve, reject, revoke or reopen records. Distilled summaries and model-generated proposals remain pending until you decide.
-3. **Recall** approved context through `memory.recall` or the CLI. Pending, rejected, revoked, superseded and expired records are excluded.
+3. **Recall** approved context through `memory.recall` or the CLI. Pending, rejected, revoked, superseded and expired records are excluded. Review state stays separate from working-tree applicability: default recall withholds approved memories whose code anchors are stale, and reports `current`, `uncertain`, `stale`, or `unchecked` for each delivered or withheld record.
 
 ```mermaid
 flowchart LR
@@ -235,7 +235,7 @@ The server does not scan or approve records. The available operations include th
 | --- | --- |
 | `code.task`, `code.read` | With `--code`, gather task evidence within a token or byte budget and read verified source ranges |
 | `memory.search`, `memory.list` | Read approved memories for the bound project |
-| `memory.recall` | Assemble approved context within a UTF-8 byte budget, with optional code-locus drift hints |
+| `memory.recall` | Assemble approved context within a UTF-8 byte budget, with applicability, withheld stale anchors, and optional drift hints |
 | `memory.lifecycle`, `memory.lifecycle_sweep` | Inspect confirmed-memory health and queue drifted or stale records for review without deleting them |
 | `memory.anchored`, `graph.anchored` | List approved memories and decisions anchored to a file path or symbol |
 | `memory.verify` | Check evidence hashes, code loci and store integrity without changing review state |

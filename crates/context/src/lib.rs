@@ -9,6 +9,7 @@ pub mod retrieval;
 pub mod session;
 use anyhow::{Result, ensure};
 pub use context::{Context, MemoryExcerpt, RecallDemotion};
+pub use memora_memory::{Applicability, CheckedLocus, MemoryApplicability};
 use memora_memory::{Memory, State};
 pub use pack::{ContextPack, MemoryProvenance, PackRequest};
 use rusqlite::Connection;
@@ -52,6 +53,7 @@ pub enum Outcome {
     OverBudget,
     RankLimit,
     BelowThreshold,
+    Withheld,
 }
 
 #[derive(Serialize)]
@@ -116,7 +118,20 @@ impl<'a> ContextEngine<'a> {
     }
     pub fn inspect(&self, q: &ContextRequest, now: i64) -> Result<RecallTrace> {
         let mut scoring = Scoring::load(self, q, now, false)?;
-        Ok(self.active(q, now, &mut scoring)?.0)
+        Ok(self.active(q, now, &mut scoring, &[])?.0)
+    }
+
+    /// Rank as usual, then pack only memories whose IDs are not in `exclude`.
+    /// Used by the runtime to withhold stale code-bound records from delivery
+    /// while still listing them as inspect candidates.
+    pub fn inspect_excluding(
+        &self,
+        q: &ContextRequest,
+        now: i64,
+        exclude: &[i64],
+    ) -> Result<RecallTrace> {
+        let mut scoring = Scoring::load(self, q, now, false)?;
+        Ok(self.active(q, now, &mut scoring, exclude)?.0)
     }
 
     /// Return the exact approved records used to select passages. A caller
@@ -128,7 +143,7 @@ impl<'a> ContextEngine<'a> {
         now: i64,
     ) -> Result<(Context, Vec<Memory>)> {
         let mut scoring = Scoring::load(self, q, now, false)?;
-        let (trace, mut eligible) = self.active(q, now, &mut scoring)?;
+        let (trace, mut eligible) = self.active(q, now, &mut scoring, &[])?;
         eligible.retain(|memory| trace.context.selected.contains(&memory.id));
         Ok((trace.context, eligible))
     }
@@ -136,7 +151,7 @@ impl<'a> ContextEngine<'a> {
     /// Compute the real projection first. A trial cannot take a slot from it.
     pub fn simulate(&self, q: &ContextRequest, trial: &[i64], now: i64) -> Result<Inspection> {
         let mut scoring = Scoring::load(self, q, now, true)?;
-        let (actual, mut results) = self.active(q, now, &mut scoring)?;
+        let (actual, mut results) = self.active(q, now, &mut scoring, &[])?;
         let mixed: Vec<_> = retrieval::blend(self.db, self.project, q, now, true, &scoring.scores)?
             .into_iter()
             .map(|r| r.memory)
@@ -191,6 +206,7 @@ impl<'a> ContextEngine<'a> {
         q: &ContextRequest,
         now: i64,
         scoring: &mut Scoring,
+        exclude: &[i64],
     ) -> Result<(RecallTrace, Vec<Memory>)> {
         let scores = scoring.active.as_ref().unwrap_or(&scoring.scores);
         let ranked = retrieval::blend(self.db, self.project, q, now, false, scores)?;
@@ -224,12 +240,19 @@ impl<'a> ContextEngine<'a> {
         };
         #[cfg(not(feature = "local-model"))]
         let (mode, eligible) = (RetrievalMode::Lexical, hits);
-        let context = Context::bounded(&eligible, q.budget, q.limit, &scoring.passages, q);
+        let deliverable: Vec<_> = eligible
+            .iter()
+            .filter(|memory| !exclude.contains(&memory.id))
+            .cloned()
+            .collect();
+        let context = Context::bounded(&deliverable, q.budget, q.limit, &scoring.passages, q);
         let candidates = signals
             .into_iter()
             .map(|(id, bytes, signals)| {
                 let relevance = scoring.relevance(id);
-                let outcome = if context.selected.contains(&id) {
+                let outcome = if exclude.contains(&id) {
+                    Outcome::Withheld
+                } else if context.selected.contains(&id) {
                     Outcome::Selected
                 } else if context.over_budget.contains(&id) {
                     Outcome::OverBudget

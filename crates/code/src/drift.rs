@@ -16,6 +16,7 @@ pub enum DriftKind {
     SymbolMoved,
     SignatureChanged,
     BodyChanged,
+    Unverifiable,
 }
 
 impl DriftKind {
@@ -28,6 +29,7 @@ impl DriftKind {
             Self::SymbolMoved => "symbol_moved",
             Self::SignatureChanged => "signature_changed",
             Self::BodyChanged => "body_changed",
+            Self::Unverifiable => "unverifiable",
         }
     }
 }
@@ -252,9 +254,13 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
 
     if !locus.symbol_name.is_empty() || !locus.stable_id.is_empty() {
         if symbols.is_empty() {
-            if !locus.file_digest.is_empty() && !digest_matches(&locus.file_digest, &live_digest) {
-                hint.kind = DriftKind::BodyChanged;
-            }
+            hint.kind = if !locus.file_digest.is_empty()
+                && digest_matches(&locus.file_digest, &live_digest)
+            {
+                DriftKind::Current
+            } else {
+                DriftKind::Unverifiable
+            };
             return Ok(hint);
         }
         hint.kind = DriftKind::SymbolDeleted;
@@ -289,7 +295,15 @@ fn classify_match(
         hint.kind = DriftKind::BodyChanged;
         return hint;
     }
-    if !locus.file_digest.is_empty() && !digest_matches(&locus.file_digest, live_digest) {
+    // When a stored signature or normalized body hash is present, ignore the
+    // file digest so comments, whitespace, and unrelated symbols in the same
+    // file do not look like a body change. Knowledge nodes and older loci
+    // without those hashes still fall back to the file digest.
+    let checked_symbol_body = !locus.body_hash.is_empty() || !locus.signature.is_empty();
+    if !checked_symbol_body
+        && !locus.file_digest.is_empty()
+        && !digest_matches(&locus.file_digest, live_digest)
+    {
         hint.kind = DriftKind::BodyChanged;
         return hint;
     }

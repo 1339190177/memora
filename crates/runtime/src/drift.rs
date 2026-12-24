@@ -207,6 +207,10 @@ fn file_only(project: &str, locus: &CodeLocus) -> DriftHintView {
             let digest = format!("v8:{}", blake3::hash(&bytes).to_hex());
             if digest_matches(&digest, &locus.file_digest) {
                 "current"
+            } else if !locus.stable_id.is_empty() || !locus.symbol_name.is_empty() {
+                // Without a parser this build cannot tell a symbol edit from a
+                // comment or unrelated function change in the same file.
+                "unverifiable"
             } else {
                 "body_changed"
             }

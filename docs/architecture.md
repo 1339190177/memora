@@ -119,7 +119,7 @@ flowchart TD
 
 ### 记忆生命周期闭环
 
-已确认记忆的健康度由三部分确定性合成：`memory_vitality` 的召回回执（最近一次送达与从未使用的陈旧程度）、`memory_locus` 相对当前代码的漂移（文件或符号缺失、重命名、移动、正文或签名变化），以及整理 / 替代 / 同位点冲突信号。健康度写入 `memory_lifecycle`，召回排序按固定权重降低陈旧或漂移记录，但仍保留可解释信号。`inspect`、`memory.explain` 与召回结果中的 `demotions` 会带上 demotion 数值和原因。`memora lifecycle sweep`、MCP `memory.lifecycle_sweep`、本机 `consolidate` 以及工作台空闲 `tick` 会把漂移或严重陈旧的已确认记忆送入 `memory_lifecycle_review` 复查队列，附带原因和证据；重复扫描复用同一指纹，不删除已确认记录。位点重新绑定、再次送达或审核通过后，已恢复的记录会关闭对应复查项。`memora lifecycle status` 与 MCP `memory.lifecycle` 可检查当前健康度和待审项。
+已确认记忆的健康度由三部分确定性合成：`memory_vitality` 的召回回执（最近一次送达与从未使用的陈旧程度）、`memory_locus` 相对当前代码的漂移（文件或符号缺失、重命名、移动、正文或签名变化），以及整理 / 替代 / 同位点冲突信号。健康度写入 `memory_lifecycle`。vitality 陈旧仍只降低排序；代码位点相对当前工作树 stale 时，默认召回扣留该记录，同时保留 demotion 与适用性说明。`inspect`、`memory.explain` 与召回结果中的 `demotions` 会带上 demotion 数值和原因。`memora lifecycle sweep`、MCP `memory.lifecycle_sweep`、本机 `consolidate` 以及工作台空闲 `tick` 会把漂移或严重陈旧的已确认记忆送入 `memory_lifecycle_review` 复查队列，附带原因和证据；重复扫描复用同一指纹，不删除已确认记录。位点重新绑定、再次送达或审核通过后，已恢复的记录会关闭对应复查项。`memora lifecycle status` 与 MCP `memory.lifecycle` 可检查当前健康度和待审项。
 
 ### 模式提炼与证据链
 
@@ -169,7 +169,7 @@ Memora 把一次工作记成 SQLite 证据图：intent / prompt → session → 
 
 `ContextRequest` 接受任务、UTF-8 字节预算、可选条数上限、文件路径和符号。路径与标识符在记忆正文中按完整词匹配，区分大小写。它们作为额外排序信号，也会随任务交给已启用的本机模型。引擎不打开指定文件，也不解析仓库代码。每次最多传入 64 个提示，每个最多 1,024 字节。
 
-`recall` 只返回选中的有效记忆、超出预算的 ID 和实际字节数，并在记录被生命周期规则降权时附上 `demotions` 原因。`inspect` 额外返回候选的词项排名、重合词数、文件和符号命中、模型分数、生命周期降权原因及取舍原因。`simulate` 先计算真实结果，随后单独试算勾选的待审候选。评分只在单次请求内复用。MCP 不暴露试算和原始候选列表。
+`recall` 返回选中的有效记忆、超出预算的 ID 和实际字节数，并为入选与扣留记录附上 `applicability`。代码证据已 stale 的记录进入 `withheld`，不进入默认 `selected`。生命周期降权仍通过 `demotions` 解释。`inspect` 额外返回候选的词项排名、重合词数、文件和符号命中、模型分数、生命周期降权原因及取舍原因。`simulate` 先计算真实结果，随后单独试算勾选的待审候选。评分只在单次请求内复用。MCP 不暴露试算和原始候选列表。
 
 ### 历史会话
 
@@ -291,7 +291,7 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 | audit | 提议、批准、拒绝、撤回、替代事件及执行者和记录时间 |
 | terms | FTS5 派生索引。清空后可以由正文重建 |
 
-`Kind` 分为 episodic、semantic、procedural、decision、preference、constraint、closed_negative。`closed_negative` 记录已否决方案及重新考虑条件。会话用有限关键词分类，原始文本仍需审核。相同项目、来源类别、正文与属性的提议按指纹复用 ID，多条证据独立保存。相近表达和不同条件不能靠字面去重解决。记忆可绑定可选代码位点（路径、`stable_id`、符号名、`body_hash`、文件摘要）。`memory.recall` 与 `knowledge.recall` 只把位点漂移作为结构化提示返回，不改审核状态。`memora verify` 把证据锚点分成 `verified`、`stale`、`orphaned`、`unverifiable_here`，并做存储完整性核对后写入 audit。提炼写入的 `session:` 与 `symbol:` 引用必须能在检查点切片、来源证据、代码索引或位点表中解析，不能只因字符串非空就通过。`memora hook pre-edit` 与 `memora hook post-failure` 只返回已批准记忆，空结果保持沉默，失败也以 0 退出。
+`Kind` 分为 episodic、semantic、procedural、decision、preference、constraint、closed_negative。`closed_negative` 记录已否决方案及重新考虑条件。会话用有限关键词分类，原始文本仍需审核。相同项目、来源类别、正文与属性的提议按指纹复用 ID，多条证据独立保存。相近表达和不同条件不能靠字面去重解决。记忆可绑定可选代码位点（路径、`stable_id`、符号名、`body_hash`、文件摘要）。审核状态与当前工作树适用性分开报告：召回结果带 `applicability`（`current`、`uncertain`、`stale`、`unchecked`）、核过的位点与未核原因。无位点记忆标 `unchecked`，不能当成代码核验过的 `current`。符号位点按签名和去掉注释、空白后的正文判断漂移；同文件注释、空白或无关函数改动不会把该符号标成 stale。默认 `memory.recall` 与 hook 注入会扣留 stale 的代码绑定记忆，但不改审核状态；`explain`、`verify`、`inspect` 的 `withheld` 与生命周期元数据仍可查看原因。`knowledge.recall` 继续把位点漂移作为结构化提示返回。`memora verify` 把证据锚点分成 `verified`、`stale`、`orphaned`、`unverifiable_here`，并做存储完整性核对后写入 audit。提炼写入的 `session:` 与 `symbol:` 引用必须能在检查点切片、来源证据、代码索引或位点表中解析，不能只因字符串非空就通过。`memora hook pre-edit` 与 `memora hook post-failure` 只返回已批准记忆，空结果保持沉默，失败也以 0 退出。
 
 - 扫描或写入产生 pending。人可以拒绝、直接批准，或用 distill 写一个新的候选。审核发生在本机工作台或 CLI。
 - 一个主题表达一个可替代属性。已存在 active 值时，必须指向当前 ID。批准替代项的事务同时关闭旧项有效期并激活新项。审核旧提案时再次核对当前版本。无 topic 的自然语言冲突仍靠人判断。
@@ -306,7 +306,7 @@ macOS 主进程请求 Metal 卸载。在至少 8 个 CPU 核心的 Apple Silicon
 |---|---|---|
 | memory.list | limit | 已批准的当前记录，最多 50 条 |
 | memory.search | query、limit | 按 BM25 排序的当前记录 |
-| memory.recall | task，可选 budget、files、symbols | text、selected、over_budget、bytes，以及可选 drift 提示与 demotions 原因 |
+| memory.recall | task，可选 budget、files、symbols | text、selected、over_budget、bytes，以及 applicability、withheld、drift 提示与 demotions 原因 |
 | memory.lifecycle | 可选 id | 已确认记忆的生命周期健康度、漂移、vitality 与待审复查项 |
 | memory.lifecycle_sweep | 无 | 把漂移或严重陈旧的已确认记忆送入复查队列，不删除记录 |
 | memory.verify | 无 | 四态核验计数、逐条结论与存储完整性 |

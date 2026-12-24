@@ -1,4 +1,5 @@
 //! Project-scoped storage, import, review and optional local indexing. No UI or agent runtime.
+pub mod applicability;
 mod collect;
 pub mod domain;
 pub mod knowledge_read;
@@ -8,6 +9,7 @@ pub mod passage;
 pub mod store;
 mod strength;
 mod vitality;
+pub use applicability::{Applicability, CheckedLocus, MemoryApplicability};
 pub use collect::{Inventory, Scan, Source, extract_evidence_text};
 pub use domain::*;
 pub use knowledge_read::KnowledgeMemory;

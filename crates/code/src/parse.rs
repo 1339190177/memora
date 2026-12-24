@@ -973,44 +973,14 @@ pub(crate) fn forwards_parameter(node: Node, src: &str) -> bool {
 
 fn fingerprint(node: Node, src: &str, name: &str) -> (String, String) {
     let signature = declaration(node, src);
-    let start = node.start_byte();
-    let mut ranges = Vec::new();
-    if let Some(declared) = node.child_by_field_name("name").or_else(|| {
+    let name_node = node.child_by_field_name("name").or_else(|| {
         (node.kind() == "field_definition")
             .then(|| node.child_by_field_name("property"))
             .flatten()
-    }) && text(declared, src) == name
-    {
-        ranges.push((declared.start_byte(), declared.end_byte()));
-    }
-    let mut stack = vec![node];
-    while let Some(current) = stack.pop() {
-        if let Some(target) = call_target_ident(current)
-            && identifier_token(target.kind())
-            && text(target, src) == name
-        {
-            ranges.push((target.start_byte(), target.end_byte()));
-        }
-        let mut cursor = current.walk();
-        for child in current.children(&mut cursor) {
-            stack.push(child);
-        }
-    }
-    ranges.sort_unstable();
-    ranges.dedup();
-    let mut masked = text(node, src).to_owned();
-    for (from, to) in ranges.into_iter().rev() {
-        let rel_from = from.saturating_sub(start);
-        let rel_to = to.saturating_sub(start);
-        if rel_to <= masked.len() && masked.get(rel_from..rel_to) == Some(name) {
-            // A sentinel that cannot appear as a source identifier, so a body
-            // edit that replaces a self-call with `_` still changes the hash.
-            masked.replace_range(rel_from..rel_to, "\u{1e}");
-        }
-    }
+    });
     (
         signature,
-        blake3::hash(masked.as_bytes()).to_hex().to_string(),
+        lang::symbol_body_hash(node, src, name, name_node),
     )
 }
 

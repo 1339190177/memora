@@ -74,7 +74,7 @@ fn run_inner(service: &MemoraService, stdin: &str, now: i64, mode: Mode) -> anyh
     );
     request.files = files.clone();
     request.symbols = symbols.clone();
-    let context = service.engine().recall(&request, now)?;
+    let context = service.deliver(&request, now)?;
     let mut lines = Vec::new();
     let mut used = 0usize;
     for id in context.selected {
