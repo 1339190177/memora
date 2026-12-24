@@ -1,6 +1,6 @@
 import unittest
 
-from completion_preserve import coordinates, pack
+from completion_preserve import coordinates, nonblank_rows, pack
 from completion_usage import assemble
 
 
@@ -23,6 +23,10 @@ class PackTest(unittest.TestCase):
         self.assertEqual(body, assemble([], expected, cap)[0])
         self.assertEqual(points, set(coordinates(expected)))
         self.assertLessEqual(len(body.encode()), cap)
+
+    def test_inserted_rows_match_native_trailing_whitespace_convention(self):
+        padded = [(path, line, text + "  ") for path, line, text in self.call]
+        self.assertEqual(nonblank_rows([*padded, ("a.py", 5, "  ")]), self.call)
 
     def test_slack_requires_all_missing_lines_to_fit(self):
         full = [self.prefix, *self.call, self.complete_statement, self.unprotected_tail]

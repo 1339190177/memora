@@ -19,7 +19,7 @@ def coordinates(rows):
 
 
 def nonblank_rows(rows):
-    return [row for row in rows if row[2].strip()]
+    return [(path, line, text.rstrip()) for path, line, text in rows if text.strip()]
 
 
 def structure(bank, case, paths):
