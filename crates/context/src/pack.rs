@@ -209,14 +209,26 @@ impl ContextEngine<'_> {
     }
 
     pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
-        assemble(self, request, now)
+        assemble_with_filter(self, request, now, |_| Ok(Vec::new()))
+    }
+
+    /// Assemble a Context Pack while withholding ineligible (e.g. stale
+    /// code-bound) memory candidates before memory budget packing.
+    pub fn context_pack_with_filter(
+        &self,
+        request: &PackRequest,
+        now: i64,
+        filter: impl FnOnce(&[i64]) -> Result<Vec<i64>>,
+    ) -> Result<ContextPack> {
+        assemble_with_filter(self, request, now, filter)
     }
 }
 
-pub fn assemble(
+pub fn assemble_with_filter(
     engine: &ContextEngine<'_>,
     request: &PackRequest,
     now: i64,
+    filter: impl FnOnce(&[i64]) -> Result<Vec<i64>>,
 ) -> Result<ContextPack> {
     ensure!(
         !request.query.trim().is_empty() && request.query.len() <= 4096,
@@ -259,7 +271,9 @@ pub fn assemble(
     #[cfg(feature = "code")]
     if request.include_code {
         source_types.push("code".into());
-        if let Ok(results) = engine.code(&request.query, 8, true, false, now) {
+        use crate::evidence::{CodeEvidenceProvider, EvidenceProvider};
+        let provider = CodeEvidenceProvider { semantic: true };
+        if let Ok(results) = provider.retrieve(engine, &request.query, now) {
             // Only the primary hit can establish coverage. A secondary
             // hit may itself be a callee, with the primary as its caller.
             for hit in results.results.hits {
@@ -341,7 +355,21 @@ pub fn assemble(
         let mut recall = ContextRequest::new(&request.query, budget.min(4096));
         recall.files = request.files.clone();
         recall.symbols = request.symbols.clone();
-        if let Ok(context) = engine.recall(&recall, now) {
+        // Retrieval can remain best-effort, but an applicability check is a
+        // separate contract: its failure must not masquerade as no memory.
+        let mut filter_error = None;
+        let trace = engine.inspect_with_filter(&recall, now, |ids| match filter(ids) {
+            Ok(excluded) => Ok(excluded),
+            Err(error) => {
+                filter_error = Some(error);
+                anyhow::bail!("memory applicability check failed")
+            }
+        });
+        if let Some(error) = filter_error {
+            return Err(error);
+        }
+        if let Ok(trace) = trace {
+            let context = trace.context;
             for &id in &context.selected {
                 if let Some(mut memory) = active_memory(engine, id, now)?
                     && let Some(content) = context.memory_content(id, &memory.content)
@@ -423,7 +451,7 @@ pub fn assemble(
         pack.coverage.budget_truncated = true;
     }
     apply_budget(&mut pack, budget)?;
-    pack.budget.used_bytes = serde_json::to_vec(&pack)?.len();
+
     ensure!(
         pack.budget.used_bytes <= budget,
         "context pack exceeds byte budget"
@@ -546,10 +574,21 @@ fn classify_coverage(pack: &mut ContextPack, mode: QueryMode) {
     }
 }
 
+impl ContextPack {
+    /// Measure the compact JSON including the digits of used_bytes itself.
+    pub fn measure_bytes(&mut self) -> Result<usize> {
+        crate::evidence::measure_fixed_point(
+            self,
+            |p| p.budget.used_bytes,
+            |p, n| p.budget.used_bytes = n,
+        )?;
+        Ok(self.budget.used_bytes)
+    }
+}
+
 fn apply_budget(pack: &mut ContextPack, budget: usize) -> Result<()> {
-    let mut encoded = serde_json::to_vec(pack)?;
-    if encoded.len() <= budget {
-        pack.budget.used_bytes = encoded.len();
+    let mut size = pack.measure_bytes()?;
+    if size <= budget {
         if !pack.budget.truncated {
             pack.coverage.budget_truncated = false;
         }
@@ -562,7 +601,7 @@ fn apply_budget(pack: &mut ContextPack, budget: usize) -> Result<()> {
             truncate_utf8(&mut step.evidence, 80);
         }
     }
-    encoded = serde_json::to_vec(pack)?;
+    size = pack.measure_bytes()?;
     // A reviewed rule and its evidence travel together. The rule evidence
     // comes first, followed by ordinary node and path excerpts.
     let protected = pack
@@ -570,15 +609,15 @@ fn apply_budget(pack: &mut ContextPack, budget: usize) -> Result<()> {
         .iter()
         .take_while(|f| f.source_refs.iter().any(|s| s.starts_with("claim:")))
         .count();
-    while encoded.len() > budget && pack.evidence.len() > protected {
+    while size > budget && pack.evidence.len() > protected {
         pack.evidence.pop();
-        encoded = serde_json::to_vec(pack)?;
+        size = pack.measure_bytes()?;
     }
-    while encoded.len() > budget && !pack.paths.is_empty() {
+    while size > budget && !pack.paths.is_empty() {
         pack.paths.pop();
-        encoded = serde_json::to_vec(pack)?;
+        size = pack.measure_bytes()?;
     }
-    while encoded.len() > budget && !pack.findings.is_empty() {
+    while size > budget && !pack.findings.is_empty() {
         if pack.findings.len() <= protected {
             pack.evidence.pop();
         }
@@ -589,21 +628,21 @@ fn apply_budget(pack: &mut ContextPack, budget: usize) -> Result<()> {
             .filter(|f| f.kind != "code_symbol")
             .cloned()
             .collect();
-        encoded = serde_json::to_vec(pack)?;
+        size = pack.measure_bytes()?;
     }
-    while encoded.len() > budget && !pack.memory_context.is_empty() {
+    while size > budget && !pack.memory_context.is_empty() {
         pack.memory_context.pop();
-        encoded = serde_json::to_vec(pack)?;
+        size = pack.measure_bytes()?;
     }
-    while encoded.len() > budget && !pack.code_context.is_empty() {
+    while size > budget && !pack.code_context.is_empty() {
         pack.code_context.pop();
-        encoded = serde_json::to_vec(pack)?;
+        size = pack.measure_bytes()?;
     }
-    while encoded.len() > budget && !pack.next_queries.is_empty() {
+    while size > budget && !pack.next_queries.is_empty() {
         pack.next_queries.pop();
-        encoded = serde_json::to_vec(pack)?;
+        size = pack.measure_bytes()?;
     }
-    pack.budget.used_bytes = encoded.len();
+
     pack.budget.truncated = true;
     pack.coverage.budget_truncated = true;
     Ok(())

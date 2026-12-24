@@ -448,3 +448,211 @@ fn deleting_the_only_symbol_withholds_the_anchored_memory() -> Result<()> {
     assert!(recalled.withheld.contains(&id), "{recalled:?}");
     Ok(())
 }
+
+#[test]
+fn task_context_and_task_evidence_withhold_stale_code_bound_memory() -> Result<()> {
+    use memora_code::NavigationSession;
+    use memora_runtime::{EvidenceSource, TaskEvidenceOptions, TaskRequest};
+
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path(), "fn retry() {\n    1;\n}\n");
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(
+        &mut service,
+        "Always keep retry bounded in task delivery",
+        10,
+    )?;
+    bind_retry(&service, id)?;
+
+    let mut nav = NavigationSession::default();
+    let req = TaskRequest {
+        query: "Should retry stay bounded in task delivery?",
+        intent: "should",
+        budget: 8192,
+        sessions: false,
+        semantic: false,
+        workspace: "default",
+    };
+    let current_task = service.task_context(req, &mut nav, 12)?;
+    assert!(
+        current_task
+            .evidence
+            .iter()
+            .any(|item| item["source"] == "approved_memory" && item["id"] == id),
+        "{current_task:?}"
+    );
+
+    let req = TaskRequest {
+        query: "Should retry stay bounded in task delivery?",
+        intent: "should",
+        budget: 8192,
+        sessions: false,
+        semantic: false,
+        workspace: "default",
+    };
+    let opts = TaskEvidenceOptions {
+        sources: &[EvidenceSource::ApprovedMemory],
+        expected_head: None,
+        review_base: None,
+    };
+    let id_str = id.to_string();
+    let current_ev = service.task_evidence(req, opts, &mut nav, 12, None)?;
+    let current_ev_json = serde_json::to_value(&current_ev)?;
+    assert!(
+        current_ev_json["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| item["ref"]["record"] == id_str.as_str()),
+        "{current_ev_json:?}"
+    );
+
+    fs::write(dir.path().join("retry.rs"), "fn retry() {\n    9;\n}\n")?;
+    service.engine().code_index().refresh()?;
+
+    let req = TaskRequest {
+        query: "Should retry stay bounded in task delivery?",
+        intent: "should",
+        budget: 8192,
+        sessions: false,
+        semantic: false,
+        workspace: "default",
+    };
+    let stale_task = service.task_context(req, &mut nav, 13)?;
+    assert!(
+        !stale_task
+            .evidence
+            .iter()
+            .any(|item| item["source"] == "approved_memory" && item["id"] == id),
+        "{stale_task:?}"
+    );
+
+    let req = TaskRequest {
+        query: "Should retry stay bounded in task delivery?",
+        intent: "should",
+        budget: 8192,
+        sessions: false,
+        semantic: false,
+        workspace: "default",
+    };
+    let opts = TaskEvidenceOptions {
+        sources: &[EvidenceSource::ApprovedMemory],
+        expected_head: None,
+        review_base: None,
+    };
+    let stale_ev = service.task_evidence(req, opts, &mut nav, 13, None)?;
+    let stale_ev_json = serde_json::to_value(&stale_ev)?;
+    assert!(
+        !stale_ev_json["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| item["ref"]["record"] == id_str.as_str()),
+        "{stale_ev_json:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn workbench_trial_never_reintroduces_withheld_active_memory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path(), "fn retry() {\n    1;\n}\n");
+    let db = dir.path().join("memora.db");
+    let mut service = MemoraService::open(&db, dir.path())?;
+    let stale = approve(
+        &mut service,
+        "Keep retry bounded while charging payment",
+        10,
+    )?;
+    bind_retry(&service, stale)?;
+    let pending = service.propose(
+        "local",
+        proposal("Keep retry bounded while charging invoices"),
+        12,
+    )?;
+    drop(service);
+    let mut workbench = memora_runtime::Workbench::open(
+        db,
+        dir.path().to_path_buf(),
+        Some(dir.path().to_path_buf()),
+    )?;
+    fs::write(dir.path().join("retry.rs"), "fn retry() {\n    8;\n}\n")?;
+    let actual = workbench.dispatch(
+        memora_runtime::Command::Lab {
+            task: "retry bounded charging".into(),
+            budget: 4096,
+            trial: vec![pending],
+        },
+        None,
+        13,
+    )?;
+    let has_id = |field: &str, id| {
+        actual[field]["selected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_i64() == Some(id))
+    };
+    assert!(!has_id("actual", stale), "{actual}");
+    assert!(has_id("preview", pending), "{actual}");
+    assert!(!has_id("preview", stale), "{actual}");
+    assert!(
+        actual["preview"]["withheld"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_i64() == Some(stale)),
+        "{actual}"
+    );
+    assert!(
+        actual["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["id"].as_i64() == Some(stale)),
+        "{actual}"
+    );
+    Ok(())
+}
+
+#[test]
+fn context_pack_propagates_applicability_filter_failure() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(&mut service, "Keep retry bounded for filter failures", 10)?;
+    let mut request = memora_context::PackRequest::new("retry bounded filter failures");
+    request.include_code = false;
+    request.include_domain = false;
+    let current = service.engine().context_pack(&request, 12)?;
+    assert!(current.memory_context.iter().any(|m| m.id == id));
+    let result = service
+        .engine()
+        .context_pack_with_filter(&request, 12, |ids| {
+            assert!(ids.contains(&id));
+            anyhow::bail!("sentinel applicability failure")
+        });
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "sentinel applicability failure"
+    );
+    Ok(())
+}
+
+#[test]
+fn withheld_top_ranked_memory_frees_budget_for_current_alternative() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path(), "fn retry() {\n    1;\n}\n");
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let fallback = approve(&mut service, "Keep retry bounded during payment!", 10)?;
+    let stale = approve(&mut service, "Keep retry bounded during payment.", 12)?;
+    bind_retry(&service, stale)?;
+    let req = ContextRequest::new("retry bounded payment", 45);
+    let before = service.recall(&req, 14)?;
+    assert_eq!(before.selected, [stale], "{before:?}");
+    fs::write(dir.path().join("retry.rs"), "fn retry() {\n    8;\n}\n")?;
+    let after = service.recall(&req, 15)?;
+    assert_eq!(after.selected, [fallback], "{after:?}");
+    assert!(after.withheld.contains(&stale), "{after:?}");
+    assert!(after.bytes <= req.budget, "{after:?}");
+    Ok(())
+}
