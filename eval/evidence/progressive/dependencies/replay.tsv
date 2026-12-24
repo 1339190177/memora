@@ -1,0 +1,517 @@
+repo	key	language	byte_cap	token_cap	variant	missing_eligible	dependencies_added	source_lines_removed	full_target_before	full_target_after	covered_target_lines_before	covered_target_lines_after	bytes	tokens
+pathspec	ps2-en	en	2048		add	0	0	0	0	0	0	0	2045	none
+pathspec	ps2-en	en	2048		suffix	0	0	0	0	0	0	0	2045	none
+pathspec	ps2-en	en	2048		outside_protected	0	0	0	0	0	0	0	2045	none
+pathspec	ps2-en	en	4096		add	1	0	0	1	1	31	31	3855	none
+pathspec	ps2-en	en	4096		suffix	1	1	7	1	1	31	31	4054	none
+pathspec	ps2-en	en	4096		outside_protected	1	1	7	1	1	31	31	4054	none
+pathspec	ps2-en	en	2048	512	add	0	0	0	0	0	0	0	1601	501
+pathspec	ps2-en	en	2048	512	suffix	0	0	0	0	0	0	0	1601	501
+pathspec	ps2-en	en	2048	512	outside_protected	0	0	0	0	0	0	0	1601	501
+pathspec	ps2-en	en	4096	1024	add	1	0	0	1	1	31	31	3286	991
+pathspec	ps2-en	en	4096	1024	suffix	1	1	7	1	1	31	31	3415	1015
+pathspec	ps2-en	en	4096	1024	outside_protected	1	1	7	1	1	31	31	3415	1015
+pathspec	ps4-zh	zh	2048		add	0	0	0	0	0	0	0	2029	none
+pathspec	ps4-zh	zh	2048		suffix	0	0	0	0	0	0	0	2029	none
+pathspec	ps4-zh	zh	2048		outside_protected	0	0	0	0	0	0	0	2029	none
+pathspec	ps4-zh	zh	4096		add	1	0	0	0	0	0	0	3964	none
+pathspec	ps4-zh	zh	4096		suffix	1	0	0	0	0	0	0	3964	none
+pathspec	ps4-zh	zh	4096		outside_protected	1	0	0	0	0	0	0	3964	none
+pathspec	ps4-zh	zh	2048	512	add	0	0	0	0	0	0	0	1681	507
+pathspec	ps4-zh	zh	2048	512	suffix	0	0	0	0	0	0	0	1681	507
+pathspec	ps4-zh	zh	2048	512	outside_protected	0	0	0	0	0	0	0	1681	507
+pathspec	ps4-zh	zh	4096	1024	add	1	0	0	0	0	0	0	3437	1022
+pathspec	ps4-zh	zh	4096	1024	suffix	1	0	0	0	0	0	0	3437	1022
+pathspec	ps4-zh	zh	4096	1024	outside_protected	1	0	0	0	0	0	0	3437	1022
+pathspec	ps4-en	en	2048		add	0	0	0	0	0	14	14	1978	none
+pathspec	ps4-en	en	2048		suffix	0	0	0	0	0	14	14	1978	none
+pathspec	ps4-en	en	2048		outside_protected	0	0	0	0	0	14	14	1978	none
+pathspec	ps4-en	en	4096		add	1	0	0	1	1	34	34	4070	none
+pathspec	ps4-en	en	4096		suffix	1	0	0	1	1	34	34	4070	none
+pathspec	ps4-en	en	4096		outside_protected	1	1	13	1	1	34	34	4039	none
+pathspec	ps4-en	en	2048	512	add	0	0	0	0	0	14	14	1656	503
+pathspec	ps4-en	en	2048	512	suffix	0	0	0	0	0	14	14	1656	503
+pathspec	ps4-en	en	2048	512	outside_protected	0	0	0	0	0	14	14	1656	503
+pathspec	ps4-en	en	4096	1024	add	1	0	0	1	1	34	34	3463	1023
+pathspec	ps4-en	en	4096	1024	suffix	1	0	0	1	1	34	34	3463	1023
+pathspec	ps4-en	en	4096	1024	outside_protected	1	1	18	1	1	34	34	3530	1023
+platformdirs	pd2-en	en	2048		add	0	0	0	0	0	5	5	1983	none
+platformdirs	pd2-en	en	2048		suffix	0	0	0	0	0	5	5	1983	none
+platformdirs	pd2-en	en	2048		outside_protected	0	0	0	0	0	5	5	1983	none
+platformdirs	pd2-en	en	4096		add	1	0	0	1	1	18	18	3980	none
+platformdirs	pd2-en	en	4096		suffix	1	0	0	1	1	18	18	3980	none
+platformdirs	pd2-en	en	4096		outside_protected	1	1	8	1	1	18	18	3907	none
+platformdirs	pd2-en	en	2048	512	add	0	0	0	0	0	5	5	1831	511
+platformdirs	pd2-en	en	2048	512	suffix	0	0	0	0	0	5	5	1831	511
+platformdirs	pd2-en	en	2048	512	outside_protected	0	0	0	0	0	5	5	1831	511
+platformdirs	pd2-en	en	4096	1024	add	1	0	0	1	1	18	18	3627	995
+platformdirs	pd2-en	en	4096	1024	suffix	1	0	0	1	1	18	18	3627	995
+platformdirs	pd2-en	en	4096	1024	outside_protected	1	1	5	1	1	18	18	3623	994
+more-itertools	mi1-en	en	2048		add	0	0	0	0	0	0	0	2030	none
+more-itertools	mi1-en	en	2048		suffix	0	0	0	0	0	0	0	2030	none
+more-itertools	mi1-en	en	2048		outside_protected	0	0	0	0	0	0	0	2030	none
+more-itertools	mi1-en	en	4096		add	0	0	0	0	0	0	0	4041	none
+more-itertools	mi1-en	en	4096		suffix	0	0	0	0	0	0	0	4041	none
+more-itertools	mi1-en	en	4096		outside_protected	0	0	0	0	0	0	0	4041	none
+more-itertools	mi1-en	en	2048	512	add	0	0	0	0	0	0	0	1887	509
+more-itertools	mi1-en	en	2048	512	suffix	0	0	0	0	0	0	0	1887	509
+more-itertools	mi1-en	en	2048	512	outside_protected	0	0	0	0	0	0	0	1887	509
+more-itertools	mi1-en	en	4096	1024	add	0	0	0	0	0	0	0	3919	1022
+more-itertools	mi1-en	en	4096	1024	suffix	0	0	0	0	0	0	0	3919	1022
+more-itertools	mi1-en	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3919	1022
+more-itertools	mi4-en	en	2048		add	0	0	0	0	0	0	0	2045	none
+more-itertools	mi4-en	en	2048		suffix	0	0	0	0	0	0	0	2045	none
+more-itertools	mi4-en	en	2048		outside_protected	0	0	0	0	0	0	0	2045	none
+more-itertools	mi4-en	en	4096		add	0	0	0	0	0	0	0	4057	none
+more-itertools	mi4-en	en	4096		suffix	0	0	0	0	0	0	0	4057	none
+more-itertools	mi4-en	en	4096		outside_protected	0	0	0	0	0	0	0	4057	none
+more-itertools	mi4-en	en	2048	512	add	0	0	0	0	0	0	0	1790	510
+more-itertools	mi4-en	en	2048	512	suffix	0	0	0	0	0	0	0	1790	510
+more-itertools	mi4-en	en	2048	512	outside_protected	0	0	0	0	0	0	0	1790	510
+more-itertools	mi4-en	en	4096	1024	add	0	0	0	0	0	0	0	3612	1016
+more-itertools	mi4-en	en	4096	1024	suffix	0	0	0	0	0	0	0	3612	1016
+more-itertools	mi4-en	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3612	1016
+more-itertools	mi6-zh	zh	2048		add	2	0	0	1	1	23	23	1903	none
+more-itertools	mi6-zh	zh	2048		suffix	2	1	3	1	1	23	23	1899	none
+more-itertools	mi6-zh	zh	2048		outside_protected	2	1	3	1	1	23	23	1899	none
+more-itertools	mi6-zh	zh	4096		add	1	0	0	1	1	23	23	4076	none
+more-itertools	mi6-zh	zh	4096		suffix	1	1	5	1	1	23	23	4050	none
+more-itertools	mi6-zh	zh	4096		outside_protected	1	1	5	1	1	23	23	4050	none
+more-itertools	mi6-zh	zh	2048	512	add	3	0	0	1	1	23	23	1474	477
+more-itertools	mi6-zh	zh	2048	512	suffix	3	1	5	1	1	23	23	1518	481
+more-itertools	mi6-zh	zh	2048	512	outside_protected	3	1	5	1	1	23	23	1518	481
+more-itertools	mi6-zh	zh	4096	1024	add	2	0	0	1	1	23	23	3232	1001
+more-itertools	mi6-zh	zh	4096	1024	suffix	2	1	5	1	1	23	23	3331	1022
+more-itertools	mi6-zh	zh	4096	1024	outside_protected	2	1	5	1	1	23	23	3331	1022
+more-itertools	mi6-en	en	2048		add	2	0	0	1	1	23	23	1939	none
+more-itertools	mi6-en	en	2048		suffix	2	1	3	1	1	23	23	2037	none
+more-itertools	mi6-en	en	2048		outside_protected	2	1	3	1	1	23	23	2037	none
+more-itertools	mi6-en	en	4096		add	0	0	0	1	1	23	23	3828	none
+more-itertools	mi6-en	en	4096		suffix	0	0	0	1	1	23	23	3828	none
+more-itertools	mi6-en	en	4096		outside_protected	0	0	0	1	1	23	23	3828	none
+more-itertools	mi6-en	en	2048	512	add	0	0	0	0	0	0	0	1661	498
+more-itertools	mi6-en	en	2048	512	suffix	0	0	0	0	0	0	0	1661	498
+more-itertools	mi6-en	en	2048	512	outside_protected	0	0	0	0	0	0	0	1661	498
+more-itertools	mi6-en	en	4096	1024	add	1	1	0	1	1	23	23	3364	1009
+more-itertools	mi6-en	en	4096	1024	suffix	1	1	0	1	1	23	23	3364	1009
+more-itertools	mi6-en	en	4096	1024	outside_protected	1	1	0	1	1	23	23	3364	1009
+badger	0966b68c9341	en	2048		add	0	0	0	0	0	0	0	2035	none
+badger	0966b68c9341	en	2048		suffix	0	0	0	0	0	0	0	2035	none
+badger	0966b68c9341	en	2048		outside_protected	0	0	0	0	0	0	0	2035	none
+badger	0966b68c9341	en	4096		add	0	0	0	0	0	0	0	3912	none
+badger	0966b68c9341	en	4096		suffix	0	0	0	0	0	0	0	3912	none
+badger	0966b68c9341	en	4096		outside_protected	0	0	0	0	0	0	0	3912	none
+badger	0966b68c9341	en	2048	512	add	0	0	0	0	0	0	0	1576	493
+badger	0966b68c9341	en	2048	512	suffix	0	0	0	0	0	0	0	1576	493
+badger	0966b68c9341	en	2048	512	outside_protected	0	0	0	0	0	0	0	1576	493
+badger	0966b68c9341	en	4096	1024	add	0	0	0	0	0	0	0	3203	1022
+badger	0966b68c9341	en	4096	1024	suffix	0	0	0	0	0	0	0	3203	1022
+badger	0966b68c9341	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3203	1022
+badger	320027e7acb7	en	2048		add	0	0	0	0	0	0	0	2043	none
+badger	320027e7acb7	en	2048		suffix	0	0	0	0	0	0	0	2043	none
+badger	320027e7acb7	en	2048		outside_protected	0	0	0	0	0	0	0	2043	none
+badger	320027e7acb7	en	4096		add	0	0	0	0	0	0	0	4041	none
+badger	320027e7acb7	en	4096		suffix	0	0	0	0	0	0	0	4041	none
+badger	320027e7acb7	en	4096		outside_protected	0	0	0	0	0	0	0	4041	none
+badger	320027e7acb7	en	2048	512	add	0	0	0	0	0	0	0	1484	499
+badger	320027e7acb7	en	2048	512	suffix	0	0	0	0	0	0	0	1484	499
+badger	320027e7acb7	en	2048	512	outside_protected	0	0	0	0	0	0	0	1484	499
+badger	320027e7acb7	en	4096	1024	add	0	0	0	0	0	0	0	3120	1019
+badger	320027e7acb7	en	4096	1024	suffix	0	0	0	0	0	0	0	3120	1019
+badger	320027e7acb7	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3120	1019
+badger	36a8d8f21f13	en	2048		add	0	0	0	0	0	0	0	2013	none
+badger	36a8d8f21f13	en	2048		suffix	0	0	0	0	0	0	0	2013	none
+badger	36a8d8f21f13	en	2048		outside_protected	0	0	0	0	0	0	0	2013	none
+badger	36a8d8f21f13	en	4096		add	0	0	0	0	0	0	0	4061	none
+badger	36a8d8f21f13	en	4096		suffix	0	0	0	0	0	0	0	4061	none
+badger	36a8d8f21f13	en	4096		outside_protected	0	0	0	0	0	0	0	4061	none
+badger	36a8d8f21f13	en	2048	512	add	0	0	0	0	0	0	0	1555	500
+badger	36a8d8f21f13	en	2048	512	suffix	0	0	0	0	0	0	0	1555	500
+badger	36a8d8f21f13	en	2048	512	outside_protected	0	0	0	0	0	0	0	1555	500
+badger	36a8d8f21f13	en	4096	1024	add	0	0	0	0	0	0	0	2915	973
+badger	36a8d8f21f13	en	4096	1024	suffix	0	0	0	0	0	0	0	2915	973
+badger	36a8d8f21f13	en	4096	1024	outside_protected	0	0	0	0	0	0	0	2915	973
+pannellum	36c87a0546ec	en	2048		add	0	0	0	0	0	0	0	2028	none
+pannellum	36c87a0546ec	en	2048		suffix	0	0	0	0	0	0	0	2028	none
+pannellum	36c87a0546ec	en	2048		outside_protected	0	0	0	0	0	0	0	2028	none
+pannellum	36c87a0546ec	en	4096		add	0	0	0	1	1	8	8	4089	none
+pannellum	36c87a0546ec	en	4096		suffix	0	0	0	1	1	8	8	4089	none
+pannellum	36c87a0546ec	en	4096		outside_protected	0	0	0	1	1	8	8	4089	none
+pannellum	36c87a0546ec	en	2048	512	add	0	0	0	0	0	0	0	1836	510
+pannellum	36c87a0546ec	en	2048	512	suffix	0	0	0	0	0	0	0	1836	510
+pannellum	36c87a0546ec	en	2048	512	outside_protected	0	0	0	0	0	0	0	1836	510
+pannellum	36c87a0546ec	en	4096	1024	add	0	0	0	1	1	8	8	3612	1023
+pannellum	36c87a0546ec	en	4096	1024	suffix	0	0	0	1	1	8	8	3612	1023
+pannellum	36c87a0546ec	en	4096	1024	outside_protected	0	0	0	1	1	8	8	3612	1023
+pannellum	3a281c43bdf2	en	2048		add	0	0	0	0	0	0	0	2043	none
+pannellum	3a281c43bdf2	en	2048		suffix	0	0	0	0	0	0	0	2043	none
+pannellum	3a281c43bdf2	en	2048		outside_protected	0	0	0	0	0	0	0	2043	none
+pannellum	3a281c43bdf2	en	4096		add	0	0	0	1	1	9	9	4096	none
+pannellum	3a281c43bdf2	en	4096		suffix	0	0	0	1	1	9	9	4096	none
+pannellum	3a281c43bdf2	en	4096		outside_protected	0	0	0	1	1	9	9	4096	none
+pannellum	3a281c43bdf2	en	2048	512	add	0	0	0	0	0	0	0	1886	511
+pannellum	3a281c43bdf2	en	2048	512	suffix	0	0	0	0	0	0	0	1886	511
+pannellum	3a281c43bdf2	en	2048	512	outside_protected	0	0	0	0	0	0	0	1886	511
+pannellum	3a281c43bdf2	en	4096	1024	add	0	0	0	1	1	9	9	3777	1018
+pannellum	3a281c43bdf2	en	4096	1024	suffix	0	0	0	1	1	9	9	3777	1018
+pannellum	3a281c43bdf2	en	4096	1024	outside_protected	0	0	0	1	1	9	9	3777	1018
+pannellum	4137a5dbf270	en	2048		add	0	0	0	0	0	0	0	2025	none
+pannellum	4137a5dbf270	en	2048		suffix	0	0	0	0	0	0	0	2025	none
+pannellum	4137a5dbf270	en	2048		outside_protected	0	0	0	0	0	0	0	2025	none
+pannellum	4137a5dbf270	en	4096		add	0	0	0	1	1	6	6	4023	none
+pannellum	4137a5dbf270	en	4096		suffix	0	0	0	1	1	6	6	4023	none
+pannellum	4137a5dbf270	en	4096		outside_protected	0	0	0	1	1	6	6	4023	none
+pannellum	4137a5dbf270	en	2048	512	add	0	0	0	0	0	0	0	1859	505
+pannellum	4137a5dbf270	en	2048	512	suffix	0	0	0	0	0	0	0	1859	505
+pannellum	4137a5dbf270	en	2048	512	outside_protected	0	0	0	0	0	0	0	1859	505
+pannellum	4137a5dbf270	en	4096	1024	add	0	0	0	1	1	6	6	3695	1016
+pannellum	4137a5dbf270	en	4096	1024	suffix	0	0	0	1	1	6	6	3695	1016
+pannellum	4137a5dbf270	en	4096	1024	outside_protected	0	0	0	1	1	6	6	3695	1016
+pannellum	451f646147c9	en	2048		add	0	0	0	0	0	0	0	2030	none
+pannellum	451f646147c9	en	2048		suffix	0	0	0	0	0	0	0	2030	none
+pannellum	451f646147c9	en	2048		outside_protected	0	0	0	0	0	0	0	2030	none
+pannellum	451f646147c9	en	4096		add	0	0	0	1	1	27	27	4095	none
+pannellum	451f646147c9	en	4096		suffix	0	0	0	1	1	27	27	4095	none
+pannellum	451f646147c9	en	4096		outside_protected	0	0	0	1	1	27	27	4095	none
+pannellum	451f646147c9	en	2048	512	add	0	0	0	0	0	0	0	1676	506
+pannellum	451f646147c9	en	2048	512	suffix	0	0	0	0	0	0	0	1676	506
+pannellum	451f646147c9	en	2048	512	outside_protected	0	0	0	0	0	0	0	1676	506
+pannellum	451f646147c9	en	4096	1024	add	0	0	0	1	1	27	27	3324	998
+pannellum	451f646147c9	en	4096	1024	suffix	0	0	0	1	1	27	27	3324	998
+pannellum	451f646147c9	en	4096	1024	outside_protected	0	0	0	1	1	27	27	3324	998
+pannellum	47a1430bf1c7	en	2048		add	0	0	0	0	0	2	2	2044	none
+pannellum	47a1430bf1c7	en	2048		suffix	0	0	0	0	0	2	2	2044	none
+pannellum	47a1430bf1c7	en	2048		outside_protected	0	0	0	0	0	2	2	2044	none
+pannellum	47a1430bf1c7	en	4096		add	0	0	0	1	1	12	12	4006	none
+pannellum	47a1430bf1c7	en	4096		suffix	0	0	0	1	1	12	12	4006	none
+pannellum	47a1430bf1c7	en	4096		outside_protected	0	0	0	1	1	12	12	4006	none
+pannellum	47a1430bf1c7	en	2048	512	add	0	0	0	0	0	2	2	1798	508
+pannellum	47a1430bf1c7	en	2048	512	suffix	0	0	0	0	0	2	2	1798	508
+pannellum	47a1430bf1c7	en	2048	512	outside_protected	0	0	0	0	0	2	2	1798	508
+pannellum	47a1430bf1c7	en	4096	1024	add	0	0	0	0	0	9	9	3316	950
+pannellum	47a1430bf1c7	en	4096	1024	suffix	0	0	0	0	0	9	9	3316	950
+pannellum	47a1430bf1c7	en	4096	1024	outside_protected	0	0	0	0	0	9	9	3316	950
+pannellum	5854518465c1	en	2048		add	0	0	0	0	0	2	2	2040	none
+pannellum	5854518465c1	en	2048		suffix	0	0	0	0	0	2	2	2040	none
+pannellum	5854518465c1	en	2048		outside_protected	0	0	0	0	0	2	2	2040	none
+pannellum	5854518465c1	en	4096		add	0	0	0	1	1	9	9	3987	none
+pannellum	5854518465c1	en	4096		suffix	0	0	0	1	1	9	9	3987	none
+pannellum	5854518465c1	en	4096		outside_protected	0	0	0	1	1	9	9	3987	none
+pannellum	5854518465c1	en	2048	512	add	0	0	0	0	0	0	0	1700	510
+pannellum	5854518465c1	en	2048	512	suffix	0	0	0	0	0	0	0	1700	510
+pannellum	5854518465c1	en	2048	512	outside_protected	0	0	0	0	0	0	0	1700	510
+pannellum	5854518465c1	en	4096	1024	add	0	0	0	1	1	9	9	3544	1024
+pannellum	5854518465c1	en	4096	1024	suffix	0	0	0	1	1	9	9	3544	1024
+pannellum	5854518465c1	en	4096	1024	outside_protected	0	0	0	1	1	9	9	3544	1024
+pannellum	8eb5d600c84f	en	2048		add	0	0	0	0	0	0	0	2032	none
+pannellum	8eb5d600c84f	en	2048		suffix	0	0	0	0	0	0	0	2032	none
+pannellum	8eb5d600c84f	en	2048		outside_protected	0	0	0	0	0	0	0	2032	none
+pannellum	8eb5d600c84f	en	4096		add	0	0	0	1	1	11	11	4095	none
+pannellum	8eb5d600c84f	en	4096		suffix	0	0	0	1	1	11	11	4095	none
+pannellum	8eb5d600c84f	en	4096		outside_protected	0	0	0	1	1	11	11	4095	none
+pannellum	8eb5d600c84f	en	2048	512	add	0	0	0	0	0	0	0	1929	512
+pannellum	8eb5d600c84f	en	2048	512	suffix	0	0	0	0	0	0	0	1929	512
+pannellum	8eb5d600c84f	en	2048	512	outside_protected	0	0	0	0	0	0	0	1929	512
+pannellum	8eb5d600c84f	en	4096	1024	add	0	0	0	1	1	11	11	3387	1020
+pannellum	8eb5d600c84f	en	4096	1024	suffix	0	0	0	1	1	11	11	3387	1020
+pannellum	8eb5d600c84f	en	4096	1024	outside_protected	0	0	0	1	1	11	11	3387	1020
+pannellum	9389ec6f16cc	en	2048		add	0	0	0	0	0	0	0	2035	none
+pannellum	9389ec6f16cc	en	2048		suffix	0	0	0	0	0	0	0	2035	none
+pannellum	9389ec6f16cc	en	2048		outside_protected	0	0	0	0	0	0	0	2035	none
+pannellum	9389ec6f16cc	en	4096		add	0	0	0	1	1	8	8	3961	none
+pannellum	9389ec6f16cc	en	4096		suffix	0	0	0	1	1	8	8	3961	none
+pannellum	9389ec6f16cc	en	4096		outside_protected	0	0	0	1	1	8	8	3961	none
+pannellum	9389ec6f16cc	en	2048	512	add	0	0	0	0	0	0	0	1747	510
+pannellum	9389ec6f16cc	en	2048	512	suffix	0	0	0	0	0	0	0	1747	510
+pannellum	9389ec6f16cc	en	2048	512	outside_protected	0	0	0	0	0	0	0	1747	510
+pannellum	9389ec6f16cc	en	4096	1024	add	0	0	0	0	0	0	0	3079	995
+pannellum	9389ec6f16cc	en	4096	1024	suffix	0	0	0	0	0	0	0	3079	995
+pannellum	9389ec6f16cc	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3079	995
+pannellum	a946d0c3a162	en	2048		add	0	0	0	0	0	0	0	2031	none
+pannellum	a946d0c3a162	en	2048		suffix	0	0	0	0	0	0	0	2031	none
+pannellum	a946d0c3a162	en	2048		outside_protected	0	0	0	0	0	0	0	2031	none
+pannellum	a946d0c3a162	en	4096		add	0	0	0	1	1	17	17	4090	none
+pannellum	a946d0c3a162	en	4096		suffix	0	0	0	1	1	17	17	4090	none
+pannellum	a946d0c3a162	en	4096		outside_protected	0	0	0	1	1	17	17	4090	none
+pannellum	a946d0c3a162	en	2048	512	add	0	0	0	0	0	0	0	1669	509
+pannellum	a946d0c3a162	en	2048	512	suffix	0	0	0	0	0	0	0	1669	509
+pannellum	a946d0c3a162	en	2048	512	outside_protected	0	0	0	0	0	0	0	1669	509
+pannellum	a946d0c3a162	en	4096	1024	add	0	0	0	0	0	0	0	3486	1023
+pannellum	a946d0c3a162	en	4096	1024	suffix	0	0	0	0	0	0	0	3486	1023
+pannellum	a946d0c3a162	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3486	1023
+pannellum	aa5d622765e0	en	2048		add	0	0	0	0	0	2	2	2031	none
+pannellum	aa5d622765e0	en	2048		suffix	0	0	0	0	0	2	2	2031	none
+pannellum	aa5d622765e0	en	2048		outside_protected	0	0	0	0	0	2	2	2031	none
+pannellum	aa5d622765e0	en	4096		add	0	0	0	1	1	20	20	3953	none
+pannellum	aa5d622765e0	en	4096		suffix	0	0	0	1	1	20	20	3953	none
+pannellum	aa5d622765e0	en	4096		outside_protected	0	0	0	1	1	20	20	3953	none
+pannellum	aa5d622765e0	en	2048	512	add	0	0	0	0	0	1	1	1605	510
+pannellum	aa5d622765e0	en	2048	512	suffix	0	0	0	0	0	1	1	1605	510
+pannellum	aa5d622765e0	en	2048	512	outside_protected	0	0	0	0	0	1	1	1605	510
+pannellum	aa5d622765e0	en	4096	1024	add	0	0	0	0	0	2	2	3240	1024
+pannellum	aa5d622765e0	en	4096	1024	suffix	0	0	0	0	0	2	2	3240	1024
+pannellum	aa5d622765e0	en	4096	1024	outside_protected	0	0	0	0	0	2	2	3240	1024
+pannellum	af2459ce1000	en	2048		add	0	0	0	0	0	0	0	2030	none
+pannellum	af2459ce1000	en	2048		suffix	0	0	0	0	0	0	0	2030	none
+pannellum	af2459ce1000	en	2048		outside_protected	0	0	0	0	0	0	0	2030	none
+pannellum	af2459ce1000	en	4096		add	0	0	0	1	1	12	12	4094	none
+pannellum	af2459ce1000	en	4096		suffix	0	0	0	1	1	12	12	4094	none
+pannellum	af2459ce1000	en	4096		outside_protected	0	0	0	1	1	12	12	4094	none
+pannellum	af2459ce1000	en	2048	512	add	0	0	0	0	0	0	0	1676	506
+pannellum	af2459ce1000	en	2048	512	suffix	0	0	0	0	0	0	0	1676	506
+pannellum	af2459ce1000	en	2048	512	outside_protected	0	0	0	0	0	0	0	1676	506
+pannellum	af2459ce1000	en	4096	1024	add	0	0	0	1	1	12	12	3317	992
+pannellum	af2459ce1000	en	4096	1024	suffix	0	0	0	1	1	12	12	3317	992
+pannellum	af2459ce1000	en	4096	1024	outside_protected	0	0	0	1	1	12	12	3317	992
+pannellum	cccce9d4903b	en	2048		add	0	0	0	1	1	10	10	2003	none
+pannellum	cccce9d4903b	en	2048		suffix	0	0	0	1	1	10	10	2003	none
+pannellum	cccce9d4903b	en	2048		outside_protected	0	0	0	1	1	10	10	2003	none
+pannellum	cccce9d4903b	en	4096		add	0	0	0	1	1	10	10	4011	none
+pannellum	cccce9d4903b	en	4096		suffix	0	0	0	1	1	10	10	4011	none
+pannellum	cccce9d4903b	en	4096		outside_protected	0	0	0	1	1	10	10	4011	none
+pannellum	cccce9d4903b	en	2048	512	add	0	0	0	1	1	10	10	1655	498
+pannellum	cccce9d4903b	en	2048	512	suffix	0	0	0	1	1	10	10	1655	498
+pannellum	cccce9d4903b	en	2048	512	outside_protected	0	0	0	1	1	10	10	1655	498
+pannellum	cccce9d4903b	en	4096	1024	add	0	0	0	1	1	10	10	3514	977
+pannellum	cccce9d4903b	en	4096	1024	suffix	0	0	0	1	1	10	10	3514	977
+pannellum	cccce9d4903b	en	4096	1024	outside_protected	0	0	0	1	1	10	10	3514	977
+pannellum	d897de8ff8df	en	2048		add	0	0	0	0	0	0	0	2010	none
+pannellum	d897de8ff8df	en	2048		suffix	0	0	0	0	0	0	0	2010	none
+pannellum	d897de8ff8df	en	2048		outside_protected	0	0	0	0	0	0	0	2010	none
+pannellum	d897de8ff8df	en	4096		add	0	0	0	1	1	19	19	4079	none
+pannellum	d897de8ff8df	en	4096		suffix	0	0	0	1	1	19	19	4079	none
+pannellum	d897de8ff8df	en	4096		outside_protected	0	0	0	1	1	19	19	4079	none
+pannellum	d897de8ff8df	en	2048	512	add	0	0	0	0	0	0	0	1651	505
+pannellum	d897de8ff8df	en	2048	512	suffix	0	0	0	0	0	0	0	1651	505
+pannellum	d897de8ff8df	en	2048	512	outside_protected	0	0	0	0	0	0	0	1651	505
+pannellum	d897de8ff8df	en	4096	1024	add	0	0	0	0	0	2	2	3271	1022
+pannellum	d897de8ff8df	en	4096	1024	suffix	0	0	0	0	0	2	2	3271	1022
+pannellum	d897de8ff8df	en	4096	1024	outside_protected	0	0	0	0	0	2	2	3271	1022
+pannellum	e5bb00896d58	en	2048		add	0	0	0	0	0	0	0	2038	none
+pannellum	e5bb00896d58	en	2048		suffix	0	0	0	0	0	0	0	2038	none
+pannellum	e5bb00896d58	en	2048		outside_protected	0	0	0	0	0	0	0	2038	none
+pannellum	e5bb00896d58	en	4096		add	0	0	0	1	1	15	15	4068	none
+pannellum	e5bb00896d58	en	4096		suffix	0	0	0	1	1	15	15	4068	none
+pannellum	e5bb00896d58	en	4096		outside_protected	0	0	0	1	1	15	15	4068	none
+pannellum	e5bb00896d58	en	2048	512	add	0	0	0	0	0	0	0	1799	507
+pannellum	e5bb00896d58	en	2048	512	suffix	0	0	0	0	0	0	0	1799	507
+pannellum	e5bb00896d58	en	2048	512	outside_protected	0	0	0	0	0	0	0	1799	507
+pannellum	e5bb00896d58	en	4096	1024	add	0	0	0	1	1	15	15	3600	1019
+pannellum	e5bb00896d58	en	4096	1024	suffix	0	0	0	1	1	15	15	3600	1019
+pannellum	e5bb00896d58	en	4096	1024	outside_protected	0	0	0	1	1	15	15	3600	1019
+pannellum	f2d00f48ff9b	en	2048		add	0	0	0	0	0	7	7	2032	none
+pannellum	f2d00f48ff9b	en	2048		suffix	0	0	0	0	0	7	7	2032	none
+pannellum	f2d00f48ff9b	en	2048		outside_protected	0	0	0	0	0	7	7	2032	none
+pannellum	f2d00f48ff9b	en	4096		add	0	0	0	1	1	9	9	4092	none
+pannellum	f2d00f48ff9b	en	4096		suffix	0	0	0	1	1	9	9	4092	none
+pannellum	f2d00f48ff9b	en	4096		outside_protected	0	0	0	1	1	9	9	4092	none
+pannellum	f2d00f48ff9b	en	2048	512	add	0	0	0	0	0	8	8	1862	509
+pannellum	f2d00f48ff9b	en	2048	512	suffix	0	0	0	0	0	8	8	1862	509
+pannellum	f2d00f48ff9b	en	2048	512	outside_protected	0	0	0	0	0	8	8	1862	509
+pannellum	f2d00f48ff9b	en	4096	1024	add	0	0	0	1	1	9	9	3556	1024
+pannellum	f2d00f48ff9b	en	4096	1024	suffix	0	0	0	1	1	9	9	3556	1024
+pannellum	f2d00f48ff9b	en	4096	1024	outside_protected	0	0	0	1	1	9	9	3556	1024
+pannellum	f34bbcd0bcba	en	2048		add	0	0	0	1	1	8	8	2022	none
+pannellum	f34bbcd0bcba	en	2048		suffix	0	0	0	1	1	8	8	2022	none
+pannellum	f34bbcd0bcba	en	2048		outside_protected	0	0	0	1	1	8	8	2022	none
+pannellum	f34bbcd0bcba	en	4096		add	0	0	0	1	1	8	8	3957	none
+pannellum	f34bbcd0bcba	en	4096		suffix	0	0	0	1	1	8	8	3957	none
+pannellum	f34bbcd0bcba	en	4096		outside_protected	0	0	0	1	1	8	8	3957	none
+pannellum	f34bbcd0bcba	en	2048	512	add	0	0	0	1	1	8	8	1910	510
+pannellum	f34bbcd0bcba	en	2048	512	suffix	0	0	0	1	1	8	8	1910	510
+pannellum	f34bbcd0bcba	en	2048	512	outside_protected	0	0	0	1	1	8	8	1910	510
+pannellum	f34bbcd0bcba	en	4096	1024	add	0	0	0	1	1	8	8	3595	989
+pannellum	f34bbcd0bcba	en	4096	1024	suffix	0	0	0	1	1	8	8	3595	989
+pannellum	f34bbcd0bcba	en	4096	1024	outside_protected	0	0	0	1	1	8	8	3595	989
+pannellum	f656a332c39b	en	2048		add	0	0	0	0	0	0	0	2013	none
+pannellum	f656a332c39b	en	2048		suffix	0	0	0	0	0	0	0	2013	none
+pannellum	f656a332c39b	en	2048		outside_protected	0	0	0	0	0	0	0	2013	none
+pannellum	f656a332c39b	en	4096		add	0	0	0	0	0	0	0	4025	none
+pannellum	f656a332c39b	en	4096		suffix	0	0	0	0	0	0	0	4025	none
+pannellum	f656a332c39b	en	4096		outside_protected	0	0	0	0	0	0	0	4025	none
+pannellum	f656a332c39b	en	2048	512	add	0	0	0	0	0	0	0	1847	503
+pannellum	f656a332c39b	en	2048	512	suffix	0	0	0	0	0	0	0	1847	503
+pannellum	f656a332c39b	en	2048	512	outside_protected	0	0	0	0	0	0	0	1847	503
+pannellum	f656a332c39b	en	4096	1024	add	0	0	0	0	0	0	0	3340	1024
+pannellum	f656a332c39b	en	4096	1024	suffix	0	0	0	0	0	0	0	3340	1024
+pannellum	f656a332c39b	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3340	1024
+pannellum	f9867cfaef7b	en	2048		add	0	0	0	0	0	0	0	1938	none
+pannellum	f9867cfaef7b	en	2048		suffix	0	0	0	0	0	0	0	1938	none
+pannellum	f9867cfaef7b	en	2048		outside_protected	0	0	0	0	0	0	0	1938	none
+pannellum	f9867cfaef7b	en	4096		add	0	0	0	1	1	16	16	4007	none
+pannellum	f9867cfaef7b	en	4096		suffix	0	0	0	1	1	16	16	4007	none
+pannellum	f9867cfaef7b	en	4096		outside_protected	0	0	0	1	1	16	16	4007	none
+pannellum	f9867cfaef7b	en	2048	512	add	0	0	0	0	0	0	0	1673	485
+pannellum	f9867cfaef7b	en	2048	512	suffix	0	0	0	0	0	0	0	1673	485
+pannellum	f9867cfaef7b	en	2048	512	outside_protected	0	0	0	0	0	0	0	1673	485
+pannellum	f9867cfaef7b	en	4096	1024	add	0	0	0	1	1	16	16	3654	1001
+pannellum	f9867cfaef7b	en	4096	1024	suffix	0	0	0	1	1	16	16	3654	1001
+pannellum	f9867cfaef7b	en	4096	1024	outside_protected	0	0	0	1	1	16	16	3654	1001
+librosa	41c64d768041	en	2048		add	0	0	0	1	1	10	10	2043	none
+librosa	41c64d768041	en	2048		suffix	0	0	0	1	1	10	10	2043	none
+librosa	41c64d768041	en	2048		outside_protected	0	0	0	1	1	10	10	2043	none
+librosa	41c64d768041	en	4096		add	0	0	0	1	1	10	10	4087	none
+librosa	41c64d768041	en	4096		suffix	0	0	0	1	1	10	10	4087	none
+librosa	41c64d768041	en	4096		outside_protected	0	0	0	1	1	10	10	4087	none
+librosa	41c64d768041	en	2048	512	add	0	0	0	1	1	10	10	1721	510
+librosa	41c64d768041	en	2048	512	suffix	0	0	0	1	1	10	10	1721	510
+librosa	41c64d768041	en	2048	512	outside_protected	0	0	0	1	1	10	10	1721	510
+librosa	41c64d768041	en	4096	1024	add	0	0	0	1	1	10	10	3226	985
+librosa	41c64d768041	en	4096	1024	suffix	0	0	0	1	1	10	10	3226	985
+librosa	41c64d768041	en	4096	1024	outside_protected	0	0	0	1	1	10	10	3226	985
+librosa	4887f9c9c376	en	2048		add	0	0	0	0	0	14	14	2008	none
+librosa	4887f9c9c376	en	2048		suffix	0	0	0	0	0	14	14	2008	none
+librosa	4887f9c9c376	en	2048		outside_protected	0	0	0	0	0	14	14	2008	none
+librosa	4887f9c9c376	en	4096		add	0	0	0	1	1	130	130	4094	none
+librosa	4887f9c9c376	en	4096		suffix	0	0	0	1	1	130	130	4094	none
+librosa	4887f9c9c376	en	4096		outside_protected	0	0	0	1	1	130	130	4094	none
+librosa	4887f9c9c376	en	2048	512	add	0	0	0	0	0	17	17	1778	505
+librosa	4887f9c9c376	en	2048	512	suffix	0	0	0	0	0	17	17	1778	505
+librosa	4887f9c9c376	en	2048	512	outside_protected	0	0	0	0	0	17	17	1778	505
+librosa	4887f9c9c376	en	4096	1024	add	1	0	0	1	1	130	130	3410	1019
+librosa	4887f9c9c376	en	4096	1024	suffix	1	0	0	1	1	130	130	3410	1019
+librosa	4887f9c9c376	en	4096	1024	outside_protected	1	1	7	1	1	130	130	3242	994
+librosa	518b91462414	en	2048		add	0	0	0	0	0	4	4	2036	none
+librosa	518b91462414	en	2048		suffix	0	0	0	0	0	4	4	2036	none
+librosa	518b91462414	en	2048		outside_protected	0	0	0	0	0	4	4	2036	none
+librosa	518b91462414	en	4096		add	0	0	0	0	0	6	6	3860	none
+librosa	518b91462414	en	4096		suffix	0	0	0	0	0	6	6	3860	none
+librosa	518b91462414	en	4096		outside_protected	0	0	0	0	0	6	6	3860	none
+librosa	518b91462414	en	2048	512	add	0	0	0	0	0	4	4	1803	510
+librosa	518b91462414	en	2048	512	suffix	0	0	0	0	0	4	4	1803	510
+librosa	518b91462414	en	2048	512	outside_protected	0	0	0	0	0	4	4	1803	510
+librosa	518b91462414	en	4096	1024	add	0	0	0	0	0	13	13	3696	1010
+librosa	518b91462414	en	4096	1024	suffix	0	0	0	0	0	13	13	3696	1010
+librosa	518b91462414	en	4096	1024	outside_protected	0	0	0	0	0	13	13	3696	1010
+librosa	642841238878	en	2048		add	1	1	0	1	1	52	52	1979	none
+librosa	642841238878	en	2048		suffix	1	1	0	1	1	52	52	1979	none
+librosa	642841238878	en	2048		outside_protected	1	1	0	1	1	52	52	1979	none
+librosa	642841238878	en	4096		add	0	0	0	1	1	52	52	4084	none
+librosa	642841238878	en	4096		suffix	0	0	0	1	1	52	52	4084	none
+librosa	642841238878	en	4096		outside_protected	0	0	0	1	1	52	52	4084	none
+librosa	642841238878	en	2048	512	add	2	0	0	0	0	0	0	1604	508
+librosa	642841238878	en	2048	512	suffix	2	0	0	0	0	0	0	1604	508
+librosa	642841238878	en	2048	512	outside_protected	2	1	7	0	0	0	0	1581	510
+librosa	642841238878	en	4096	1024	add	0	0	0	1	1	52	52	3241	1023
+librosa	642841238878	en	4096	1024	suffix	0	0	0	1	1	52	52	3241	1023
+librosa	642841238878	en	4096	1024	outside_protected	0	0	0	1	1	52	52	3241	1023
+librosa	6b0659f648ed	en	2048		add	0	0	0	0	0	0	0	1901	none
+librosa	6b0659f648ed	en	2048		suffix	0	0	0	0	0	0	0	1901	none
+librosa	6b0659f648ed	en	2048		outside_protected	0	0	0	0	0	0	0	1901	none
+librosa	6b0659f648ed	en	4096		add	0	0	0	1	1	18	18	4056	none
+librosa	6b0659f648ed	en	4096		suffix	0	0	0	1	1	18	18	4056	none
+librosa	6b0659f648ed	en	4096		outside_protected	0	0	0	1	1	18	18	4056	none
+librosa	6b0659f648ed	en	2048	512	add	0	0	0	0	0	0	0	1627	491
+librosa	6b0659f648ed	en	2048	512	suffix	0	0	0	0	0	0	0	1627	491
+librosa	6b0659f648ed	en	2048	512	outside_protected	0	0	0	0	0	0	0	1627	491
+librosa	6b0659f648ed	en	4096	1024	add	0	0	0	1	1	18	18	3158	975
+librosa	6b0659f648ed	en	4096	1024	suffix	0	0	0	1	1	18	18	3158	975
+librosa	6b0659f648ed	en	4096	1024	outside_protected	0	0	0	1	1	18	18	3158	975
+librosa	76cb28296259	en	2048		add	3	0	0	0	0	0	0	2044	none
+librosa	76cb28296259	en	2048		suffix	3	0	0	0	0	0	0	2044	none
+librosa	76cb28296259	en	2048		outside_protected	3	1	9	0	0	0	0	1937	none
+librosa	76cb28296259	en	4096		add	1	0	0	0	0	5	5	4067	none
+librosa	76cb28296259	en	4096		suffix	1	0	0	0	0	5	5	4067	none
+librosa	76cb28296259	en	4096		outside_protected	1	1	28	0	0	5	0	4059	none
+librosa	76cb28296259	en	2048	512	add	0	0	0	0	0	0	0	1773	502
+librosa	76cb28296259	en	2048	512	suffix	0	0	0	0	0	0	0	1773	502
+librosa	76cb28296259	en	2048	512	outside_protected	0	0	0	0	0	0	0	1773	502
+librosa	76cb28296259	en	4096	1024	add	2	0	0	0	0	5	5	3509	1023
+librosa	76cb28296259	en	4096	1024	suffix	2	0	0	0	0	5	5	3509	1023
+librosa	76cb28296259	en	4096	1024	outside_protected	2	1	12	0	0	5	0	3477	1018
+qiskit	095472c79012	en	2048		add	1	0	0	1	1	16	16	1769	none
+qiskit	095472c79012	en	2048		suffix	1	0	0	1	1	16	16	1769	none
+qiskit	095472c79012	en	2048		outside_protected	1	1	4	1	1	16	16	1969	none
+qiskit	095472c79012	en	4096		add	1	0	0	1	1	16	16	4095	none
+qiskit	095472c79012	en	4096		suffix	1	0	0	1	1	16	16	4095	none
+qiskit	095472c79012	en	4096		outside_protected	1	1	7	1	1	16	16	3957	none
+qiskit	095472c79012	en	2048	512	add	1	0	0	1	1	16	16	1624	507
+qiskit	095472c79012	en	2048	512	suffix	1	0	0	1	1	16	16	1624	507
+qiskit	095472c79012	en	2048	512	outside_protected	1	1	8	1	1	16	16	1608	507
+qiskit	095472c79012	en	4096	1024	add	1	0	0	1	1	16	16	3470	1007
+qiskit	095472c79012	en	4096	1024	suffix	1	0	0	1	1	16	16	3470	1007
+qiskit	095472c79012	en	4096	1024	outside_protected	1	1	11	1	1	16	16	3232	972
+qiskit	0c289616c9d2	en	2048		add	1	0	0	0	0	0	0	2004	none
+qiskit	0c289616c9d2	en	2048		suffix	1	0	0	0	0	0	0	2004	none
+qiskit	0c289616c9d2	en	2048		outside_protected	1	0	0	0	0	0	0	2004	none
+qiskit	0c289616c9d2	en	4096		add	1	0	0	0	0	0	0	4067	none
+qiskit	0c289616c9d2	en	4096		suffix	1	0	0	0	0	0	0	4067	none
+qiskit	0c289616c9d2	en	4096		outside_protected	1	0	0	0	0	0	0	4067	none
+qiskit	0c289616c9d2	en	2048	512	add	0	0	0	0	0	0	0	1758	511
+qiskit	0c289616c9d2	en	2048	512	suffix	0	0	0	0	0	0	0	1758	511
+qiskit	0c289616c9d2	en	2048	512	outside_protected	0	0	0	0	0	0	0	1758	511
+qiskit	0c289616c9d2	en	4096	1024	add	1	0	0	0	0	0	0	3520	1024
+qiskit	0c289616c9d2	en	4096	1024	suffix	1	0	0	0	0	0	0	3520	1024
+qiskit	0c289616c9d2	en	4096	1024	outside_protected	1	0	0	0	0	0	0	3520	1024
+driver	5385bce6a630	en	2048		add	0	0	0	0	0	0	0	2044	none
+driver	5385bce6a630	en	2048		suffix	0	0	0	0	0	0	0	2044	none
+driver	5385bce6a630	en	2048		outside_protected	0	0	0	0	0	0	0	2044	none
+driver	5385bce6a630	en	4096		add	1	0	0	0	0	1	1	4081	none
+driver	5385bce6a630	en	4096		suffix	1	1	17	0	0	1	1	3982	none
+driver	5385bce6a630	en	4096		outside_protected	1	1	17	0	0	1	1	3982	none
+driver	5385bce6a630	en	2048	512	add	0	0	0	0	0	0	0	1827	511
+driver	5385bce6a630	en	2048	512	suffix	0	0	0	0	0	0	0	1827	511
+driver	5385bce6a630	en	2048	512	outside_protected	0	0	0	0	0	0	0	1827	511
+driver	5385bce6a630	en	4096	1024	add	1	0	0	0	0	0	0	3418	966
+driver	5385bce6a630	en	4096	1024	suffix	1	1	1	0	0	0	0	3586	1016
+driver	5385bce6a630	en	4096	1024	outside_protected	1	1	1	0	0	0	0	3586	1016
+driver	5992afebe6b6	en	2048		add	0	0	0	0	0	0	0	2032	none
+driver	5992afebe6b6	en	2048		suffix	0	0	0	0	0	0	0	2032	none
+driver	5992afebe6b6	en	2048		outside_protected	0	0	0	0	0	0	0	2032	none
+driver	5992afebe6b6	en	4096		add	0	0	0	0	0	0	0	3988	none
+driver	5992afebe6b6	en	4096		suffix	0	0	0	0	0	0	0	3988	none
+driver	5992afebe6b6	en	4096		outside_protected	0	0	0	0	0	0	0	3988	none
+driver	5992afebe6b6	en	2048	512	add	0	0	0	0	0	0	0	1705	504
+driver	5992afebe6b6	en	2048	512	suffix	0	0	0	0	0	0	0	1705	504
+driver	5992afebe6b6	en	2048	512	outside_protected	0	0	0	0	0	0	0	1705	504
+driver	5992afebe6b6	en	4096	1024	add	0	0	0	0	0	0	0	3405	997
+driver	5992afebe6b6	en	4096	1024	suffix	0	0	0	0	0	0	0	3405	997
+driver	5992afebe6b6	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3405	997
+driver	5c8707ae624c	en	2048		add	0	0	0	0	0	0	0	1973	none
+driver	5c8707ae624c	en	2048		suffix	0	0	0	0	0	0	0	1973	none
+driver	5c8707ae624c	en	2048		outside_protected	0	0	0	0	0	0	0	1973	none
+driver	5c8707ae624c	en	4096		add	0	0	0	0	0	0	0	4078	none
+driver	5c8707ae624c	en	4096		suffix	0	0	0	0	0	0	0	4078	none
+driver	5c8707ae624c	en	4096		outside_protected	0	0	0	0	0	0	0	4078	none
+driver	5c8707ae624c	en	2048	512	add	0	0	0	0	0	0	0	1761	500
+driver	5c8707ae624c	en	2048	512	suffix	0	0	0	0	0	0	0	1761	500
+driver	5c8707ae624c	en	2048	512	outside_protected	0	0	0	0	0	0	0	1761	500
+driver	5c8707ae624c	en	4096	1024	add	0	0	0	0	0	0	0	3669	1023
+driver	5c8707ae624c	en	4096	1024	suffix	0	0	0	0	0	0	0	3669	1023
+driver	5c8707ae624c	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3669	1023
+driver	6f5d8dd6e2ce	en	2048		add	0	0	0	0	0	0	0	2032	none
+driver	6f5d8dd6e2ce	en	2048		suffix	0	0	0	0	0	0	0	2032	none
+driver	6f5d8dd6e2ce	en	2048		outside_protected	0	0	0	0	0	0	0	2032	none
+driver	6f5d8dd6e2ce	en	4096		add	0	0	0	0	0	0	0	3988	none
+driver	6f5d8dd6e2ce	en	4096		suffix	0	0	0	0	0	0	0	3988	none
+driver	6f5d8dd6e2ce	en	4096		outside_protected	0	0	0	0	0	0	0	3988	none
+driver	6f5d8dd6e2ce	en	2048	512	add	0	0	0	0	0	0	0	1705	504
+driver	6f5d8dd6e2ce	en	2048	512	suffix	0	0	0	0	0	0	0	1705	504
+driver	6f5d8dd6e2ce	en	2048	512	outside_protected	0	0	0	0	0	0	0	1705	504
+driver	6f5d8dd6e2ce	en	4096	1024	add	0	0	0	0	0	0	0	3405	997
+driver	6f5d8dd6e2ce	en	4096	1024	suffix	0	0	0	0	0	0	0	3405	997
+driver	6f5d8dd6e2ce	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3405	997
+driver	73c87da0dd6c	en	2048		add	0	0	0	0	0	0	0	1992	none
+driver	73c87da0dd6c	en	2048		suffix	0	0	0	0	0	0	0	1992	none
+driver	73c87da0dd6c	en	2048		outside_protected	0	0	0	0	0	0	0	1992	none
+driver	73c87da0dd6c	en	4096		add	1	0	0	0	0	0	0	4082	none
+driver	73c87da0dd6c	en	4096		suffix	1	1	20	0	1	0	13	4077	none
+driver	73c87da0dd6c	en	4096		outside_protected	1	1	20	0	1	0	13	4077	none
+driver	73c87da0dd6c	en	2048	512	add	0	0	0	0	0	0	0	1649	478
+driver	73c87da0dd6c	en	2048	512	suffix	0	0	0	0	0	0	0	1649	478
+driver	73c87da0dd6c	en	2048	512	outside_protected	0	0	0	0	0	0	0	1649	478
+driver	73c87da0dd6c	en	4096	1024	add	0	0	0	0	0	0	0	3693	1012
+driver	73c87da0dd6c	en	4096	1024	suffix	0	0	0	0	0	0	0	3693	1012
+driver	73c87da0dd6c	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3693	1012
+driver	79b20d182b20	en	2048		add	0	0	0	0	0	0	0	2008	none
+driver	79b20d182b20	en	2048		suffix	0	0	0	0	0	0	0	2008	none
+driver	79b20d182b20	en	2048		outside_protected	0	0	0	0	0	0	0	2008	none
+driver	79b20d182b20	en	4096		add	0	0	0	0	0	0	0	4027	none
+driver	79b20d182b20	en	4096		suffix	0	0	0	0	0	0	0	4027	none
+driver	79b20d182b20	en	4096		outside_protected	0	0	0	0	0	0	0	4027	none
+driver	79b20d182b20	en	2048	512	add	0	0	0	0	0	0	0	1734	511
+driver	79b20d182b20	en	2048	512	suffix	0	0	0	0	0	0	0	1734	511
+driver	79b20d182b20	en	2048	512	outside_protected	0	0	0	0	0	0	0	1734	511
+driver	79b20d182b20	en	4096	1024	add	0	0	0	0	0	0	0	3687	1022
+driver	79b20d182b20	en	4096	1024	suffix	0	0	0	0	0	0	0	3687	1022
+driver	79b20d182b20	en	4096	1024	outside_protected	0	0	0	0	0	0	0	3687	1022

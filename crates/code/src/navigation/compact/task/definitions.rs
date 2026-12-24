@@ -541,6 +541,7 @@ mod tests {
                 semantic: false,
                 offline: false,
             },
+            anchored_call: None,
             functions: [(4, 6), (1, 3), (2, 3), (7, 9)]
                 .into_iter()
                 .map(|(start, end)| Definition {

@@ -533,7 +533,7 @@ pub fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (Strin
     )
 }
 
-fn call_target_ident(node: Node) -> Option<Node> {
+pub(crate) fn call_target_ident(node: Node) -> Option<Node> {
     match node.kind() {
         "call" if node.child_by_field_name("method").is_some() => {
             node.child_by_field_name("method")

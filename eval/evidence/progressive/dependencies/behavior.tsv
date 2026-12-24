@@ -1,0 +1,8 @@
+repo	key	byte_cap	token_cap	check	baseline	candidate	full_source
+more-itertools	mi6-en	4096	0	width-2	missing pairwise	pass	pass
+more-itertools	mi6-en	4096	0	width-4	pass	pass	pass
+more-itertools	mi6-en	4096	0	width-21	pass	pass	pass
+more-itertools	mi6-en	4096	1024	width-2	missing pairwise	missing pairwise	pass
+more-itertools	mi6-en	4096	1024	width-4	missing _sliding_window_islice	pass	pass
+more-itertools	mi6-en	4096	1024	width-21	pass	pass	pass
+librosa	642841238878	2048	0	times_like	missing frames_to_samples	missing frames_to_samples	pass

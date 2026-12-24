@@ -1,0 +1,513 @@
+id	repo	lang	cap	tokens	site_fits	group_fits	protected_fits	base_call	base_callee	base_both	base_caller	base_first	base_bytes	base_tokens	base_removed	base_definitions_lost	site_call	site_callee	site_both	site_caller	site_first	site_bytes	site_tokens	site_removed	site_definitions_lost	group_call	group_callee	group_both	group_caller	group_first	group_bytes	group_tokens	group_removed	group_definitions_lost	protected_call	protected_callee	protected_both	protected_caller	protected_first	protected_bytes	protected_tokens	protected_removed	protected_definitions_lost
+alibaba_FederatedScope/snapshot-01305fdce2e9	alibaba_FederatedScope	en	2048		1	1	1	1	0	0	0	1	1981	515	0	0	1	0	0	0	1	1981	515	0	0	1	1	1	0	1	1865	496	7	0	1	1	1	0	1	1865	496	7	0
+alibaba_FederatedScope/snapshot-01305fdce2e9	alibaba_FederatedScope	en	2048	512	1	1	1	1	0	0	0	1	1956	510	0	0	1	0	0	0	1	1956	510	0	0	1	1	1	0	1	1840	491	7	0	1	1	1	0	1	1840	491	7	0
+alibaba_FederatedScope/snapshot-01305fdce2e9	alibaba_FederatedScope	en	4096		1	1	1	1	0	0	1	1	4063	1034	0	0	1	0	0	1	1	4063	1034	0	0	1	1	1	1	1	3966	1011	13	0	1	1	1	1	1	3966	1011	13	0
+alibaba_FederatedScope/snapshot-01305fdce2e9	alibaba_FederatedScope	en	4096	1024	1	1	1	1	0	0	1	1	4088	1020	0	0	1	0	0	1	1	4088	1020	0	0	1	1	1	1	1	3991	997	13	0	1	1	1	1	1	3991	997	13	0
+alibaba_FederatedScope/snapshot-01305fdce2e9	alibaba_FederatedScope	zh	2048		1	1	1	1	0	0	0	1	1981	515	0	0	1	0	0	0	1	1981	515	0	0	1	1	1	0	1	1865	496	7	0	1	1	1	0	1	1865	496	7	0
+alibaba_FederatedScope/snapshot-01305fdce2e9	alibaba_FederatedScope	zh	2048	512	1	1	1	1	0	0	0	1	1956	510	0	0	1	0	0	0	1	1956	510	0	0	1	1	1	0	1	1840	491	7	0	1	1	1	0	1	1840	491	7	0
+alibaba_FederatedScope/snapshot-01305fdce2e9	alibaba_FederatedScope	zh	4096		1	1	1	1	0	0	1	1	4092	1056	0	0	1	0	0	1	1	4092	1056	0	0	1	1	1	1	1	3995	1033	13	0	1	1	1	1	1	3995	1033	13	0
+alibaba_FederatedScope/snapshot-01305fdce2e9	alibaba_FederatedScope	zh	4096	1024	1	1	1	1	0	0	1	1	3906	1006	0	0	1	0	0	1	1	3906	1006	0	0	1	1	1	1	1	3809	983	13	0	1	1	1	1	1	3809	983	13	0
+alibaba_FederatedScope/snapshot-016dbb148683	alibaba_FederatedScope	en	2048		1	0	0	0	0	0	0	1	2025	505	0	0	1	0	0	0	1	439	136	50	3	0	0	0	0	1	2025	505	0	0	0	0	0	0	1	2025	505	0	0
+alibaba_FederatedScope/snapshot-016dbb148683	alibaba_FederatedScope	en	2048	512	1	0	0	0	0	0	0	1	2044	510	0	0	1	0	0	0	1	458	141	50	3	0	0	0	0	1	2044	510	0	0	0	0	0	0	1	2044	510	0	0
+alibaba_FederatedScope/snapshot-016dbb148683	alibaba_FederatedScope	en	4096		1	1	0	1	0	0	0	1	4084	1024	0	0	1	0	0	0	1	4084	1024	0	0	1	1	1	0	1	3810	954	67	4	1	0	0	0	1	4084	1024	0	0
+alibaba_FederatedScope/snapshot-016dbb148683	alibaba_FederatedScope	en	4096	1024	1	1	0	1	0	0	0	1	4041	1008	0	0	1	0	0	0	1	4041	1008	0	0	1	1	1	0	1	3767	938	67	4	1	0	0	0	1	4041	1008	0	0
+alibaba_FederatedScope/snapshot-016dbb148683	alibaba_FederatedScope	zh	2048		1	0	0	1	0	0	0	1	2029	543	0	0	1	0	0	0	1	2029	543	0	0	1	0	0	0	1	2029	543	0	0	1	0	0	0	1	2029	543	0	0
+alibaba_FederatedScope/snapshot-016dbb148683	alibaba_FederatedScope	zh	2048	512	1	0	0	1	0	0	0	1	1836	500	0	0	1	0	0	0	1	1836	500	0	0	1	0	0	0	1	1836	500	0	0	1	0	0	0	1	1836	500	0	0
+alibaba_FederatedScope/snapshot-016dbb148683	alibaba_FederatedScope	zh	4096		1	1	0	1	0	0	0	1	4051	1013	0	0	1	0	0	0	1	4051	1013	0	0	1	1	1	0	1	4009	990	64	4	1	0	0	0	1	4051	1013	0	0
+alibaba_FederatedScope/snapshot-016dbb148683	alibaba_FederatedScope	zh	4096	1024	1	1	0	1	0	0	0	1	4071	1019	0	0	1	0	0	0	1	4071	1019	0	0	1	1	1	0	1	4029	996	64	4	1	0	0	0	1	4071	1019	0	0
+alibaba_FederatedScope/snapshot-03a8bb1dd9c8	alibaba_FederatedScope	en	2048		1	0	0	0	0	0	0	1	2042	569	0	0	1	0	0	0	1	1726	475	11	0	0	0	0	0	1	2042	569	0	0	0	0	0	0	1	2042	569	0	0
+alibaba_FederatedScope/snapshot-03a8bb1dd9c8	alibaba_FederatedScope	en	2048	512	1	0	0	0	0	0	0	1	1823	508	0	0	1	0	0	0	1	1871	512	5	0	0	0	0	0	1	1823	508	0	0	0	0	0	0	1	1823	508	0	0
+alibaba_FederatedScope/snapshot-03a8bb1dd9c8	alibaba_FederatedScope	en	4096		1	0	0	1	0	0	0	1	4088	1066	0	0	1	0	0	0	1	4088	1066	0	0	1	0	0	0	1	4088	1066	0	0	1	0	0	0	1	4088	1066	0	0
+alibaba_FederatedScope/snapshot-03a8bb1dd9c8	alibaba_FederatedScope	en	4096	1024	1	0	0	1	0	0	0	1	3895	1015	0	0	1	0	0	0	1	3895	1015	0	0	1	0	0	0	1	3895	1015	0	0	1	0	0	0	1	3895	1015	0	0
+alibaba_FederatedScope/snapshot-03a8bb1dd9c8	alibaba_FederatedScope	zh	2048		1	0	0	0	0	0	0	1	2046	544	0	0	1	0	0	0	1	1870	489	7	0	0	0	0	0	1	2046	544	0	0	0	0	0	0	1	2046	544	0	0
+alibaba_FederatedScope/snapshot-03a8bb1dd9c8	alibaba_FederatedScope	zh	2048	512	1	0	0	0	0	0	0	1	1841	490	0	0	1	0	0	0	1	1889	494	5	0	0	0	0	0	1	1841	490	0	0	0	0	0	0	1	1841	490	0	0
+alibaba_FederatedScope/snapshot-03a8bb1dd9c8	alibaba_FederatedScope	zh	4096		1	0	0	1	0	0	0	1	4048	1053	0	0	1	0	0	0	1	4048	1053	0	0	1	0	0	0	1	4048	1053	0	0	1	0	0	0	1	4048	1053	0	0
+alibaba_FederatedScope/snapshot-03a8bb1dd9c8	alibaba_FederatedScope	zh	4096	1024	1	0	0	1	0	0	0	1	3884	1010	0	0	1	0	0	0	1	3884	1010	0	0	1	0	0	0	1	3884	1010	0	0	1	0	0	0	1	3884	1010	0	0
+alibaba_FederatedScope/snapshot-054c289e0c5e	alibaba_FederatedScope	en	2048		1	0	0	0	0	0	0	1	2019	506	0	0	0	0	0	0	1	1857	469	31	0	0	0	0	0	1	2019	506	0	0	0	0	0	0	1	2019	506	0	0
+alibaba_FederatedScope/snapshot-054c289e0c5e	alibaba_FederatedScope	en	2048	512	1	0	0	0	0	0	0	1	2038	511	0	0	0	0	0	0	1	1876	474	31	0	0	0	0	0	1	2038	511	0	0	0	0	0	0	1	2038	511	0	0
+alibaba_FederatedScope/snapshot-054c289e0c5e	alibaba_FederatedScope	en	4096		1	0	0	1	0	0	0	1	4089	1071	0	0	1	0	0	1	1	2333	606	61	0	1	0	0	0	1	4089	1071	0	0	1	0	0	0	1	4089	1071	0	0
+alibaba_FederatedScope/snapshot-054c289e0c5e	alibaba_FederatedScope	en	4096	1024	1	0	0	1	0	0	0	1	3918	1019	0	0	1	0	0	1	1	2014	521	61	0	1	0	0	0	1	3918	1019	0	0	1	0	0	0	1	3918	1019	0	0
+alibaba_FederatedScope/snapshot-054c289e0c5e	alibaba_FederatedScope	zh	2048		1	0	0	0	0	0	0	1	2019	506	0	0	0	0	0	0	1	1857	469	31	0	0	0	0	0	1	2019	506	0	0	0	0	0	0	1	2019	506	0	0
+alibaba_FederatedScope/snapshot-054c289e0c5e	alibaba_FederatedScope	zh	2048	512	1	0	0	0	0	0	0	1	2038	511	0	0	0	0	0	0	1	1876	474	31	0	0	0	0	0	1	2038	511	0	0	0	0	0	0	1	2038	511	0	0
+alibaba_FederatedScope/snapshot-054c289e0c5e	alibaba_FederatedScope	zh	4096		1	0	0	1	0	0	0	1	4089	1071	0	0	1	0	0	1	1	2333	606	61	0	1	0	0	0	1	4089	1071	0	0	1	0	0	0	1	4089	1071	0	0
+alibaba_FederatedScope/snapshot-054c289e0c5e	alibaba_FederatedScope	zh	4096	1024	1	0	0	1	0	0	0	1	3839	1000	0	0	1	0	0	1	1	2014	521	62	0	1	0	0	0	1	3839	1000	0	0	1	0	0	0	1	3839	1000	0	0
+alibaba_FederatedScope/snapshot-05e976d52992	alibaba_FederatedScope	en	2048		1	0	0	1	0	0	0	1	1901	507	0	0	1	0	0	0	1	1901	507	0	0	1	0	0	0	1	1901	507	0	0	1	0	0	0	1	1901	507	0	0
+alibaba_FederatedScope/snapshot-05e976d52992	alibaba_FederatedScope	en	2048	512	1	0	0	1	0	0	0	1	1920	512	0	0	1	0	0	0	1	1920	512	0	0	1	0	0	0	1	1920	512	0	0	1	0	0	0	1	1920	512	0	0
+alibaba_FederatedScope/snapshot-05e976d52992	alibaba_FederatedScope	en	4096		1	1	0	1	0	0	1	1	4024	1038	0	0	1	0	0	1	1	4024	1038	0	0	1	1	1	0	1	3977	1026	63	3	1	0	0	1	1	4024	1038	0	0
+alibaba_FederatedScope/snapshot-05e976d52992	alibaba_FederatedScope	en	4096	1024	1	1	0	1	0	0	1	1	3989	1022	0	0	1	0	0	1	1	3989	1022	0	0	1	1	1	0	1	3755	969	68	3	1	0	0	1	1	3989	1022	0	0
+alibaba_FederatedScope/snapshot-05e976d52992	alibaba_FederatedScope	zh	2048		1	0	0	1	0	0	0	1	2046	516	0	0	1	0	0	0	1	2046	516	0	0	1	0	0	0	1	2046	516	0	0	1	0	0	0	1	2046	516	0	0
+alibaba_FederatedScope/snapshot-05e976d52992	alibaba_FederatedScope	zh	2048	512	1	0	0	1	0	0	0	1	1983	502	0	0	1	0	0	0	1	1983	502	0	0	1	0	0	0	1	1983	502	0	0	1	0	0	0	1	1983	502	0	0
+alibaba_FederatedScope/snapshot-05e976d52992	alibaba_FederatedScope	zh	4096		1	1	0	1	0	0	1	1	4086	1042	0	0	1	0	0	1	1	4086	1042	0	0	1	1	1	0	1	4014	1035	69	3	1	0	0	1	1	4086	1042	0	0
+alibaba_FederatedScope/snapshot-05e976d52992	alibaba_FederatedScope	zh	4096	1024	1	1	0	1	0	0	1	1	3974	1017	0	0	1	0	0	1	1	3974	1017	0	0	1	1	1	0	1	3755	969	68	3	1	0	0	1	1	3974	1017	0	0
+alibaba_FederatedScope/snapshot-05fae81c7f56	alibaba_FederatedScope	en	2048		1	1	1	0	0	0	0	1	2012	542	0	0	1	0	0	0	1	1960	542	1	0	1	1	1	0	1	1965	558	2	0	1	1	1	0	1	1965	558	2	0
+alibaba_FederatedScope/snapshot-05fae81c7f56	alibaba_FederatedScope	en	2048	512	1	1	1	0	0	0	0	1	1795	492	0	0	1	0	0	0	1	1747	492	1	0	1	1	1	0	1	1755	501	2	0	1	1	1	0	1	1755	501	2	0
+alibaba_FederatedScope/snapshot-05fae81c7f56	alibaba_FederatedScope	en	4096		1	1	1	1	0	0	1	1	4094	989	0	0	1	0	0	1	1	4094	989	0	0	1	1	1	1	1	3974	983	3	0	1	1	1	1	1	3974	983	3	0
+alibaba_FederatedScope/snapshot-05fae81c7f56	alibaba_FederatedScope	en	4096	1024	1	1	1	1	0	0	1	1	4053	980	0	0	1	0	0	1	1	4053	980	0	0	1	1	1	1	1	3933	974	3	0	1	1	1	1	1	3933	974	3	0
+alibaba_FederatedScope/snapshot-05fae81c7f56	alibaba_FederatedScope	zh	2048		1	1	1	0	0	0	0	1	2043	517	0	0	1	0	0	0	1	1803	470	4	0	1	1	1	0	1	2040	541	4	0	1	1	1	0	1	2040	541	4	0
+alibaba_FederatedScope/snapshot-05fae81c7f56	alibaba_FederatedScope	zh	2048	512	1	1	1	0	0	0	0	1	1816	486	0	0	1	0	0	0	1	1518	430	5	0	1	1	1	0	1	1755	501	5	0	1	1	1	0	1	1755	501	5	0
+alibaba_FederatedScope/snapshot-05fae81c7f56	alibaba_FederatedScope	zh	4096		1	1	1	1	0	0	1	1	3914	974	0	0	1	0	0	1	1	3914	974	0	0	1	1	1	1	1	3736	926	4	0	1	1	1	1	1	3736	926	4	0
+alibaba_FederatedScope/snapshot-05fae81c7f56	alibaba_FederatedScope	zh	4096	1024	1	1	1	1	0	0	1	1	3934	980	0	0	1	0	0	1	1	3934	980	0	0	1	1	1	1	1	3756	932	4	0	1	1	1	1	1	3756	932	4	0
+alibaba_FederatedScope/snapshot-06f60d462e70	alibaba_FederatedScope	en	2048		1	1	1	0	0	0	0	1	2033	531	0	0	1	0	0	0	1	2036	545	1	0	1	1	1	0	1	1892	534	12	0	1	1	1	0	1	1892	534	12	0
+alibaba_FederatedScope/snapshot-06f60d462e70	alibaba_FederatedScope	en	2048	512	1	1	1	0	0	0	0	1	1928	508	0	0	1	0	0	0	1	1702	460	2	0	1	1	1	0	1	1787	511	12	0	1	1	1	0	1	1787	511	12	0
+alibaba_FederatedScope/snapshot-06f60d462e70	alibaba_FederatedScope	en	4096		1	1	1	0	0	0	0	1	4052	899	0	0	1	0	0	0	1	3930	891	3	0	1	1	1	0	1	3880	910	9	0	1	1	1	0	1	3880	910	9	0
+alibaba_FederatedScope/snapshot-06f60d462e70	alibaba_FederatedScope	en	4096	1024	1	1	1	0	0	0	0	1	4072	905	0	0	1	0	0	0	1	3950	897	3	0	1	1	1	0	1	3900	916	9	0	1	1	1	0	1	3900	916	9	0
+alibaba_FederatedScope/snapshot-06f60d462e70	alibaba_FederatedScope	zh	2048		1	1	1	0	0	0	0	1	2046	552	0	0	1	0	0	0	1	1983	548	3	0	1	1	1	0	1	1984	546	6	0	1	1	1	0	1	1984	546	6	0
+alibaba_FederatedScope/snapshot-06f60d462e70	alibaba_FederatedScope	zh	2048	512	1	1	1	0	0	0	0	1	1879	503	0	0	1	0	0	0	1	1678	457	2	0	1	1	1	0	1	1773	512	10	0	1	1	1	0	1	1773	512	10	0
+alibaba_FederatedScope/snapshot-06f60d462e70	alibaba_FederatedScope	zh	4096		1	1	1	0	0	0	0	1	4070	1059	0	0	1	0	0	0	1	4053	1063	2	0	1	1	1	0	1	4041	1072	8	0	1	1	1	0	1	4041	1072	8	0
+alibaba_FederatedScope/snapshot-06f60d462e70	alibaba_FederatedScope	zh	4096	1024	1	1	1	0	0	0	0	1	3892	1023	0	0	1	0	0	0	1	3639	967	3	0	1	1	1	0	1	3788	1011	6	0	1	1	1	0	1	3788	1011	6	0
+alibaba_FederatedScope/snapshot-08bc5e04cf8e	alibaba_FederatedScope	en	2048		1	0	0	0	0	0	0	1	2036	546	0	0	1	0	0	0	1	1760	481	5	0	0	0	0	0	1	2036	546	0	0	0	0	0	0	1	2036	546	0	0
+alibaba_FederatedScope/snapshot-08bc5e04cf8e	alibaba_FederatedScope	en	2048	512	1	0	0	0	0	0	0	1	1835	509	0	0	1	0	0	0	1	1559	444	5	0	0	0	0	0	1	1835	509	0	0	0	0	0	0	1	1835	509	0	0
+alibaba_FederatedScope/snapshot-08bc5e04cf8e	alibaba_FederatedScope	en	4096		1	0	0	1	0	0	0	1	4093	1058	0	0	1	0	0	0	1	4093	1058	0	0	1	0	0	0	1	4093	1058	0	0	1	0	0	0	1	4093	1058	0	0
+alibaba_FederatedScope/snapshot-08bc5e04cf8e	alibaba_FederatedScope	en	4096	1024	1	0	0	1	0	0	0	1	3922	1012	0	0	1	0	0	0	1	3922	1012	0	0	1	0	0	0	1	3922	1012	0	0	1	0	0	0	1	3922	1012	0	0
+alibaba_FederatedScope/snapshot-08bc5e04cf8e	alibaba_FederatedScope	zh	2048		1	0	0	1	0	0	0	1	2032	533	0	0	1	0	0	0	1	2032	533	0	0	1	0	0	0	1	2032	533	0	0	1	0	0	0	1	2032	533	0	0
+alibaba_FederatedScope/snapshot-08bc5e04cf8e	alibaba_FederatedScope	zh	2048	512	1	0	0	1	0	0	0	1	1938	504	0	0	1	0	0	0	1	1938	504	0	0	1	0	0	0	1	1938	504	0	0	1	0	0	0	1	1938	504	0	0
+alibaba_FederatedScope/snapshot-08bc5e04cf8e	alibaba_FederatedScope	zh	4096		1	0	0	1	0	0	0	1	4093	1058	0	0	1	0	0	0	1	4093	1058	0	0	1	0	0	0	1	4093	1058	0	0	1	0	0	0	1	4093	1058	0	0
+alibaba_FederatedScope/snapshot-08bc5e04cf8e	alibaba_FederatedScope	zh	4096	1024	1	0	0	1	0	0	0	1	3922	1012	0	0	1	0	0	0	1	3922	1012	0	0	1	0	0	0	1	3922	1012	0	0	1	0	0	0	1	3922	1012	0	0
+awslabs_fortuna/33	awslabs_fortuna	en	2048		1	1	0	1	0	0	1	1	2028	508	0	0	1	0	0	1	1	2028	508	0	0	1	1	1	0	1	1331	360	36	2	1	0	0	1	1	2028	508	0	0
+awslabs_fortuna/33	awslabs_fortuna	en	2048	512	1	1	0	1	0	0	1	1	1960	494	0	0	1	0	0	1	1	1960	494	0	0	1	1	1	0	1	1350	365	35	2	1	0	0	1	1	1960	494	0	0
+awslabs_fortuna/33	awslabs_fortuna	en	4096		1	1	1	1	0	0	1	1	4087	1040	0	0	1	0	0	1	1	4087	1040	0	0	1	1	1	1	1	4092	1029	11	0	1	1	1	1	1	4092	1029	11	0
+awslabs_fortuna/33	awslabs_fortuna	en	4096	1024	1	1	1	1	0	0	1	1	4022	1013	0	0	1	0	0	1	1	4022	1013	0	0	1	1	1	1	1	3943	983	13	0	1	1	1	1	1	3943	983	13	0
+awslabs_fortuna/33	awslabs_fortuna	zh	2048		1	1	0	1	0	0	1	1	2028	508	0	0	1	0	0	1	1	2028	508	0	0	1	1	1	0	1	1331	360	36	2	1	0	0	1	1	2028	508	0	0
+awslabs_fortuna/33	awslabs_fortuna	zh	2048	512	1	1	0	1	0	0	1	1	1960	494	0	0	1	0	0	1	1	1960	494	0	0	1	1	1	0	1	1350	365	35	2	1	0	0	1	1	1960	494	0	0
+awslabs_fortuna/33	awslabs_fortuna	zh	4096		1	1	1	1	0	0	1	1	4074	1038	0	0	1	0	0	1	1	4074	1038	0	0	1	1	1	1	1	4092	1029	4	0	1	1	1	1	1	4092	1029	4	0
+awslabs_fortuna/33	awslabs_fortuna	zh	4096	1024	1	1	1	1	0	0	1	1	3898	985	0	0	1	0	0	1	1	3898	985	0	0	1	1	1	1	1	4049	1016	5	0	1	1	1	1	1	4049	1016	5	0
+awslabs_fortuna/snapshot-05fc6a08ce6e	awslabs_fortuna	en	2048		1	1	1	0	0	0	0	0	2041	521	0	0	1	0	0	0	1	1575	408	14	0	1	1	1	0	1	1844	502	28	0	1	1	1	0	1	1844	502	28	0
+awslabs_fortuna/snapshot-05fc6a08ce6e	awslabs_fortuna	en	2048	512	1	1	1	0	0	0	0	0	1870	484	0	0	1	0	0	0	1	1404	371	14	0	1	1	1	0	1	1863	507	24	0	1	1	1	0	1	1863	507	24	0
+awslabs_fortuna/snapshot-05fc6a08ce6e	awslabs_fortuna	en	4096		1	1	1	0	0	0	0	0	4048	992	0	0	1	0	0	0	1	1826	474	61	2	1	1	1	0	1	2979	782	61	2	1	1	1	0	1	3813	991	47	0
+awslabs_fortuna/snapshot-05fc6a08ce6e	awslabs_fortuna	en	4096	1024	1	1	1	0	0	0	0	0	4068	998	0	0	1	0	0	0	1	1846	480	61	2	1	1	1	0	1	2999	788	61	2	1	1	1	0	1	3833	997	47	0
+awslabs_fortuna/snapshot-05fc6a08ce6e	awslabs_fortuna	zh	2048		1	1	1	0	0	0	0	0	2041	521	0	0	1	0	0	0	1	1575	408	14	0	1	1	1	0	1	1844	502	28	0	1	1	1	0	1	1844	502	28	0
+awslabs_fortuna/snapshot-05fc6a08ce6e	awslabs_fortuna	zh	2048	512	1	1	1	0	0	0	0	0	1870	484	0	0	1	0	0	0	1	1404	371	14	0	1	1	1	0	1	1863	507	24	0	1	1	1	0	1	1863	507	24	0
+awslabs_fortuna/snapshot-05fc6a08ce6e	awslabs_fortuna	zh	4096		1	1	1	0	0	0	0	0	4095	1005	0	0	1	0	0	0	1	1873	487	61	2	1	1	1	0	1	3026	795	61	2	1	1	1	0	1	3860	1004	47	0
+awslabs_fortuna/snapshot-05fc6a08ce6e	awslabs_fortuna	zh	4096	1024	1	1	1	0	0	0	0	0	4088	1005	0	0	1	0	0	0	1	1866	487	61	2	1	1	1	0	1	3019	795	61	2	1	1	1	0	1	3853	1004	47	0
+awslabs_fortuna/snapshot-099b2b1f7019	awslabs_fortuna	en	2048		1	0	0	0	0	0	0	0	2012	521	0	0	1	0	0	0	1	1843	438	11	0	0	0	0	0	0	2012	521	0	0	0	0	0	0	0	2012	521	0	0
+awslabs_fortuna/snapshot-099b2b1f7019	awslabs_fortuna	en	2048	512	1	0	0	0	0	0	0	0	1917	496	0	0	1	0	0	0	1	2021	487	8	0	0	0	0	0	0	1917	496	0	0	0	0	0	0	0	1917	496	0	0
+awslabs_fortuna/snapshot-099b2b1f7019	awslabs_fortuna	en	4096		1	1	1	0	0	0	0	0	4051	989	0	0	1	0	0	0	1	2425	589	50	2	1	1	1	0	1	3995	1005	50	2	1	1	1	0	1	4091	1027	44	0
+awslabs_fortuna/snapshot-099b2b1f7019	awslabs_fortuna	en	4096	1024	1	1	1	0	0	0	0	0	4071	995	0	0	1	0	0	0	1	2445	595	50	2	1	1	1	0	1	4015	1011	50	2	1	1	1	0	1	3838	959	47	0
+awslabs_fortuna/snapshot-099b2b1f7019	awslabs_fortuna	zh	2048		1	0	0	0	0	0	0	1	2037	492	0	0	1	0	0	0	1	958	223	35	0	0	0	0	0	1	2037	492	0	0	0	0	0	0	1	2037	492	0	0
+awslabs_fortuna/snapshot-099b2b1f7019	awslabs_fortuna	zh	2048	512	1	0	0	0	0	0	0	1	2025	492	0	0	1	0	0	0	1	977	228	34	0	0	0	0	0	1	2025	492	0	0	0	0	0	0	1	2025	492	0	0
+awslabs_fortuna/snapshot-099b2b1f7019	awslabs_fortuna	zh	4096		1	1	1	0	0	0	0	1	4015	976	0	0	1	0	0	0	1	4007	939	7	0	1	1	1	0	1	3596	910	61	2	1	1	1	0	1	3818	953	49	0
+awslabs_fortuna/snapshot-099b2b1f7019	awslabs_fortuna	zh	4096	1024	1	1	1	0	0	0	0	1	4035	982	0	0	1	0	0	0	1	4027	945	7	0	1	1	1	0	1	3616	916	61	2	1	1	1	0	1	3838	959	49	0
+awslabs_fortuna/snapshot-144fdff5e23f	awslabs_fortuna	en	2048		1	0	0	1	0	0	1	1	2036	549	0	0	1	0	0	1	1	2036	549	0	0	1	0	0	1	1	2036	549	0	0	1	0	0	1	1	2036	549	0	0
+awslabs_fortuna/snapshot-144fdff5e23f	awslabs_fortuna	en	2048	512	1	0	0	1	0	0	1	1	1861	506	0	0	1	0	0	1	1	1861	506	0	0	1	0	0	1	1	1861	506	0	0	1	0	0	1	1	1861	506	0	0
+awslabs_fortuna/snapshot-144fdff5e23f	awslabs_fortuna	en	4096		1	1	0	1	0	0	1	1	4087	1114	0	0	1	0	0	1	1	4087	1114	0	0	1	1	1	0	1	3905	1104	66	1	1	0	0	1	1	4087	1114	0	0
+awslabs_fortuna/snapshot-144fdff5e23f	awslabs_fortuna	en	4096	1024	1	1	0	1	0	0	1	1	3824	1023	0	0	1	0	0	1	1	3824	1023	0	0	1	1	1	0	1	3631	1018	68	2	1	0	0	1	1	3824	1023	0	0
+awslabs_fortuna/snapshot-144fdff5e23f	awslabs_fortuna	zh	2048		1	0	0	1	0	0	1	1	2041	556	0	0	1	0	0	1	1	2041	556	0	0	1	0	0	1	1	2041	556	0	0	1	0	0	1	1	2041	556	0	0
+awslabs_fortuna/snapshot-144fdff5e23f	awslabs_fortuna	zh	2048	512	1	0	0	1	0	0	1	1	1861	506	0	0	1	0	0	1	1	1861	506	0	0	1	0	0	1	1	1861	506	0	0	1	0	0	1	1	1861	506	0	0
+awslabs_fortuna/snapshot-144fdff5e23f	awslabs_fortuna	zh	4096		1	1	0	1	0	0	1	1	4092	1078	0	0	1	0	0	1	1	4092	1078	0	0	1	1	1	0	1	4091	1139	61	1	1	0	0	1	1	4092	1078	0	0
+awslabs_fortuna/snapshot-144fdff5e23f	awslabs_fortuna	zh	4096	1024	1	1	0	1	0	0	1	1	3847	1020	0	0	1	0	0	1	1	3847	1020	0	0	1	1	1	0	1	3631	1018	59	1	1	0	0	1	1	3847	1020	0	0
+awslabs_fortuna/snapshot-39ecaeceb889	awslabs_fortuna	en	2048		1	1	1	0	0	0	0	1	1964	484	0	0	1	0	0	0	1	1890	463	3	0	1	1	1	0	1	1978	492	9	0	1	1	1	0	1	1978	492	9	0
+awslabs_fortuna/snapshot-39ecaeceb889	awslabs_fortuna	en	2048	512	1	1	1	0	0	0	0	1	1983	489	0	0	1	0	0	0	1	1909	468	3	0	1	1	1	0	1	1997	497	9	0	1	1	1	0	1	1997	497	9	0
+awslabs_fortuna/snapshot-39ecaeceb889	awslabs_fortuna	en	4096		1	1	1	1	0	0	0	1	4092	971	0	0	1	0	0	0	1	4092	971	0	0	1	1	1	0	1	3950	930	10	0	1	1	1	0	1	3950	930	10	0
+awslabs_fortuna/snapshot-39ecaeceb889	awslabs_fortuna	en	4096	1024	1	1	1	1	0	0	0	1	4094	977	0	0	1	0	0	0	1	4094	977	0	0	1	1	1	0	1	3956	938	8	0	1	1	1	0	1	3956	938	8	0
+awslabs_fortuna/snapshot-39ecaeceb889	awslabs_fortuna	zh	2048		1	1	1	0	0	0	0	1	2041	505	0	0	1	0	0	0	1	1891	458	3	0	1	1	1	0	1	1694	471	23	0	1	1	1	0	1	1694	471	23	0
+awslabs_fortuna/snapshot-39ecaeceb889	awslabs_fortuna	zh	2048	512	1	1	1	0	0	0	0	1	1895	459	0	0	1	0	0	0	1	1955	472	0	0	1	1	1	0	1	1548	425	23	0	1	1	1	0	1	1548	425	23	0
+awslabs_fortuna/snapshot-39ecaeceb889	awslabs_fortuna	zh	4096		1	1	1	0	0	0	0	1	4078	906	0	0	1	0	0	0	1	4067	899	3	0	1	1	1	0	1	2226	591	52	0	1	1	1	0	1	2226	591	52	0
+awslabs_fortuna/snapshot-39ecaeceb889	awslabs_fortuna	zh	4096	1024	1	1	1	0	0	0	0	1	4096	911	0	0	1	0	0	0	1	4087	905	2	0	1	1	1	0	1	2244	596	52	0	1	1	1	0	1	2244	596	52	0
+awslabs_fortuna/snapshot-46e80c378945	awslabs_fortuna	en	2048		1	1	1	1	0	0	1	1	2033	519	0	0	1	0	0	1	1	2033	519	0	0	1	1	1	0	1	1866	532	28	1	1	1	1	1	1	1891	542	27	0
+awslabs_fortuna/snapshot-46e80c378945	awslabs_fortuna	en	2048	512	1	1	1	1	0	0	1	1	2009	509	0	0	1	0	0	1	1	2009	509	0	0	1	1	1	0	1	1548	439	31	1	1	1	1	1	1	1573	449	30	0
+awslabs_fortuna/snapshot-46e80c378945	awslabs_fortuna	en	4096		1	1	1	1	0	0	1	1	4095	1057	0	0	1	0	0	1	1	4095	1057	0	0	1	1	1	1	1	4036	1055	20	0	1	1	1	1	1	4036	1055	20	0
+awslabs_fortuna/snapshot-46e80c378945	awslabs_fortuna	en	4096	1024	1	1	1	1	0	0	1	1	3921	1011	0	0	1	0	0	1	1	3921	1011	0	0	1	1	1	0	1	2551	700	60	1	1	1	1	1	1	2576	710	59	0
+awslabs_fortuna/snapshot-46e80c378945	awslabs_fortuna	zh	2048		1	1	1	1	0	0	1	1	2033	519	0	0	1	0	0	1	1	2033	519	0	0	1	1	1	0	1	1866	532	28	1	1	1	1	1	1	1891	542	27	0
+awslabs_fortuna/snapshot-46e80c378945	awslabs_fortuna	zh	2048	512	1	1	1	1	0	0	1	1	2009	509	0	0	1	0	0	1	1	2009	509	0	0	1	1	1	0	1	1548	439	31	1	1	1	1	1	1	1573	449	30	0
+awslabs_fortuna/snapshot-46e80c378945	awslabs_fortuna	zh	4096		1	1	1	1	0	0	1	1	4095	1057	0	0	1	0	0	1	1	4095	1057	0	0	1	1	1	1	1	4036	1055	20	0	1	1	1	1	1	4036	1055	20	0
+awslabs_fortuna/snapshot-46e80c378945	awslabs_fortuna	zh	4096	1024	1	1	1	1	0	0	1	1	3921	1011	0	0	1	0	0	1	1	3921	1011	0	0	1	1	1	0	1	2551	700	60	1	1	1	1	1	1	2576	710	59	0
+awslabs_fortuna/snapshot-4c348b30406d	awslabs_fortuna	en	2048		1	1	0	0	0	0	0	1	2001	533	0	0	1	0	0	0	1	478	137	41	1	1	1	1	0	1	766	218	41	1	0	0	0	0	1	2001	533	0	0
+awslabs_fortuna/snapshot-4c348b30406d	awslabs_fortuna	en	2048	512	1	1	1	0	0	0	0	1	1896	506	0	0	1	0	0	0	1	497	142	35	0	1	1	1	0	1	785	223	35	0	1	1	1	0	1	785	223	35	0
+awslabs_fortuna/snapshot-4c348b30406d	awslabs_fortuna	en	4096		1	1	1	1	0	0	1	1	4091	1094	0	0	1	0	0	1	1	4091	1094	0	0	1	1	1	1	1	3673	991	15	0	1	1	1	1	1	3673	991	15	0
+awslabs_fortuna/snapshot-4c348b30406d	awslabs_fortuna	en	4096	1024	1	1	1	1	0	0	1	1	3765	1015	0	0	1	0	0	1	1	3765	1015	0	0	1	1	1	1	1	3693	997	2	0	1	1	1	1	1	3693	997	2	0
+awslabs_fortuna/snapshot-4c348b30406d	awslabs_fortuna	zh	2048		1	1	0	0	0	0	0	1	2001	533	0	0	1	0	0	0	1	478	137	41	1	1	1	1	0	1	766	218	41	1	0	0	0	0	1	2001	533	0	0
+awslabs_fortuna/snapshot-4c348b30406d	awslabs_fortuna	zh	2048	512	1	1	1	0	0	0	0	1	1896	506	0	0	1	0	0	0	1	497	142	35	0	1	1	1	0	1	785	223	35	0	1	1	1	0	1	785	223	35	0
+awslabs_fortuna/snapshot-4c348b30406d	awslabs_fortuna	zh	4096		1	1	1	1	0	0	1	1	4063	1098	0	0	1	0	0	1	1	4063	1098	0	0	1	1	1	1	1	3964	1075	2	0	1	1	1	1	1	3964	1075	2	0
+awslabs_fortuna/snapshot-4c348b30406d	awslabs_fortuna	zh	4096	1024	1	1	0	1	0	0	1	1	3722	1005	0	0	1	0	0	1	1	3722	1005	0	0	1	1	1	0	1	979	276	81	5	1	0	0	1	1	3722	1005	0	0
+awslabs_fortuna/snapshot-64045375da49	awslabs_fortuna	en	2048		1	1	0	1	0	0	1	1	2034	500	0	0	1	0	0	1	1	2034	500	0	0	1	1	1	0	1	1440	385	40	3	1	0	0	1	1	2034	500	0	0
+awslabs_fortuna/snapshot-64045375da49	awslabs_fortuna	en	2048	512	1	1	0	1	0	0	1	1	2011	496	0	0	1	0	0	1	1	2011	496	0	0	1	1	1	0	1	1459	390	39	3	1	0	0	1	1	2011	496	0	0
+awslabs_fortuna/snapshot-64045375da49	awslabs_fortuna	en	4096		1	1	0	1	0	0	1	1	4069	1012	0	0	1	0	0	1	1	4069	1012	0	0	1	1	1	1	1	3872	944	9	0	1	0	0	1	1	4069	1012	0	0
+awslabs_fortuna/snapshot-64045375da49	awslabs_fortuna	en	4096	1024	1	1	0	1	0	0	1	1	4089	1018	0	0	1	0	0	1	1	4089	1018	0	0	1	1	1	1	1	3892	950	9	0	1	0	0	1	1	4089	1018	0	0
+awslabs_fortuna/snapshot-64045375da49	awslabs_fortuna	zh	2048		1	1	0	1	0	0	1	1	2036	502	0	0	1	0	0	1	1	2036	502	0	0	1	1	1	0	1	1440	385	41	3	1	0	0	1	1	2036	502	0	0
+awslabs_fortuna/snapshot-64045375da49	awslabs_fortuna	zh	2048	512	1	1	0	1	0	0	1	1	2013	498	0	0	1	0	0	1	1	2013	498	0	0	1	1	1	0	1	1459	390	40	3	1	0	0	1	1	2013	498	0	0
+awslabs_fortuna/snapshot-64045375da49	awslabs_fortuna	zh	4096		1	1	0	1	0	0	1	1	4073	1003	0	0	1	0	0	1	1	4073	1003	0	0	1	1	1	1	1	3874	946	9	0	1	0	0	1	1	4073	1003	0	0
+awslabs_fortuna/snapshot-64045375da49	awslabs_fortuna	zh	4096	1024	1	1	0	1	0	0	1	1	4093	1009	0	0	1	0	0	1	1	4093	1009	0	0	1	1	1	1	1	3894	952	9	0	1	0	0	1	1	4093	1009	0	0
+google_vizier/162	google_vizier	en	2048		1	0	0	0	0	0	0	1	2038	540	0	0	1	0	0	0	1	1979	525	2	0	0	0	0	0	1	2038	540	0	0	0	0	0	0	1	2038	540	0	0
+google_vizier/162	google_vizier	en	2048	512	1	0	0	0	0	0	0	1	1896	505	0	0	1	0	0	0	1	1837	490	2	0	0	0	0	0	1	1896	505	0	0	0	0	0	0	1	1896	505	0	0
+google_vizier/162	google_vizier	en	4096		1	1	1	0	0	0	0	1	4089	1151	0	0	1	0	0	0	1	4021	1131	4	0	1	1	1	0	1	3782	1052	61	0	1	1	1	0	1	3782	1052	61	0
+google_vizier/162	google_vizier	en	4096	1024	1	1	1	0	0	0	0	1	3638	1022	0	0	1	0	0	0	1	3471	983	4	0	1	1	1	0	1	3331	923	61	0	1	1	1	0	1	3331	923	61	0
+google_vizier/162	google_vizier	zh	2048		1	0	0	0	0	0	0	1	2040	563	0	0	1	0	0	0	1	1985	550	2	0	0	0	0	0	1	2040	563	0	0	0	0	0	0	1	2040	563	0	0
+google_vizier/162	google_vizier	zh	2048	512	1	0	0	0	0	0	0	1	1778	491	0	0	1	0	0	0	1	1737	485	3	0	0	0	0	0	1	1778	491	0	0	0	0	0	0	1	1778	491	0	0
+google_vizier/162	google_vizier	zh	4096		1	1	1	0	0	0	0	1	4075	1149	0	0	1	0	0	0	1	4016	1134	2	0	1	1	1	0	1	3865	1069	55	0	1	1	1	0	1	3865	1069	55	0
+google_vizier/162	google_vizier	zh	4096	1024	1	1	1	0	0	0	0	1	3616	1008	0	0	1	0	0	0	1	3557	993	2	0	1	1	1	0	1	3604	998	41	0	1	1	1	0	1	3604	998	41	0
+google_vizier/snapshot-017a87ec4736	google_vizier	en	2048		1	0	0	0	0	0	0	1	2015	553	0	0	1	0	0	0	1	2012	545	2	0	0	0	0	0	1	2015	553	0	0	0	0	0	0	1	2015	553	0	0
+google_vizier/snapshot-017a87ec4736	google_vizier	en	2048	512	1	0	0	0	0	0	0	1	1818	498	0	0	1	0	0	0	1	1815	490	2	0	0	0	0	0	1	1818	498	0	0	0	0	0	0	1	1818	498	0	0
+google_vizier/snapshot-017a87ec4736	google_vizier	en	4096		1	1	1	0	0	0	0	1	4066	1107	0	0	1	0	0	0	1	3937	1065	3	0	1	1	1	0	1	3924	1020	21	0	1	1	1	0	1	3924	1020	21	0
+google_vizier/snapshot-017a87ec4736	google_vizier	en	4096	1024	1	1	1	0	0	0	0	1	3775	1023	0	0	1	0	0	0	1	3646	981	3	0	1	1	1	0	1	3900	1006	18	0	1	1	1	0	1	3900	1006	18	0
+google_vizier/snapshot-017a87ec4736	google_vizier	zh	2048		1	0	0	0	0	0	0	1	2015	553	0	0	1	0	0	0	1	2012	545	2	0	0	0	0	0	1	2015	553	0	0	0	0	0	0	1	2015	553	0	0
+google_vizier/snapshot-017a87ec4736	google_vizier	zh	2048	512	1	0	0	0	0	0	0	1	1818	498	0	0	1	0	0	0	1	1815	490	2	0	0	0	0	0	1	1818	498	0	0	0	0	0	0	1	1818	498	0	0
+google_vizier/snapshot-017a87ec4736	google_vizier	zh	4096		1	1	1	0	0	0	0	1	4066	1107	0	0	1	0	0	0	1	3937	1065	3	0	1	1	1	0	1	3924	1020	21	0	1	1	1	0	1	3924	1020	21	0
+google_vizier/snapshot-017a87ec4736	google_vizier	zh	4096	1024	1	1	1	0	0	0	0	1	3775	1023	0	0	1	0	0	0	1	3646	981	3	0	1	1	1	0	1	3900	1006	18	0	1	1	1	0	1	3900	1006	18	0
+google_vizier/snapshot-01b4c30920b8	google_vizier	en	2048		1	1	1	0	0	0	0	1	1938	535	0	0	1	0	0	0	1	1955	548	3	0	1	1	1	0	1	1954	549	16	0	1	1	1	0	1	1954	549	16	0
+google_vizier/snapshot-01b4c30920b8	google_vizier	en	2048	512	1	1	1	0	0	0	0	1	1797	504	0	0	1	0	0	0	1	1707	483	2	0	1	1	1	0	1	1725	493	22	0	1	1	1	0	1	1725	493	22	0
+google_vizier/snapshot-01b4c30920b8	google_vizier	en	4096		1	1	1	0	0	0	0	1	4037	1164	0	0	1	0	0	0	1	4054	1177	3	0	1	1	1	0	1	4053	1178	16	0	1	1	1	0	1	4053	1178	16	0
+google_vizier/snapshot-01b4c30920b8	google_vizier	en	4096	1024	1	1	1	0	0	0	0	1	3429	1023	0	0	1	0	0	0	1	3179	966	6	0	1	1	1	0	1	3232	977	17	0	1	1	1	0	1	3232	977	17	0
+google_vizier/snapshot-01b4c30920b8	google_vizier	zh	2048		1	1	1	0	0	0	0	1	1938	535	0	0	1	0	0	0	1	1955	548	3	0	1	1	1	0	1	1954	549	16	0	1	1	1	0	1	1954	549	16	0
+google_vizier/snapshot-01b4c30920b8	google_vizier	zh	2048	512	1	1	1	0	0	0	0	1	1797	504	0	0	1	0	0	0	1	1707	483	2	0	1	1	1	0	1	1725	493	22	0	1	1	1	0	1	1725	493	22	0
+google_vizier/snapshot-01b4c30920b8	google_vizier	zh	4096		1	1	1	0	0	0	0	1	4037	1164	0	0	1	0	0	0	1	4054	1177	3	0	1	1	1	0	1	4053	1178	16	0	1	1	1	0	1	4053	1178	16	0
+google_vizier/snapshot-01b4c30920b8	google_vizier	zh	4096	1024	1	1	1	0	0	0	0	1	3429	1023	0	0	1	0	0	0	1	3179	966	6	0	1	1	1	0	1	3232	977	17	0	1	1	1	0	1	3232	977	17	0
+google_vizier/snapshot-01bea2d4df8b	google_vizier	en	2048		1	1	1	0	0	0	0	1	2027	580	0	0	1	0	0	0	1	791	226	40	0	1	1	1	0	1	1206	349	40	0	1	1	1	0	1	1206	349	40	0
+google_vizier/snapshot-01bea2d4df8b	google_vizier	en	2048	512	1	1	1	0	0	0	0	1	1699	507	0	0	1	0	0	0	1	1731	503	6	0	1	1	1	0	1	1225	354	33	0	1	1	1	0	1	1225	354	33	0
+google_vizier/snapshot-01bea2d4df8b	google_vizier	en	4096		1	1	1	0	0	0	0	1	4063	1074	0	0	1	0	0	0	1	4014	1066	4	0	1	1	1	0	1	3888	1048	10	0	1	1	1	0	1	3888	1048	10	0
+google_vizier/snapshot-01bea2d4df8b	google_vizier	en	4096	1024	1	1	1	0	0	0	0	1	3861	1019	0	0	1	0	0	0	1	3812	1011	4	0	1	1	1	0	1	3686	993	10	0	1	1	1	0	1	3686	993	10	0
+google_vizier/snapshot-01bea2d4df8b	google_vizier	zh	2048		1	1	1	0	0	0	0	1	2027	580	0	0	1	0	0	0	1	791	226	40	0	1	1	1	0	1	1206	349	40	0	1	1	1	0	1	1206	349	40	0
+google_vizier/snapshot-01bea2d4df8b	google_vizier	zh	2048	512	1	1	1	0	0	0	0	1	1699	507	0	0	1	0	0	0	1	1731	503	6	0	1	1	1	0	1	1225	354	33	0	1	1	1	0	1	1225	354	33	0
+google_vizier/snapshot-01bea2d4df8b	google_vizier	zh	4096		1	1	1	0	0	0	0	1	4092	1078	0	0	1	0	0	0	1	4088	1079	3	0	1	1	1	0	1	3896	1050	9	0	1	1	1	0	1	3896	1050	9	0
+google_vizier/snapshot-01bea2d4df8b	google_vizier	zh	4096	1024	1	1	1	0	0	0	0	1	3847	1016	0	0	1	0	0	0	1	3856	1016	3	0	1	1	1	0	1	3686	993	10	0	1	1	1	0	1	3686	993	10	0
+google_vizier/snapshot-01f166c7e092	google_vizier	en	2048		1	0	0	0	0	0	0	1	2035	556	0	0	1	0	0	0	1	1958	507	4	0	0	0	0	0	1	2035	556	0	0	0	0	0	0	1	2035	556	0	0
+google_vizier/snapshot-01f166c7e092	google_vizier	en	2048	512	1	0	0	0	0	0	0	1	1867	509	0	0	1	0	0	0	1	1977	512	3	0	0	0	0	0	1	1867	509	0	0	0	0	0	0	1	1867	509	0	0
+google_vizier/snapshot-01f166c7e092	google_vizier	en	4096		1	1	1	0	0	0	0	1	4048	985	0	0	1	0	0	0	1	3923	929	4	0	1	1	1	0	1	3934	1001	56	0	1	1	1	0	1	3934	1001	56	0
+google_vizier/snapshot-01f166c7e092	google_vizier	en	4096	1024	1	1	1	0	0	0	0	1	4068	991	0	0	1	0	0	0	1	3943	935	4	0	1	1	1	0	1	3954	1007	56	0	1	1	1	0	1	3954	1007	56	0
+google_vizier/snapshot-01f166c7e092	google_vizier	zh	2048		1	0	0	0	0	0	0	1	2002	554	0	0	1	0	0	0	1	1847	485	6	0	0	0	0	0	1	2002	554	0	0	0	0	0	0	1	2002	554	0	0
+google_vizier/snapshot-01f166c7e092	google_vizier	zh	2048	512	1	0	0	0	0	0	0	1	1846	508	0	0	1	0	0	0	1	1957	510	3	0	0	0	0	0	1	1846	508	0	0	0	0	0	0	1	1846	508	0	0
+google_vizier/snapshot-01f166c7e092	google_vizier	zh	4096		1	1	1	0	0	0	0	1	4054	1033	0	0	1	0	0	0	1	3881	962	6	0	1	1	1	0	1	4071	1044	51	0	1	1	1	0	1	4071	1044	51	0
+google_vizier/snapshot-01f166c7e092	google_vizier	zh	4096	1024	1	1	1	0	0	0	0	1	3935	1014	0	0	1	0	0	0	1	3997	1002	5	0	1	1	1	0	1	3856	991	50	0	1	1	1	0	1	3856	991	50	0
+google_vizier/snapshot-038ca5e5b5a5	google_vizier	en	2048		1	1	1	0	0	0	0	1	2003	552	0	0	1	0	0	0	1	561	176	32	0	1	1	1	0	1	1637	497	32	0	1	1	1	0	1	1637	497	32	0
+google_vizier/snapshot-038ca5e5b5a5	google_vizier	en	2048	512	1	1	1	0	0	0	0	1	1878	503	0	0	1	0	0	0	1	580	181	30	0	1	1	1	0	1	1656	502	30	0	1	1	1	0	1	1656	502	30	0
+google_vizier/snapshot-038ca5e5b5a5	google_vizier	en	4096		1	1	1	0	0	0	0	1	4082	1151	0	0	1	0	0	0	1	3920	1115	1	0	1	1	1	0	1	2363	688	61	0	1	1	1	0	1	2363	688	61	0
+google_vizier/snapshot-038ca5e5b5a5	google_vizier	en	4096	1024	1	1	1	0	0	0	0	1	3591	1018	0	0	1	0	0	0	1	3456	993	1	0	1	1	1	0	1	2163	633	61	0	1	1	1	0	1	2163	633	61	0
+google_vizier/snapshot-038ca5e5b5a5	google_vizier	zh	2048		1	1	1	0	0	0	0	1	1998	541	0	0	1	0	0	0	1	2032	559	1	0	1	1	1	0	1	1637	497	31	0	1	1	1	0	1	1637	497	31	0
+google_vizier/snapshot-038ca5e5b5a5	google_vizier	zh	2048	512	1	1	1	0	0	0	0	1	1867	488	0	0	1	0	0	0	1	1901	506	1	0	1	1	1	0	1	1656	502	29	0	1	1	1	0	1	1656	502	29	0
+google_vizier/snapshot-038ca5e5b5a5	google_vizier	zh	4096		1	1	1	0	0	0	0	1	4082	1151	0	0	1	0	0	0	1	3883	1112	1	0	1	1	1	0	1	2363	688	61	0	1	1	1	0	1	2363	688	61	0
+google_vizier/snapshot-038ca5e5b5a5	google_vizier	zh	4096	1024	1	1	1	0	0	0	0	1	3376	966	0	0	1	0	0	0	1	3441	994	0	0	1	1	1	0	1	1657	503	61	0	1	1	1	0	1	1657	503	61	0
+google_vizier/snapshot-03a3f0b8011b	google_vizier	en	2048		1	1	1	0	0	0	0	1	2027	580	0	0	1	0	0	0	1	808	221	40	0	1	1	1	0	1	1131	304	40	0	1	1	1	0	1	1131	304	40	0
+google_vizier/snapshot-03a3f0b8011b	google_vizier	en	2048	512	1	1	1	0	0	0	0	1	1699	507	0	0	1	0	0	0	1	1748	498	6	0	1	1	1	0	1	1150	309	33	0	1	1	1	0	1	1150	309	33	0
+google_vizier/snapshot-03a3f0b8011b	google_vizier	en	4096		1	1	1	0	0	0	0	1	4075	1085	0	0	1	0	0	0	1	4061	1071	3	0	1	1	1	0	1	4073	1076	6	0	1	1	1	0	1	4073	1076	6	0
+google_vizier/snapshot-03a3f0b8011b	google_vizier	en	4096	1024	1	1	1	0	0	0	0	1	3814	1019	0	0	1	0	0	0	1	3736	990	6	0	1	1	1	0	1	3833	1009	9	0	1	1	1	0	1	3833	1009	9	0
+google_vizier/snapshot-03a3f0b8011b	google_vizier	zh	2048		1	1	1	0	0	0	0	1	1992	570	0	0	1	0	0	0	1	2041	561	6	0	1	1	1	0	1	1131	304	39	0	1	1	1	0	1	1131	304	39	0
+google_vizier/snapshot-03a3f0b8011b	google_vizier	zh	2048	512	1	1	1	0	0	0	0	1	1664	497	0	0	1	0	0	0	1	1713	488	6	0	1	1	1	0	1	1150	309	32	0	1	1	1	0	1	1150	309	32	0
+google_vizier/snapshot-03a3f0b8011b	google_vizier	zh	4096		1	1	1	0	0	0	0	1	4081	1077	0	0	1	0	0	0	1	3865	1009	4	0	1	1	1	0	1	4079	1068	7	0	1	1	1	0	1	4079	1068	7	0
+google_vizier/snapshot-03a3f0b8011b	google_vizier	zh	4096	1024	1	1	1	0	0	0	0	1	3861	1021	0	0	1	0	0	0	1	3777	992	5	0	1	1	1	0	1	3857	1011	6	0	1	1	1	0	1	3857	1011	6	0
+google_vizier/snapshot-05568ade5869	google_vizier	en	2048		1	1	1	0	0	0	0	1	2027	588	0	0	1	0	0	0	1	1903	556	4	0	1	1	1	0	1	1981	555	18	0	1	1	1	0	1	1981	555	18	0
+google_vizier/snapshot-05568ade5869	google_vizier	en	2048	512	1	1	1	0	0	0	0	1	1733	506	0	0	1	0	0	0	1	1609	474	4	0	1	1	1	0	1	1836	510	15	0	1	1	1	0	1	1836	510	15	0
+google_vizier/snapshot-05568ade5869	google_vizier	en	4096		1	1	1	0	0	0	0	1	4055	1169	0	0	1	0	0	0	1	4029	1159	4	0	1	1	1	0	1	4075	1172	15	0	1	1	1	0	1	4075	1172	15	0
+google_vizier/snapshot-05568ade5869	google_vizier	en	4096	1024	1	1	1	0	0	0	0	1	3457	1009	0	0	1	0	0	0	1	3333	977	4	0	1	1	1	0	1	2353	643	63	0	1	1	1	0	1	2353	643	63	0
+google_vizier/snapshot-05568ade5869	google_vizier	zh	2048		1	1	1	0	0	0	0	1	2027	588	0	0	1	0	0	0	1	1903	556	4	0	1	1	1	0	1	1981	555	18	0	1	1	1	0	1	1981	555	18	0
+google_vizier/snapshot-05568ade5869	google_vizier	zh	2048	512	1	1	1	0	0	0	0	1	1733	506	0	0	1	0	0	0	1	1609	474	4	0	1	1	1	0	1	1836	510	15	0	1	1	1	0	1	1836	510	15	0
+google_vizier/snapshot-05568ade5869	google_vizier	zh	4096		1	1	1	0	0	0	0	1	4055	1169	0	0	1	0	0	0	1	4029	1159	4	0	1	1	1	0	1	4075	1172	15	0	1	1	1	0	1	4075	1172	15	0
+google_vizier/snapshot-05568ade5869	google_vizier	zh	4096	1024	1	1	1	0	0	0	0	1	3457	1009	0	0	1	0	0	0	1	3333	977	4	0	1	1	1	0	1	2353	643	63	0	1	1	1	0	1	2353	643	63	0
+huggingface_diffusers/snapshot-0045729f04da	huggingface_diffusers	en	2048		1	0	0	1	0	0	0	1	2031	557	0	0	1	0	0	0	1	2031	557	0	0	1	0	0	0	1	2031	557	0	0	1	0	0	0	1	2031	557	0	0
+huggingface_diffusers/snapshot-0045729f04da	huggingface_diffusers	en	2048	512	1	0	0	1	0	0	0	1	1825	500	0	0	1	0	0	0	1	1825	500	0	0	1	0	0	0	1	1825	500	0	0	1	0	0	0	1	1825	500	0	0
+huggingface_diffusers/snapshot-0045729f04da	huggingface_diffusers	en	4096		1	0	0	1	0	0	1	1	4093	1105	0	0	1	0	0	1	1	4093	1105	0	0	1	0	0	1	1	4093	1105	0	0	1	0	0	1	1	4093	1105	0	0
+huggingface_diffusers/snapshot-0045729f04da	huggingface_diffusers	en	4096	1024	1	0	0	1	0	0	1	1	3661	1015	0	0	1	0	0	1	1	3661	1015	0	0	1	0	0	1	1	3661	1015	0	0	1	0	0	1	1	3661	1015	0	0
+huggingface_diffusers/snapshot-0045729f04da	huggingface_diffusers	zh	2048		1	0	0	1	0	0	0	1	1960	535	0	0	1	0	0	0	1	1960	535	0	0	1	0	0	0	1	1960	535	0	0	1	0	0	0	1	1960	535	0	0
+huggingface_diffusers/snapshot-0045729f04da	huggingface_diffusers	zh	2048	512	1	0	0	1	0	0	0	1	1808	492	0	0	1	0	0	0	1	1808	492	0	0	1	0	0	0	1	1808	492	0	0	1	0	0	0	1	1808	492	0	0
+huggingface_diffusers/snapshot-0045729f04da	huggingface_diffusers	zh	4096		1	0	0	1	0	0	1	1	4080	1101	0	0	1	0	0	1	1	4080	1101	0	0	1	0	0	1	1	4080	1101	0	0	1	0	0	1	1	4080	1101	0	0
+huggingface_diffusers/snapshot-0045729f04da	huggingface_diffusers	zh	4096	1024	1	0	0	1	0	0	1	1	3780	1023	0	0	1	0	0	1	1	3780	1023	0	0	1	0	0	1	1	3780	1023	0	0	1	0	0	1	1	3780	1023	0	0
+huggingface_diffusers/snapshot-00decb3ab09d	huggingface_diffusers	en	2048		1	1	1	0	0	0	0	1	2025	528	0	0	1	0	0	0	1	418	132	51	0	1	1	1	0	1	889	275	51	0	1	1	1	0	1	889	275	51	0
+huggingface_diffusers/snapshot-00decb3ab09d	huggingface_diffusers	en	2048	512	1	1	1	0	0	0	0	1	1887	493	0	0	1	0	0	0	1	437	137	47	0	1	1	1	0	1	908	280	47	0	1	1	1	0	1	908	280	47	0
+huggingface_diffusers/snapshot-00decb3ab09d	huggingface_diffusers	en	4096		1	1	1	0	0	0	0	1	4087	1118	0	0	1	0	0	0	1	3768	1021	4	0	1	1	1	0	1	3989	1086	13	1	1	1	1	0	1	2455	725	61	0
+huggingface_diffusers/snapshot-00decb3ab09d	huggingface_diffusers	en	4096	1024	1	1	1	0	0	0	0	1	3788	1010	0	0	1	0	0	0	1	3620	958	4	0	1	1	1	0	1	3635	984	11	1	1	1	1	0	1	2307	662	61	0
+huggingface_diffusers/snapshot-00decb3ab09d	huggingface_diffusers	zh	2048		1	1	1	0	0	0	0	1	2025	528	0	0	1	0	0	0	1	418	132	51	0	1	1	1	0	1	889	275	51	0	1	1	1	0	1	889	275	51	0
+huggingface_diffusers/snapshot-00decb3ab09d	huggingface_diffusers	zh	2048	512	1	1	1	0	0	0	0	1	1887	493	0	0	1	0	0	0	1	437	137	47	0	1	1	1	0	1	908	280	47	0	1	1	1	0	1	908	280	47	0
+huggingface_diffusers/snapshot-00decb3ab09d	huggingface_diffusers	zh	4096		1	1	1	0	0	0	0	1	4057	1126	0	0	1	0	0	0	1	3968	1100	3	0	1	1	1	0	1	3910	1060	11	0	1	1	1	0	1	3910	1060	11	0
+huggingface_diffusers/snapshot-00decb3ab09d	huggingface_diffusers	zh	4096	1024	1	1	1	0	0	0	0	1	3631	1006	0	0	1	0	0	0	1	3164	841	9	0	1	1	1	0	1	3635	984	9	0	1	1	1	0	1	3635	984	9	0
+huggingface_diffusers/snapshot-04a559caa825	huggingface_diffusers	en	2048		1	0	0	1	0	0	1	1	2026	557	0	0	1	0	0	1	1	2026	557	0	0	1	0	0	1	1	2026	557	0	0	1	0	0	1	1	2026	557	0	0
+huggingface_diffusers/snapshot-04a559caa825	huggingface_diffusers	en	2048	512	1	0	0	1	0	0	1	1	1870	510	0	0	1	0	0	1	1	1870	510	0	0	1	0	0	1	1	1870	510	0	0	1	0	0	1	1	1870	510	0	0
+huggingface_diffusers/snapshot-04a559caa825	huggingface_diffusers	en	4096		1	0	0	1	0	0	1	1	4064	1050	0	0	1	0	0	1	1	4064	1050	0	0	1	0	0	1	1	4064	1050	0	0	1	0	0	1	1	4064	1050	0	0
+huggingface_diffusers/snapshot-04a559caa825	huggingface_diffusers	en	4096	1024	1	0	0	1	0	0	1	1	3904	987	0	0	1	0	0	1	1	3904	987	0	0	1	0	0	1	1	3904	987	0	0	1	0	0	1	1	3904	987	0	0
+huggingface_diffusers/snapshot-04a559caa825	huggingface_diffusers	zh	2048		1	0	0	1	0	0	1	1	2026	522	0	0	1	0	0	1	1	2026	522	0	0	1	0	0	1	1	2026	522	0	0	1	0	0	1	1	2026	522	0	0
+huggingface_diffusers/snapshot-04a559caa825	huggingface_diffusers	zh	2048	512	1	0	0	1	0	0	1	1	1718	469	0	0	1	0	0	1	1	1718	469	0	0	1	0	0	1	1	1718	469	0	0	1	0	0	1	1	1718	469	0	0
+huggingface_diffusers/snapshot-04a559caa825	huggingface_diffusers	zh	4096		1	0	0	1	0	0	1	1	4023	1012	0	0	1	0	0	1	1	4023	1012	0	0	1	0	0	1	1	4023	1012	0	0	1	0	0	1	1	4023	1012	0	0
+huggingface_diffusers/snapshot-04a559caa825	huggingface_diffusers	zh	4096	1024	1	0	0	1	0	0	1	1	4043	1018	0	0	1	0	0	1	1	4043	1018	0	0	1	0	0	1	1	4043	1018	0	0	1	0	0	1	1	4043	1018	0	0
+huggingface_diffusers/snapshot-08f627a17a8d	huggingface_diffusers	en	2048		1	0	0	0	0	0	0	1	1955	506	0	0	1	0	0	0	1	2037	521	0	0	0	0	0	0	1	1955	506	0	0	0	0	0	0	1	1955	506	0	0
+huggingface_diffusers/snapshot-08f627a17a8d	huggingface_diffusers	en	2048	512	1	0	0	0	0	0	0	1	1974	511	0	0	1	0	0	0	1	1655	430	8	0	0	0	0	0	1	1974	511	0	0	0	0	0	0	1	1974	511	0	0
+huggingface_diffusers/snapshot-08f627a17a8d	huggingface_diffusers	en	4096		1	0	0	1	0	0	1	1	4067	1018	0	0	1	0	0	1	1	4067	1018	0	0	1	0	0	1	1	4067	1018	0	0	1	0	0	1	1	4067	1018	0	0
+huggingface_diffusers/snapshot-08f627a17a8d	huggingface_diffusers	en	4096	1024	1	0	0	1	0	0	1	1	3908	987	0	0	1	0	0	1	1	3908	987	0	0	1	0	0	1	1	3908	987	0	0	1	0	0	1	1	3908	987	0	0
+huggingface_diffusers/snapshot-08f627a17a8d	huggingface_diffusers	zh	2048		1	0	0	0	0	0	0	1	1955	506	0	0	1	0	0	0	1	2037	521	0	0	0	0	0	0	1	1955	506	0	0	0	0	0	0	1	1955	506	0	0
+huggingface_diffusers/snapshot-08f627a17a8d	huggingface_diffusers	zh	2048	512	1	0	0	0	0	0	0	1	1974	511	0	0	1	0	0	0	1	1655	430	8	0	0	0	0	0	1	1974	511	0	0	0	0	0	0	1	1974	511	0	0
+huggingface_diffusers/snapshot-08f627a17a8d	huggingface_diffusers	zh	4096		1	0	0	1	0	0	1	1	4067	1018	0	0	1	0	0	1	1	4067	1018	0	0	1	0	0	1	1	4067	1018	0	0	1	0	0	1	1	4067	1018	0	0
+huggingface_diffusers/snapshot-08f627a17a8d	huggingface_diffusers	zh	4096	1024	1	0	0	1	0	0	1	1	3908	987	0	0	1	0	0	1	1	3908	987	0	0	1	0	0	1	1	3908	987	0	0	1	0	0	1	1	3908	987	0	0
+huggingface_diffusers/snapshot-0d7ff00c3805	huggingface_diffusers	en	2048		1	0	0	0	0	0	0	1	2037	520	0	0	1	0	0	0	1	582	169	43	1	0	0	0	0	1	2037	520	0	0	0	0	0	0	1	2037	520	0	0
+huggingface_diffusers/snapshot-0d7ff00c3805	huggingface_diffusers	en	2048	512	1	0	0	0	0	0	0	1	1962	504	0	0	1	0	0	0	1	601	174	41	1	0	0	0	0	1	1962	504	0	0	0	0	0	0	1	1962	504	0	0
+huggingface_diffusers/snapshot-0d7ff00c3805	huggingface_diffusers	en	4096		1	0	0	0	0	0	0	1	4054	1015	0	0	1	0	0	0	1	3819	948	8	0	0	0	0	0	1	4054	1015	0	0	0	0	0	0	1	4054	1015	0	0
+huggingface_diffusers/snapshot-0d7ff00c3805	huggingface_diffusers	en	4096	1024	1	0	0	0	0	0	0	1	4074	1021	0	0	1	0	0	0	1	3839	954	8	0	0	0	0	0	1	4074	1021	0	0	0	0	0	0	1	4074	1021	0	0
+huggingface_diffusers/snapshot-0d7ff00c3805	huggingface_diffusers	zh	2048		1	0	0	0	0	0	0	1	2038	521	0	0	1	0	0	0	1	583	170	43	1	0	0	0	0	1	2038	521	0	0	0	0	0	0	1	2038	521	0	0
+huggingface_diffusers/snapshot-0d7ff00c3805	huggingface_diffusers	zh	2048	512	1	0	0	0	0	0	0	1	1963	505	0	0	1	0	0	0	1	602	175	41	1	0	0	0	0	1	1963	505	0	0	0	0	0	0	1	1963	505	0	0
+huggingface_diffusers/snapshot-0d7ff00c3805	huggingface_diffusers	zh	4096		1	0	0	0	0	0	0	1	4052	1013	0	0	1	0	0	0	1	4096	1020	4	0	0	0	0	0	1	4052	1013	0	0	0	0	0	0	1	4052	1013	0	0
+huggingface_diffusers/snapshot-0d7ff00c3805	huggingface_diffusers	zh	4096	1024	1	0	0	0	0	0	0	1	4072	1019	0	0	1	0	0	0	1	3837	952	8	0	0	0	0	0	1	4072	1019	0	0	0	0	0	0	1	4072	1019	0	0
+huggingface_diffusers/snapshot-1145511e186e	huggingface_diffusers	en	2048		1	0	0	0	0	0	0	0	2035	543	0	0	1	0	0	0	1	1555	410	14	0	0	0	0	0	0	2035	543	0	0	0	0	0	0	0	2035	543	0	0
+huggingface_diffusers/snapshot-1145511e186e	huggingface_diffusers	en	2048	512	1	0	0	0	0	0	0	0	1913	507	0	0	1	0	0	0	1	1433	374	14	0	0	0	0	0	0	1913	507	0	0	0	0	0	0	0	1913	507	0	0
+huggingface_diffusers/snapshot-1145511e186e	huggingface_diffusers	en	4096		1	0	0	0	0	0	0	0	4089	1081	0	0	1	0	0	0	1	4036	1063	4	0	0	0	0	0	0	4089	1081	0	0	0	0	0	0	0	4089	1081	0	0
+huggingface_diffusers/snapshot-1145511e186e	huggingface_diffusers	en	4096	1024	1	0	0	0	0	0	0	0	3844	1023	0	0	1	0	0	0	1	3793	1007	3	0	0	0	0	0	0	3844	1023	0	0	0	0	0	0	0	3844	1023	0	0
+huggingface_diffusers/snapshot-1145511e186e	huggingface_diffusers	zh	2048		1	0	0	0	0	0	0	1	1943	543	0	0	1	0	0	0	1	1545	432	14	1	0	0	0	0	1	1943	543	0	0	0	0	0	0	1	1943	543	0	0
+huggingface_diffusers/snapshot-1145511e186e	huggingface_diffusers	zh	2048	512	1	0	0	0	0	0	0	1	1820	505	0	0	1	0	0	0	1	1831	510	1	0	0	0	0	0	1	1820	505	0	0	0	0	0	0	1	1820	505	0	0
+huggingface_diffusers/snapshot-1145511e186e	huggingface_diffusers	zh	4096		1	0	0	0	0	0	0	1	3960	1069	0	0	1	0	0	0	1	3850	1039	4	0	0	0	0	0	1	3960	1069	0	0	0	0	0	0	1	3960	1069	0	0
+huggingface_diffusers/snapshot-1145511e186e	huggingface_diffusers	zh	4096	1024	1	0	0	0	0	0	0	1	3656	990	0	0	1	0	0	0	1	3580	969	4	0	0	0	0	0	1	3656	990	0	0	0	0	0	0	1	3656	990	0	0
+huggingface_diffusers/snapshot-124c8814f41f	huggingface_diffusers	en	2048		1	1	1	1	1	1	1	1	2016	566	0	0	1	1	1	1	1	2016	566	0	0	1	1	1	1	1	2016	566	0	0	1	1	1	1	1	2016	566	0	0
+huggingface_diffusers/snapshot-124c8814f41f	huggingface_diffusers	en	2048	512	1	1	1	1	0	0	1	1	1739	493	0	0	1	0	0	1	1	1739	493	0	0	1	1	1	1	1	1678	475	2	0	1	1	1	1	1	1678	475	2	0
+huggingface_diffusers/snapshot-124c8814f41f	huggingface_diffusers	en	4096		1	1	1	1	1	1	1	1	4017	1089	0	0	1	1	1	1	1	4017	1089	0	0	1	1	1	1	1	4017	1089	0	0	1	1	1	1	1	4017	1089	0	0
+huggingface_diffusers/snapshot-124c8814f41f	huggingface_diffusers	en	4096	1024	1	1	1	1	1	1	1	1	3755	1023	0	0	1	1	1	1	1	3755	1023	0	0	1	1	1	1	1	3755	1023	0	0	1	1	1	1	1	3755	1023	0	0
+huggingface_diffusers/snapshot-124c8814f41f	huggingface_diffusers	zh	2048		1	1	1	1	0	0	1	0	2012	546	0	0	1	0	0	1	1	2012	546	0	0	1	1	1	0	1	1909	512	11	1	1	1	1	1	1	2047	556	5	0
+huggingface_diffusers/snapshot-124c8814f41f	huggingface_diffusers	zh	2048	512	1	1	1	1	0	0	1	0	1855	507	0	0	1	0	0	1	1	1855	507	0	0	1	1	1	0	1	1873	502	10	1	1	1	1	1	1	1585	442	5	0
+huggingface_diffusers/snapshot-124c8814f41f	huggingface_diffusers	zh	4096		1	1	1	1	0	0	1	0	4090	1095	0	0	1	0	0	1	1	4090	1095	0	0	1	1	1	1	1	4001	1070	3	0	1	1	1	1	1	4001	1070	3	0
+huggingface_diffusers/snapshot-124c8814f41f	huggingface_diffusers	zh	4096	1024	1	1	1	1	0	0	1	0	3781	1015	0	0	1	0	0	1	1	3781	1015	0	0	1	1	1	1	1	3727	1002	2	0	1	1	1	1	1	3727	1002	2	0
+huggingface_diffusers/snapshot-125fc137fdf1	huggingface_diffusers	en	2048		1	0	0	0	0	0	0	1	2037	543	0	0	1	0	0	0	1	646	181	36	0	0	0	0	0	1	2037	543	0	0	0	0	0	0	1	2037	543	0	0
+huggingface_diffusers/snapshot-125fc137fdf1	huggingface_diffusers	en	2048	512	1	0	0	0	0	0	0	1	1906	509	0	0	1	0	0	0	1	665	186	34	0	0	0	0	0	1	1906	509	0	0	0	0	0	0	1	1906	509	0	0
+huggingface_diffusers/snapshot-125fc137fdf1	huggingface_diffusers	en	4096		1	0	0	0	0	0	0	1	4077	1083	0	0	1	0	0	0	1	3901	1023	4	0	0	0	0	0	1	4077	1083	0	0	0	0	0	0	1	4077	1083	0	0
+huggingface_diffusers/snapshot-125fc137fdf1	huggingface_diffusers	en	4096	1024	1	0	0	0	0	0	0	1	3812	1015	0	0	1	0	0	0	1	991	278	61	0	0	0	0	0	1	3812	1015	0	0	0	0	0	0	1	3812	1015	0	0
+huggingface_diffusers/snapshot-125fc137fdf1	huggingface_diffusers	zh	2048		1	0	0	0	0	0	0	1	2037	543	0	0	1	0	0	0	1	646	181	36	0	0	0	0	0	1	2037	543	0	0	0	0	0	0	1	2037	543	0	0
+huggingface_diffusers/snapshot-125fc137fdf1	huggingface_diffusers	zh	2048	512	1	0	0	0	0	0	0	1	1906	509	0	0	1	0	0	0	1	665	186	34	0	0	0	0	0	1	1906	509	0	0	0	0	0	0	1	1906	509	0	0
+huggingface_diffusers/snapshot-125fc137fdf1	huggingface_diffusers	zh	4096		1	0	0	0	0	0	0	1	4074	1068	0	0	1	0	0	0	1	3901	1023	5	0	0	0	0	0	1	4074	1068	0	0	0	0	0	0	1	4074	1068	0	0
+huggingface_diffusers/snapshot-125fc137fdf1	huggingface_diffusers	zh	4096	1024	1	0	0	0	0	0	0	1	3719	978	0	0	1	0	0	0	1	898	241	61	0	0	0	0	0	1	3719	978	0	0	0	0	0	0	1	3719	978	0	0
+huggingface_evaluate/snapshot-00ac2f85ca58	huggingface_evaluate	en	2048		1	0	0	0	0	0	0	1	1989	574	0	0	1	0	0	0	1	2014	577	1	0	0	0	0	0	1	1989	574	0	0	0	0	0	0	1	1989	574	0	0
+huggingface_evaluate/snapshot-00ac2f85ca58	huggingface_evaluate	en	2048	512	1	0	0	0	0	0	0	1	1718	504	0	0	1	0	0	0	1	1743	507	1	0	0	0	0	0	1	1718	504	0	0	0	0	0	0	1	1718	504	0	0
+huggingface_evaluate/snapshot-00ac2f85ca58	huggingface_evaluate	en	4096		1	0	0	0	0	0	0	1	4094	1118	0	0	1	0	0	0	1	3704	1035	12	0	0	0	0	0	1	4094	1118	0	0	0	0	0	0	1	4094	1118	0	0
+huggingface_evaluate/snapshot-00ac2f85ca58	huggingface_evaluate	en	4096	1024	1	0	0	0	0	0	0	1	3535	992	0	0	1	0	0	0	1	3560	995	1	0	0	0	0	0	1	3535	992	0	0	0	0	0	0	1	3535	992	0	0
+huggingface_evaluate/snapshot-00ac2f85ca58	huggingface_evaluate	zh	2048		1	0	0	0	0	0	0	1	1989	574	0	0	1	0	0	0	1	2014	577	1	0	0	0	0	0	1	1989	574	0	0	0	0	0	0	1	1989	574	0	0
+huggingface_evaluate/snapshot-00ac2f85ca58	huggingface_evaluate	zh	2048	512	1	0	0	0	0	0	0	1	1815	505	0	0	1	0	0	0	1	1840	508	1	0	0	0	0	0	1	1815	505	0	0	0	0	0	0	1	1815	505	0	0
+huggingface_evaluate/snapshot-00ac2f85ca58	huggingface_evaluate	zh	4096		1	0	0	0	0	0	0	1	4063	1113	0	0	1	0	0	0	1	3704	1035	11	0	0	0	0	0	1	4063	1113	0	0	0	0	0	0	1	4063	1113	0	0
+huggingface_evaluate/snapshot-00ac2f85ca58	huggingface_evaluate	zh	4096	1024	1	0	0	0	0	0	0	1	3535	992	0	0	1	0	0	0	1	3560	995	1	0	0	0	0	0	1	3535	992	0	0	0	0	0	0	1	3535	992	0	0
+huggingface_evaluate/snapshot-03a23748066c	huggingface_evaluate	en	2048		1	0	0	0	0	0	0	1	1956	512	0	0	1	0	0	0	1	1840	483	5	0	0	0	0	0	1	1956	512	0	0	0	0	0	0	1	1956	512	0	0
+huggingface_evaluate/snapshot-03a23748066c	huggingface_evaluate	en	2048	512	1	0	0	0	0	0	0	1	1943	509	0	0	1	0	0	0	1	1827	480	5	0	0	0	0	0	1	1943	509	0	0	0	0	0	0	1	1943	509	0	0
+huggingface_evaluate/snapshot-03a23748066c	huggingface_evaluate	en	4096		1	0	0	0	0	0	0	1	4089	968	0	0	1	0	0	0	1	3954	944	4	0	0	0	0	0	1	4089	968	0	0	0	0	0	0	1	4089	968	0	0
+huggingface_evaluate/snapshot-03a23748066c	huggingface_evaluate	en	4096	1024	1	0	0	0	0	0	0	1	4096	968	0	0	1	0	0	0	1	3961	944	4	0	0	0	0	0	1	4096	968	0	0	0	0	0	0	1	4096	968	0	0
+huggingface_evaluate/snapshot-03a23748066c	huggingface_evaluate	zh	2048		1	0	0	0	0	0	0	1	1956	512	0	0	1	0	0	0	1	1840	483	5	0	0	0	0	0	1	1956	512	0	0	0	0	0	0	1	1956	512	0	0
+huggingface_evaluate/snapshot-03a23748066c	huggingface_evaluate	zh	2048	512	1	0	0	0	0	0	0	1	1943	509	0	0	1	0	0	0	1	1827	480	5	0	0	0	0	0	1	1943	509	0	0	0	0	0	0	1	1943	509	0	0
+huggingface_evaluate/snapshot-03a23748066c	huggingface_evaluate	zh	4096		1	0	0	0	0	0	0	1	4089	968	0	0	1	0	0	0	1	3955	944	4	0	0	0	0	0	1	4089	968	0	0	0	0	0	0	1	4089	968	0	0
+huggingface_evaluate/snapshot-03a23748066c	huggingface_evaluate	zh	4096	1024	1	0	0	0	0	0	0	1	4096	968	0	0	1	0	0	0	1	3962	944	4	0	0	0	0	0	1	4096	968	0	0	0	0	0	0	1	4096	968	0	0
+huggingface_evaluate/snapshot-05a175e676e5	huggingface_evaluate	en	2048		1	1	1	0	0	0	0	1	1984	520	0	0	1	0	0	0	1	413	132	34	1	1	1	1	0	1	681	212	34	1	1	1	1	0	1	1880	468	11	0
+huggingface_evaluate/snapshot-05a175e676e5	huggingface_evaluate	en	2048	512	1	1	1	0	0	0	0	1	1928	506	0	0	1	0	0	0	1	432	137	33	1	1	1	1	0	1	700	217	33	1	1	1	1	0	1	1899	473	10	0
+huggingface_evaluate/snapshot-05a175e676e5	huggingface_evaluate	en	4096		1	1	1	1	0	0	1	1	3989	1091	0	0	1	0	0	1	1	3989	1091	0	0	1	1	1	1	1	4001	1106	3	0	1	1	1	1	1	4001	1106	3	0
+huggingface_evaluate/snapshot-05a175e676e5	huggingface_evaluate	en	4096	1024	1	1	1	1	0	0	1	1	3641	989	0	0	1	0	0	1	1	3641	989	0	0	1	1	1	1	1	3592	972	4	0	1	1	1	1	1	3592	972	4	0
+huggingface_evaluate/snapshot-05a175e676e5	huggingface_evaluate	zh	2048		1	1	1	0	0	0	0	1	2004	610	0	0	1	0	0	0	1	2024	613	3	0	1	1	1	0	1	1997	625	9	0	1	1	1	0	1	1997	625	9	0
+huggingface_evaluate/snapshot-05a175e676e5	huggingface_evaluate	zh	2048	512	1	1	1	0	0	0	0	1	1680	510	0	0	1	0	0	0	1	1636	507	3	0	1	1	1	0	1	1434	453	9	0	1	1	1	0	1	1434	453	9	0
+huggingface_evaluate/snapshot-05a175e676e5	huggingface_evaluate	zh	4096		1	1	1	1	0	0	1	1	4065	1105	0	0	1	0	0	1	1	4065	1105	0	0	1	1	1	1	1	3979	1077	6	0	1	1	1	1	1	3979	1077	6	0
+huggingface_evaluate/snapshot-05a175e676e5	huggingface_evaluate	zh	4096	1024	1	1	1	1	0	0	1	1	3731	1003	0	0	1	0	0	1	1	3731	1003	0	0	1	1	1	1	1	3704	1015	6	0	1	1	1	1	1	3704	1015	6	0
+huggingface_evaluate/snapshot-09c66cdfd55f	huggingface_evaluate	en	2048		1	1	1	0	0	0	0	1	2002	520	0	0	1	0	0	0	1	2009	516	4	0	1	1	1	0	1	1998	526	8	0	1	1	1	0	1	1998	526	8	0
+huggingface_evaluate/snapshot-09c66cdfd55f	huggingface_evaluate	en	2048	512	1	1	1	0	0	0	0	1	1835	473	0	0	1	0	0	0	1	1842	469	4	0	1	1	1	0	1	1831	479	8	0	1	1	1	0	1	1831	479	8	0
+huggingface_evaluate/snapshot-09c66cdfd55f	huggingface_evaluate	en	4096		1	1	1	0	0	0	0	1	4089	1041	0	0	1	0	0	0	1	4096	1037	4	0	1	1	1	0	1	4085	1047	8	0	1	1	1	0	1	4085	1047	8	0
+huggingface_evaluate/snapshot-09c66cdfd55f	huggingface_evaluate	en	4096	1024	1	1	1	0	0	0	0	1	3923	995	0	0	1	0	0	0	1	3930	991	4	0	1	1	1	0	1	3919	1001	8	0	1	1	1	0	1	3919	1001	8	0
+huggingface_evaluate/snapshot-09c66cdfd55f	huggingface_evaluate	zh	2048		1	1	1	0	0	0	0	1	2032	460	0	0	1	0	0	0	1	596	165	38	0	1	1	1	0	1	1005	273	38	0	1	1	1	0	1	1005	273	38	0
+huggingface_evaluate/snapshot-09c66cdfd55f	huggingface_evaluate	zh	2048	512	1	1	1	0	0	0	0	1	2039	460	0	0	1	0	0	0	1	615	170	37	0	1	1	1	0	1	1024	278	37	0	1	1	1	0	1	1024	278	37	0
+huggingface_evaluate/snapshot-09c66cdfd55f	huggingface_evaluate	zh	4096		1	1	1	0	0	0	0	1	4029	959	0	0	1	0	0	0	1	3955	926	2	0	1	1	1	0	1	2039	551	61	0	1	1	1	0	1	2039	551	61	0
+huggingface_evaluate/snapshot-09c66cdfd55f	huggingface_evaluate	zh	4096	1024	1	1	1	0	0	0	0	1	4049	965	0	0	1	0	0	0	1	3975	932	2	0	1	1	1	0	1	2059	557	61	0	1	1	1	0	1	2059	557	61	0
+huggingface_evaluate/snapshot-0b5311c09db9	huggingface_evaluate	en	2048		1	1	1	0	0	0	0	1	2023	530	0	0	1	0	0	0	1	1874	493	2	0	1	1	1	0	1	1885	511	4	0	1	1	1	0	1	1885	511	4	0
+huggingface_evaluate/snapshot-0b5311c09db9	huggingface_evaluate	en	2048	512	1	1	1	0	0	0	0	1	1961	504	0	0	1	0	0	0	1	1812	467	2	0	1	1	1	0	1	1851	501	7	0	1	1	1	0	1	1851	501	7	0
+huggingface_evaluate/snapshot-0b5311c09db9	huggingface_evaluate	en	4096		1	1	1	0	0	0	0	1	4085	1055	0	0	1	0	0	0	1	3857	1006	5	0	1	1	1	0	1	3928	1036	8	0	1	1	1	0	1	3928	1036	8	0
+huggingface_evaluate/snapshot-0b5311c09db9	huggingface_evaluate	en	4096	1024	1	1	1	0	0	0	0	1	3948	1018	0	0	1	0	0	0	1	3720	969	5	0	1	1	1	0	1	3837	1014	6	0	1	1	1	0	1	3837	1014	6	0
+huggingface_evaluate/snapshot-0b5311c09db9	huggingface_evaluate	zh	2048		1	1	1	0	0	0	0	1	2023	530	0	0	1	0	0	0	1	1874	493	2	0	1	1	1	0	1	1885	511	4	0	1	1	1	0	1	1885	511	4	0
+huggingface_evaluate/snapshot-0b5311c09db9	huggingface_evaluate	zh	2048	512	1	1	1	0	0	0	0	1	1961	504	0	0	1	0	0	0	1	1812	467	2	0	1	1	1	0	1	1851	501	7	0	1	1	1	0	1	1851	501	7	0
+huggingface_evaluate/snapshot-0b5311c09db9	huggingface_evaluate	zh	4096		1	1	1	0	0	0	0	1	4085	1055	0	0	1	0	0	0	1	3857	1006	5	0	1	1	1	0	1	3928	1036	8	0	1	1	1	0	1	3928	1036	8	0
+huggingface_evaluate/snapshot-0b5311c09db9	huggingface_evaluate	zh	4096	1024	1	1	1	0	0	0	0	1	3948	1018	0	0	1	0	0	0	1	3720	969	5	0	1	1	1	0	1	3837	1014	6	0	1	1	1	0	1	3837	1014	6	0
+huggingface_evaluate/snapshot-110a34813144	huggingface_evaluate	en	2048		1	0	0	0	0	0	0	1	2017	521	0	0	1	0	0	0	1	1906	491	4	0	0	0	0	0	1	2017	521	0	0	0	0	0	0	1	2017	521	0	0
+huggingface_evaluate/snapshot-110a34813144	huggingface_evaluate	en	2048	512	1	0	0	0	0	0	0	1	1836	474	0	0	1	0	0	0	1	1725	444	4	0	0	0	0	0	1	1836	474	0	0	0	0	0	0	1	1836	474	0	0
+huggingface_evaluate/snapshot-110a34813144	huggingface_evaluate	en	4096		1	1	1	0	0	0	0	1	4096	1028	0	0	1	0	0	0	1	3985	998	4	0	1	1	1	0	1	4032	946	62	1	1	1	1	0	1	4040	959	53	0
+huggingface_evaluate/snapshot-110a34813144	huggingface_evaluate	en	4096	1024	1	1	1	0	0	0	0	1	4040	1020	0	0	1	0	0	0	1	3929	990	4	0	1	1	1	0	1	4076	968	60	1	1	1	1	0	1	4060	965	53	0
+huggingface_evaluate/snapshot-110a34813144	huggingface_evaluate	zh	2048		1	0	0	1	0	0	0	1	1946	508	0	0	1	0	0	0	1	1946	508	0	0	1	0	0	0	1	1946	508	0	0	1	0	0	0	1	1946	508	0	0
+huggingface_evaluate/snapshot-110a34813144	huggingface_evaluate	zh	2048	512	1	0	0	1	0	0	0	1	1927	505	0	0	1	0	0	0	1	1927	505	0	0	1	0	0	0	1	1927	505	0	0	1	0	0	0	1	1927	505	0	0
+huggingface_evaluate/snapshot-110a34813144	huggingface_evaluate	zh	4096		1	1	0	1	0	0	1	1	4011	967	0	0	1	0	0	1	1	4011	967	0	0	1	1	1	0	1	3969	945	58	1	1	0	0	1	1	4011	967	0	0
+huggingface_evaluate/snapshot-110a34813144	huggingface_evaluate	zh	4096	1024	1	1	0	1	0	0	1	1	4031	973	0	0	1	0	0	1	1	4031	973	0	0	1	1	1	0	1	3989	951	58	1	1	0	0	1	1	4031	973	0	0
+huggingface_evaluate/snapshot-14a13a9a900b	huggingface_evaluate	en	2048		1	0	0	0	0	0	0	1	2028	515	0	0	1	0	0	0	1	1946	495	2	0	0	0	0	0	1	2028	515	0	0	0	0	0	0	1	2028	515	0	0
+huggingface_evaluate/snapshot-14a13a9a900b	huggingface_evaluate	en	2048	512	1	0	0	0	0	0	0	1	1995	511	0	0	1	0	0	0	1	1913	491	2	0	0	0	0	0	1	1995	511	0	0	0	0	0	0	1	1995	511	0	0
+huggingface_evaluate/snapshot-14a13a9a900b	huggingface_evaluate	en	4096		1	0	0	0	0	0	0	1	4065	987	0	0	1	0	0	0	1	3965	964	4	0	0	0	0	0	1	4065	987	0	0	0	0	0	0	1	4065	987	0	0
+huggingface_evaluate/snapshot-14a13a9a900b	huggingface_evaluate	en	4096	1024	1	0	0	0	0	0	0	1	4085	993	0	0	1	0	0	0	1	3985	970	4	0	0	0	0	0	1	4085	993	0	0	0	0	0	0	1	4085	993	0	0
+huggingface_evaluate/snapshot-14a13a9a900b	huggingface_evaluate	zh	2048		1	0	0	0	0	0	0	1	2028	515	0	0	1	0	0	0	1	1946	495	2	0	0	0	0	0	1	2028	515	0	0	0	0	0	0	1	2028	515	0	0
+huggingface_evaluate/snapshot-14a13a9a900b	huggingface_evaluate	zh	2048	512	1	0	0	0	0	0	0	1	1995	511	0	0	1	0	0	0	1	1913	491	2	0	0	0	0	0	1	1995	511	0	0	0	0	0	0	1	1995	511	0	0
+huggingface_evaluate/snapshot-14a13a9a900b	huggingface_evaluate	zh	4096		1	0	0	0	0	0	0	1	4065	987	0	0	1	0	0	0	1	3965	964	4	0	0	0	0	0	1	4065	987	0	0	0	0	0	0	1	4065	987	0	0
+huggingface_evaluate/snapshot-14a13a9a900b	huggingface_evaluate	zh	4096	1024	1	0	0	0	0	0	0	1	4085	993	0	0	1	0	0	0	1	3985	970	4	0	0	0	0	0	1	4085	993	0	0	0	0	0	0	1	4085	993	0	0
+huggingface_evaluate/snapshot-166760aac5dc	huggingface_evaluate	en	2048		0	0	0	0	0	0	0	1	2017	521	0	0	0	0	0	0	1	2017	521	0	0	0	0	0	0	1	2017	521	0	0	0	0	0	0	1	2017	521	0	0
+huggingface_evaluate/snapshot-166760aac5dc	huggingface_evaluate	en	2048	512	0	0	0	0	0	0	0	1	1918	498	0	0	0	0	0	0	1	1918	498	0	0	0	0	0	0	1	1918	498	0	0	0	0	0	0	1	1918	498	0	0
+huggingface_evaluate/snapshot-166760aac5dc	huggingface_evaluate	en	4096		1	0	0	0	0	0	0	1	4085	1080	0	0	0	0	0	0	1	4068	1005	13	0	0	0	0	0	1	4085	1080	0	0	0	0	0	0	1	4085	1080	0	0
+huggingface_evaluate/snapshot-166760aac5dc	huggingface_evaluate	en	4096	1024	1	0	0	0	0	0	0	1	3871	1023	0	0	0	0	0	0	1	4070	1018	12	0	0	0	0	0	1	3871	1023	0	0	0	0	0	0	1	3871	1023	0	0
+huggingface_evaluate/snapshot-166760aac5dc	huggingface_evaluate	zh	2048		0	0	0	0	0	0	0	1	2026	524	0	0	0	0	0	0	1	2026	524	0	0	0	0	0	0	1	2026	524	0	0	0	0	0	0	1	2026	524	0	0
+huggingface_evaluate/snapshot-166760aac5dc	huggingface_evaluate	zh	2048	512	0	0	0	0	0	0	0	1	1933	502	0	0	0	0	0	0	1	1933	502	0	0	0	0	0	0	1	1933	502	0	0	0	0	0	0	1	1933	502	0	0
+huggingface_evaluate/snapshot-166760aac5dc	huggingface_evaluate	zh	4096		1	0	0	0	0	0	0	1	4062	1050	0	0	0	0	0	0	1	3995	983	14	0	0	0	0	0	1	4062	1050	0	0	0	0	0	0	1	4062	1050	0	0
+huggingface_evaluate/snapshot-166760aac5dc	huggingface_evaluate	zh	4096	1024	1	0	0	0	0	0	0	1	3949	1020	0	0	0	0	0	0	1	4085	1006	13	0	0	0	0	0	1	3949	1020	0	0	0	0	0	0	1	3949	1020	0	0
+nerfstudio-project_nerfstudio/151	nerfstudio-project_nerfstudio	en	2048		1	0	0	0	0	0	0	0	2007	545	0	0	1	0	0	0	1	1764	494	10	0	0	0	0	0	0	2007	545	0	0	0	0	0	0	0	2007	545	0	0
+nerfstudio-project_nerfstudio/151	nerfstudio-project_nerfstudio	en	2048	512	1	0	0	0	0	0	0	0	1848	512	0	0	1	0	0	0	1	1720	486	7	0	0	0	0	0	0	1848	512	0	0	0	0	0	0	0	1848	512	0	0
+nerfstudio-project_nerfstudio/151	nerfstudio-project_nerfstudio	en	4096		1	0	0	0	0	0	0	0	4032	1054	0	0	1	0	0	0	1	2406	656	44	0	0	0	0	0	0	4032	1054	0	0	0	0	0	0	0	4032	1054	0	0
+nerfstudio-project_nerfstudio/151	nerfstudio-project_nerfstudio	en	4096	1024	1	0	0	0	0	0	0	0	3898	1020	0	0	1	0	0	0	1	2426	662	41	0	0	0	0	0	0	3898	1020	0	0	0	0	0	0	0	3898	1020	0	0
+nerfstudio-project_nerfstudio/151	nerfstudio-project_nerfstudio	zh	2048		1	0	0	0	0	0	0	0	2045	537	0	0	1	0	0	0	1	1870	489	2	0	0	0	0	0	0	2045	537	0	0	0	0	0	0	0	2045	537	0	0
+nerfstudio-project_nerfstudio/151	nerfstudio-project_nerfstudio	zh	2048	512	1	0	0	0	0	0	0	0	1916	498	0	0	1	0	0	0	1	1922	500	1	0	0	0	0	0	0	1916	498	0	0	0	0	0	0	0	1916	498	0	0
+nerfstudio-project_nerfstudio/151	nerfstudio-project_nerfstudio	zh	4096		1	0	0	0	0	0	0	0	4085	1047	0	0	1	0	0	0	1	4045	1043	3	0	0	0	0	0	0	4085	1047	0	0	0	0	0	0	0	4085	1047	0	0
+nerfstudio-project_nerfstudio/151	nerfstudio-project_nerfstudio	zh	4096	1024	1	0	0	0	0	0	0	0	4010	1022	0	0	1	0	0	0	1	3970	1018	3	0	0	0	0	0	0	4010	1022	0	0	0	0	0	0	0	4010	1022	0	0
+nerfstudio-project_nerfstudio/snapshot-004d3fd9e09e	nerfstudio-project_nerfstudio	en	2048		1	0	0	0	0	0	0	1	2046	571	0	0	1	0	0	0	1	508	144	48	0	0	0	0	0	1	2046	571	0	0	0	0	0	0	1	2046	571	0	0
+nerfstudio-project_nerfstudio/snapshot-004d3fd9e09e	nerfstudio-project_nerfstudio	en	2048	512	1	0	0	0	0	0	0	1	1841	512	0	0	1	0	0	0	1	527	149	39	0	0	0	0	0	1	1841	512	0	0	0	0	0	0	1	1841	512	0	0
+nerfstudio-project_nerfstudio/snapshot-004d3fd9e09e	nerfstudio-project_nerfstudio	en	4096		1	1	1	0	0	0	0	1	4057	1162	0	0	1	0	0	0	1	4095	1163	4	0	1	1	1	0	1	3933	1080	62	0	1	1	1	0	1	3933	1080	62	0
+nerfstudio-project_nerfstudio/snapshot-004d3fd9e09e	nerfstudio-project_nerfstudio	en	4096	1024	1	1	1	0	0	0	0	1	3561	1011	0	0	1	0	0	0	1	3599	1012	4	0	1	1	1	0	1	3437	929	62	0	1	1	1	0	1	3437	929	62	0
+nerfstudio-project_nerfstudio/snapshot-004d3fd9e09e	nerfstudio-project_nerfstudio	zh	2048		1	0	0	0	0	0	0	1	2046	554	0	0	1	0	0	0	1	2040	554	3	0	0	0	0	0	1	2046	554	0	0	0	0	0	0	1	2046	554	0	0
+nerfstudio-project_nerfstudio/snapshot-004d3fd9e09e	nerfstudio-project_nerfstudio	zh	2048	512	1	0	0	0	0	0	0	1	1896	510	0	0	1	0	0	0	1	1890	510	3	0	0	0	0	0	1	1896	510	0	0	0	0	0	0	1	1896	510	0	0
+nerfstudio-project_nerfstudio/snapshot-004d3fd9e09e	nerfstudio-project_nerfstudio	zh	4096		1	1	1	0	0	0	0	1	4062	1090	0	0	1	0	0	0	1	3923	1071	4	0	1	1	1	0	1	3938	1008	62	0	1	1	1	0	1	3938	1008	62	0
+nerfstudio-project_nerfstudio/snapshot-004d3fd9e09e	nerfstudio-project_nerfstudio	zh	4096	1024	1	1	1	0	0	0	0	1	3648	1007	0	0	1	0	0	0	1	3642	1007	3	0	1	1	1	0	1	3524	925	62	0	1	1	1	0	1	3524	925	62	0
+nerfstudio-project_nerfstudio/snapshot-00e7676d9e91	nerfstudio-project_nerfstudio	en	2048		1	0	0	0	0	0	0	1	2040	591	0	0	1	0	0	0	1	1792	502	10	0	0	0	0	0	1	2040	591	0	0	0	0	0	0	1	2040	591	0	0
+nerfstudio-project_nerfstudio/snapshot-00e7676d9e91	nerfstudio-project_nerfstudio	en	2048	512	1	0	0	0	0	0	0	1	1766	508	0	0	1	0	0	0	1	1765	497	4	0	0	0	0	0	1	1766	508	0	0	0	0	0	0	1	1766	508	0	0
+nerfstudio-project_nerfstudio/snapshot-00e7676d9e91	nerfstudio-project_nerfstudio	en	4096		1	0	0	1	0	0	1	1	4090	1086	0	0	1	0	0	1	1	4090	1086	0	0	1	0	0	1	1	4090	1086	0	0	1	0	0	1	1	4090	1086	0	0
+nerfstudio-project_nerfstudio/snapshot-00e7676d9e91	nerfstudio-project_nerfstudio	en	4096	1024	1	0	0	1	0	0	1	1	3805	1019	0	0	1	0	0	1	1	3805	1019	0	0	1	0	0	1	1	3805	1019	0	0	1	0	0	1	1	3805	1019	0	0
+nerfstudio-project_nerfstudio/snapshot-00e7676d9e91	nerfstudio-project_nerfstudio	zh	2048		1	0	0	0	0	0	0	0	2038	551	0	0	1	0	0	0	1	2005	530	2	0	0	0	0	0	0	2038	551	0	0	0	0	0	0	0	2038	551	0	0
+nerfstudio-project_nerfstudio/snapshot-00e7676d9e91	nerfstudio-project_nerfstudio	zh	2048	512	1	0	0	0	0	0	0	0	1878	507	0	0	1	0	0	0	1	1767	469	4	0	0	0	0	0	0	1878	507	0	0	0	0	0	0	0	1878	507	0	0
+nerfstudio-project_nerfstudio/snapshot-00e7676d9e91	nerfstudio-project_nerfstudio	zh	4096		1	0	0	0	0	0	0	0	4079	1079	0	0	1	0	0	0	1	3804	1007	6	0	0	0	0	0	0	4079	1079	0	0	0	0	0	0	0	4079	1079	0	0
+nerfstudio-project_nerfstudio/snapshot-00e7676d9e91	nerfstudio-project_nerfstudio	zh	4096	1024	1	0	0	0	0	0	0	0	3845	1013	0	0	1	0	0	0	1	3844	1002	4	0	0	0	0	0	0	3845	1013	0	0	0	0	0	0	0	3845	1013	0	0
+nerfstudio-project_nerfstudio/snapshot-012c9199dae2	nerfstudio-project_nerfstudio	en	2048		1	1	1	0	0	0	0	0	2013	527	0	0	1	0	0	0	1	1845	473	3	0	1	1	1	0	1	1866	507	14	0	1	1	1	0	1	1866	507	14	0
+nerfstudio-project_nerfstudio/snapshot-012c9199dae2	nerfstudio-project_nerfstudio	en	2048	512	1	1	1	0	0	0	0	0	1941	510	0	0	1	0	0	0	1	1836	472	2	0	1	1	1	0	1	1885	512	12	0	1	1	1	0	1	1885	512	12	0
+nerfstudio-project_nerfstudio/snapshot-012c9199dae2	nerfstudio-project_nerfstudio	en	4096		1	1	1	0	0	0	0	0	4031	1012	0	0	1	0	0	0	1	3600	908	7	0	1	1	1	0	1	3963	1006	18	0	1	1	1	0	1	3963	1006	18	0
+nerfstudio-project_nerfstudio/snapshot-012c9199dae2	nerfstudio-project_nerfstudio	en	4096	1024	1	1	1	0	0	0	0	0	4051	1018	0	0	1	0	0	0	1	3620	914	7	0	1	1	1	0	1	3983	1012	18	0	1	1	1	0	1	3983	1012	18	0
+nerfstudio-project_nerfstudio/snapshot-012c9199dae2	nerfstudio-project_nerfstudio	zh	2048		1	1	1	1	0	0	0	0	2041	529	0	0	1	0	0	0	1	2041	529	0	0	1	1	1	0	1	1924	515	17	0	1	1	1	0	1	1924	515	17	0
+nerfstudio-project_nerfstudio/snapshot-012c9199dae2	nerfstudio-project_nerfstudio	zh	2048	512	1	1	1	0	0	0	0	0	1952	511	0	0	1	0	0	0	1	1783	464	2	0	1	1	1	0	1	1761	485	16	0	1	1	1	0	1	1761	485	16	0
+nerfstudio-project_nerfstudio/snapshot-012c9199dae2	nerfstudio-project_nerfstudio	zh	4096		1	1	1	1	0	0	0	0	4094	1056	0	0	1	0	0	0	1	4094	1056	0	0	1	1	1	0	1	4019	1059	8	0	1	1	1	0	1	4019	1059	8	0
+nerfstudio-project_nerfstudio/snapshot-012c9199dae2	nerfstudio-project_nerfstudio	zh	4096	1024	1	1	1	1	0	0	0	0	3972	1022	0	0	1	0	0	0	1	3972	1022	0	0	1	1	1	0	1	3845	1012	8	0	1	1	1	0	1	3845	1012	8	0
+nerfstudio-project_nerfstudio/snapshot-026452525825	nerfstudio-project_nerfstudio	en	2048		1	1	1	0	0	0	0	0	2023	556	0	0	1	0	0	0	1	1729	487	9	1	1	1	1	0	1	1932	510	15	1	1	1	1	0	1	2033	531	12	0
+nerfstudio-project_nerfstudio/snapshot-026452525825	nerfstudio-project_nerfstudio	en	2048	512	1	1	1	0	0	0	0	0	1866	507	0	0	1	0	0	0	1	1572	438	9	1	1	1	1	0	1	1923	506	14	1	1	1	1	0	1	1858	486	10	0
+nerfstudio-project_nerfstudio/snapshot-026452525825	nerfstudio-project_nerfstudio	en	4096		1	1	1	0	0	0	0	0	4096	1073	0	0	1	0	0	0	1	3802	1004	9	1	1	1	1	0	1	3532	912	39	1	1	1	1	0	1	3848	1001	32	0
+nerfstudio-project_nerfstudio/snapshot-026452525825	nerfstudio-project_nerfstudio	en	4096	1024	1	1	1	0	0	0	0	0	3835	1023	0	0	1	0	0	0	1	3541	954	9	1	1	1	1	0	1	3626	933	32	1	1	1	1	0	1	3942	1022	25	0
+nerfstudio-project_nerfstudio/snapshot-026452525825	nerfstudio-project_nerfstudio	zh	2048		1	1	1	0	0	0	0	0	2005	554	0	0	1	0	0	0	1	1970	549	1	0	1	1	1	0	1	1932	510	16	0	1	1	1	0	1	1932	510	16	0
+nerfstudio-project_nerfstudio/snapshot-026452525825	nerfstudio-project_nerfstudio	zh	2048	512	1	1	1	0	0	0	0	0	1769	495	0	0	1	0	0	0	1	1732	488	3	0	1	1	1	0	1	1861	491	15	0	1	1	1	0	1	1861	491	15	0
+nerfstudio-project_nerfstudio/snapshot-026452525825	nerfstudio-project_nerfstudio	zh	4096		1	1	1	0	0	0	0	0	4028	1057	0	0	1	0	0	0	1	3947	1046	3	0	1	1	1	0	1	3943	1039	9	0	1	1	1	0	1	3943	1039	9	0
+nerfstudio-project_nerfstudio/snapshot-026452525825	nerfstudio-project_nerfstudio	zh	4096	1024	1	1	1	0	0	0	0	0	3894	1018	0	0	1	0	0	0	1	3813	1007	3	0	1	1	1	0	1	3809	1000	9	0	1	1	1	0	1	3809	1000	9	0
+nerfstudio-project_nerfstudio/snapshot-03f729dc6c6f	nerfstudio-project_nerfstudio	en	2048		1	1	1	0	0	0	0	1	1939	600	0	0	1	0	0	0	1	1918	588	5	0	1	1	1	0	1	1603	469	62	0	1	1	1	0	1	1603	469	62	0
+nerfstudio-project_nerfstudio/snapshot-03f729dc6c6f	nerfstudio-project_nerfstudio	en	2048	512	1	1	1	0	0	0	0	1	1615	501	0	0	1	0	0	0	1	443	135	58	0	1	1	1	0	1	1390	406	58	0	1	1	1	0	1	1390	406	58	0
+nerfstudio-project_nerfstudio/snapshot-03f729dc6c6f	nerfstudio-project_nerfstudio	en	4096		1	1	1	0	0	0	0	1	4091	1147	0	0	1	0	0	0	1	3907	1106	3	0	1	1	1	0	1	3944	1147	13	0	1	1	1	0	1	3944	1147	13	0
+nerfstudio-project_nerfstudio/snapshot-03f729dc6c6f	nerfstudio-project_nerfstudio	en	4096	1024	1	1	1	0	0	0	0	1	3625	1022	0	0	1	0	0	0	1	3582	1012	4	0	1	1	1	0	1	3307	988	19	0	1	1	1	0	1	3307	988	19	0
+nerfstudio-project_nerfstudio/snapshot-03f729dc6c6f	nerfstudio-project_nerfstudio	zh	2048		1	1	1	0	0	0	0	1	1939	600	0	0	1	0	0	0	1	1918	588	5	0	1	1	1	0	1	1603	469	62	0	1	1	1	0	1	1603	469	62	0
+nerfstudio-project_nerfstudio/snapshot-03f729dc6c6f	nerfstudio-project_nerfstudio	zh	2048	512	1	1	1	0	0	0	0	1	1615	501	0	0	1	0	0	0	1	443	135	58	0	1	1	1	0	1	1390	406	58	0	1	1	1	0	1	1390	406	58	0
+nerfstudio-project_nerfstudio/snapshot-03f729dc6c6f	nerfstudio-project_nerfstudio	zh	4096		1	1	1	0	0	0	0	1	4091	1147	0	0	1	0	0	0	1	3907	1106	3	0	1	1	1	0	1	3944	1147	13	0	1	1	1	0	1	3944	1147	13	0
+nerfstudio-project_nerfstudio/snapshot-03f729dc6c6f	nerfstudio-project_nerfstudio	zh	4096	1024	1	1	1	0	0	0	0	1	3625	1022	0	0	1	0	0	0	1	3582	1012	4	0	1	1	1	0	1	3307	988	19	0	1	1	1	0	1	3307	988	19	0
+nerfstudio-project_nerfstudio/snapshot-058df3e8255c	nerfstudio-project_nerfstudio	en	2048		1	0	0	0	0	0	0	1	2046	571	0	0	1	0	0	0	1	398	121	48	0	0	0	0	0	1	2046	571	0	0	0	0	0	0	1	2046	571	0	0
+nerfstudio-project_nerfstudio/snapshot-058df3e8255c	nerfstudio-project_nerfstudio	en	2048	512	1	0	0	0	0	0	0	1	1841	512	0	0	1	0	0	0	1	417	126	39	0	0	0	0	0	1	1841	512	0	0	0	0	0	0	1	1841	512	0	0
+nerfstudio-project_nerfstudio/snapshot-058df3e8255c	nerfstudio-project_nerfstudio	en	4096		1	0	0	0	0	0	0	1	4017	1141	0	0	1	0	0	0	1	3838	1101	4	0	0	0	0	0	1	4017	1141	0	0	0	0	0	0	1	4017	1141	0	0
+nerfstudio-project_nerfstudio/snapshot-058df3e8255c	nerfstudio-project_nerfstudio	en	4096	1024	1	0	0	0	0	0	0	1	3409	995	0	0	1	0	0	0	1	2891	826	15	0	0	0	0	0	1	3409	995	0	0	0	0	0	0	1	3409	995	0	0
+nerfstudio-project_nerfstudio/snapshot-058df3e8255c	nerfstudio-project_nerfstudio	zh	2048		1	0	0	0	0	0	0	1	2046	554	0	0	1	0	0	0	1	1930	531	3	0	0	0	0	0	1	2046	554	0	0	0	0	0	0	1	2046	554	0	0
+nerfstudio-project_nerfstudio/snapshot-058df3e8255c	nerfstudio-project_nerfstudio	zh	2048	512	1	0	0	0	0	0	0	1	1896	510	0	0	1	0	0	0	1	1780	487	3	0	0	0	0	0	1	1896	510	0	0	0	0	0	0	1	1896	510	0	0
+nerfstudio-project_nerfstudio/snapshot-058df3e8255c	nerfstudio-project_nerfstudio	zh	4096		1	0	0	0	0	0	0	1	4062	1090	0	0	1	0	0	0	1	3813	1048	4	0	0	0	0	0	1	4062	1090	0	0	0	0	0	0	1	4062	1090	0	0
+nerfstudio-project_nerfstudio/snapshot-058df3e8255c	nerfstudio-project_nerfstudio	zh	4096	1024	1	0	0	0	0	0	0	1	3648	1007	0	0	1	0	0	0	1	3532	984	3	0	0	0	0	0	1	3648	1007	0	0	0	0	0	0	1	3648	1007	0	0
+nerfstudio-project_nerfstudio/snapshot-065566fe57fd	nerfstudio-project_nerfstudio	en	2048		1	0	0	0	0	0	0	0	2047	527	0	0	1	0	0	0	1	1848	475	10	0	0	0	0	0	0	2047	527	0	0	0	0	0	0	0	2047	527	0	0
+nerfstudio-project_nerfstudio/snapshot-065566fe57fd	nerfstudio-project_nerfstudio	en	2048	512	1	0	0	0	0	0	0	0	1917	500	0	0	1	0	0	0	1	1998	505	2	0	0	0	0	0	0	1917	500	0	0	0	0	0	0	0	1917	500	0	0
+nerfstudio-project_nerfstudio/snapshot-065566fe57fd	nerfstudio-project_nerfstudio	en	4096		1	0	0	0	0	0	0	0	4088	1018	0	0	1	0	0	0	1	4067	1012	7	0	0	0	0	0	0	4088	1018	0	0	0	0	0	0	0	4088	1018	0	0
+nerfstudio-project_nerfstudio/snapshot-065566fe57fd	nerfstudio-project_nerfstudio	en	4096	1024	1	0	0	0	0	0	0	0	4081	1022	0	0	1	0	0	0	1	4060	1016	7	0	0	0	0	0	0	4081	1022	0	0	0	0	0	0	0	4081	1022	0	0
+nerfstudio-project_nerfstudio/snapshot-065566fe57fd	nerfstudio-project_nerfstudio	zh	2048		1	1	1	0	0	0	0	0	2047	527	0	0	1	0	0	0	1	1848	475	10	0	1	1	1	0	1	2029	529	11	0	1	1	1	0	1	2029	529	11	0
+nerfstudio-project_nerfstudio/snapshot-065566fe57fd	nerfstudio-project_nerfstudio	zh	2048	512	1	1	1	0	0	0	0	0	1914	503	0	0	1	0	0	0	1	1995	508	2	0	1	1	1	0	1	1895	507	9	0	1	1	1	0	1	1895	507	9	0
+nerfstudio-project_nerfstudio/snapshot-065566fe57fd	nerfstudio-project_nerfstudio	zh	4096		1	1	1	0	0	0	0	0	4076	1030	0	0	1	0	0	0	1	4055	1024	7	0	1	1	1	0	1	3999	1018	9	0	1	1	1	0	1	3999	1018	9	0
+nerfstudio-project_nerfstudio/snapshot-065566fe57fd	nerfstudio-project_nerfstudio	zh	4096	1024	1	1	1	0	0	0	0	0	4079	1020	0	0	1	0	0	0	1	4058	1014	7	0	1	1	1	0	1	3790	966	14	0	1	1	1	0	1	3790	966	14	0
+opendilab_ACE/92	opendilab_ACE	en	2048		1	0	0	0	0	0	0	1	1933	482	0	0	1	0	0	0	1	2042	506	0	0	0	0	0	0	1	1933	482	0	0	0	0	0	0	1	1933	482	0	0
+opendilab_ACE/92	opendilab_ACE	en	2048	512	1	0	0	0	0	0	0	1	1952	487	0	0	1	0	0	0	1	1845	457	1	0	0	0	0	0	1	1952	487	0	0	0	0	0	0	1	1952	487	0	0
+opendilab_ACE/92	opendilab_ACE	en	4096		1	0	0	1	0	0	1	1	4085	954	0	0	1	0	0	1	1	4085	954	0	0	1	0	0	1	1	4085	954	0	0	1	0	0	1	1	4085	954	0	0
+opendilab_ACE/92	opendilab_ACE	en	4096	1024	1	0	0	1	0	0	1	1	3931	909	0	0	1	0	0	1	1	3931	909	0	0	1	0	0	1	1	3931	909	0	0	1	0	0	1	1	3931	909	0	0
+opendilab_ACE/92	opendilab_ACE	zh	2048		1	0	0	0	0	0	0	1	2040	526	0	0	1	0	0	0	1	1933	496	1	0	0	0	0	0	1	2040	526	0	0	0	0	0	0	1	2040	526	0	0
+opendilab_ACE/92	opendilab_ACE	zh	2048	512	1	0	0	0	0	0	0	1	1843	477	0	0	1	0	0	0	1	1952	501	0	0	0	0	0	0	1	1843	477	0	0	0	0	0	0	1	1843	477	0	0
+opendilab_ACE/92	opendilab_ACE	zh	4096		1	0	0	1	0	0	1	1	3982	926	0	0	1	0	0	1	1	3982	926	0	0	1	0	0	1	1	3982	926	0	0	1	0	0	1	1	3982	926	0	0
+opendilab_ACE/92	opendilab_ACE	zh	4096	1024	1	0	0	1	0	0	1	1	4002	932	0	0	1	0	0	1	1	4002	932	0	0	1	0	0	1	1	4002	932	0	0	1	0	0	1	1	4002	932	0	0
+opendilab_ACE/snapshot-02c086a73c68	opendilab_ACE	en	2048		1	1	0	1	0	0	1	1	1980	575	0	0	1	0	0	1	1	1980	575	0	0	1	1	1	0	1	1887	516	49	2	1	0	0	1	1	1980	575	0	0
+opendilab_ACE/snapshot-02c086a73c68	opendilab_ACE	en	2048	512	1	0	0	1	0	0	0	1	1720	506	0	0	1	0	0	0	1	1720	506	0	0	1	0	0	0	1	1720	506	0	0	1	0	0	0	1	1720	506	0	0
+opendilab_ACE/snapshot-02c086a73c68	opendilab_ACE	en	4096		1	1	1	1	0	0	1	1	4031	1158	0	0	1	0	0	1	1	4031	1158	0	0	1	1	1	1	1	3445	966	40	0	1	1	1	1	1	3445	966	40	0
+opendilab_ACE/snapshot-02c086a73c68	opendilab_ACE	en	4096	1024	1	1	1	1	0	0	1	1	3577	1023	0	0	1	0	0	1	1	3577	1023	0	0	1	1	1	1	1	3221	896	36	0	1	1	1	1	1	3221	896	36	0
+opendilab_ACE/snapshot-02c086a73c68	opendilab_ACE	zh	2048		1	1	0	1	0	0	0	1	2007	579	0	0	1	0	0	0	1	2007	579	0	0	1	1	1	0	1	1887	516	54	1	1	0	0	0	1	2007	579	0	0
+opendilab_ACE/snapshot-02c086a73c68	opendilab_ACE	zh	2048	512	1	0	0	1	0	0	0	1	1759	509	0	0	1	0	0	0	1	1759	509	0	0	1	0	0	0	1	1759	509	0	0	1	0	0	0	1	1759	509	0	0
+opendilab_ACE/snapshot-02c086a73c68	opendilab_ACE	zh	4096		1	1	1	1	0	0	1	1	3936	1122	0	0	1	0	0	1	1	3936	1122	0	0	1	1	1	1	1	4022	1113	25	0	1	1	1	1	1	4022	1113	25	0
+opendilab_ACE/snapshot-02c086a73c68	opendilab_ACE	zh	4096	1024	1	1	1	1	0	0	1	1	3546	1008	0	0	1	0	0	1	1	3546	1008	0	0	1	1	1	1	1	3707	1023	25	0	1	1	1	1	1	3707	1023	25	0
+opendilab_ACE/snapshot-05906b0e160d	opendilab_ACE	en	2048		1	1	1	0	0	0	0	1	2043	541	0	0	1	0	0	0	1	407	134	39	0	1	1	1	0	1	1826	514	39	0	1	1	1	0	1	1826	514	39	0
+opendilab_ACE/snapshot-05906b0e160d	opendilab_ACE	en	2048	512	1	0	0	0	0	0	0	1	1877	501	0	0	1	0	0	0	1	426	139	36	0	0	0	0	0	1	1877	501	0	0	0	0	0	0	1	1877	501	0	0
+opendilab_ACE/snapshot-05906b0e160d	opendilab_ACE	en	4096		1	1	1	0	0	0	0	1	4037	1060	0	0	1	0	0	0	1	3976	1044	4	0	1	1	1	0	1	2984	827	59	1	1	1	1	0	1	3708	1002	46	0
+opendilab_ACE/snapshot-05906b0e160d	opendilab_ACE	en	4096	1024	1	1	1	0	0	0	0	1	3801	995	0	0	1	0	0	0	1	3293	865	17	0	1	1	1	0	1	2748	762	59	1	1	1	1	0	1	3472	937	46	0
+opendilab_ACE/snapshot-05906b0e160d	opendilab_ACE	zh	2048		1	1	1	0	0	0	0	1	2041	556	0	0	1	0	0	0	1	1992	539	3	0	1	1	1	0	1	2046	575	13	0	1	1	1	0	1	2046	575	13	0
+opendilab_ACE/snapshot-05906b0e160d	opendilab_ACE	zh	2048	512	1	0	0	0	0	0	0	1	1870	509	0	0	1	0	0	0	1	1821	492	3	0	0	0	0	0	1	1870	509	0	0	0	0	0	0	1	1870	509	0	0
+opendilab_ACE/snapshot-05906b0e160d	opendilab_ACE	zh	4096		1	1	1	0	0	0	0	1	4095	1063	0	0	1	0	0	0	1	3982	1039	8	0	1	1	1	0	1	3196	868	54	1	1	1	1	0	1	3920	1043	41	0
+opendilab_ACE/snapshot-05906b0e160d	opendilab_ACE	zh	4096	1024	1	1	1	0	0	0	0	1	3902	1015	0	0	1	0	0	0	1	3789	991	8	0	1	1	1	0	1	3216	874	52	1	1	1	1	0	1	3632	970	47	0
+opendilab_ACE/snapshot-0685af58d0e0	opendilab_ACE	en	2048		1	0	0	1	0	0	1	1	1913	513	0	0	1	0	0	1	1	1913	513	0	0	1	0	0	1	1	1913	513	0	0	1	0	0	1	1	1913	513	0	0
+opendilab_ACE/snapshot-0685af58d0e0	opendilab_ACE	en	2048	512	1	0	0	1	0	0	1	1	1870	494	0	0	1	0	0	1	1	1870	494	0	0	1	0	0	1	1	1870	494	0	0	1	0	0	1	1	1870	494	0	0
+opendilab_ACE/snapshot-0685af58d0e0	opendilab_ACE	en	4096		1	0	0	1	0	0	1	1	4031	1102	0	0	1	0	0	1	1	4031	1102	0	0	1	0	0	1	1	4031	1102	0	0	1	0	0	1	1	4031	1102	0	0
+opendilab_ACE/snapshot-0685af58d0e0	opendilab_ACE	en	4096	1024	1	0	0	1	0	0	1	1	3700	1017	0	0	1	0	0	1	1	3700	1017	0	0	1	0	0	1	1	3700	1017	0	0	1	0	0	1	1	3700	1017	0	0
+opendilab_ACE/snapshot-0685af58d0e0	opendilab_ACE	zh	2048		1	0	0	1	0	0	1	1	1932	506	0	0	1	0	0	1	1	1932	506	0	0	1	0	0	1	1	1932	506	0	0	1	0	0	1	1	1932	506	0	0
+opendilab_ACE/snapshot-0685af58d0e0	opendilab_ACE	zh	2048	512	1	0	0	1	0	0	1	1	1951	511	0	0	1	0	0	1	1	1951	511	0	0	1	0	0	1	1	1951	511	0	0	1	0	0	1	1	1951	511	0	0
+opendilab_ACE/snapshot-0685af58d0e0	opendilab_ACE	zh	4096		1	0	0	1	0	0	1	1	4083	1095	0	0	1	0	0	1	1	4083	1095	0	0	1	0	0	1	1	4083	1095	0	0	1	0	0	1	1	4083	1095	0	0
+opendilab_ACE/snapshot-0685af58d0e0	opendilab_ACE	zh	4096	1024	1	0	0	1	0	0	1	1	3739	1004	0	0	1	0	0	1	1	3739	1004	0	0	1	0	0	1	1	3739	1004	0	0	1	0	0	1	1	3739	1004	0	0
+opendilab_ACE/snapshot-07090a3aaaa8	opendilab_ACE	en	2048		1	0	0	1	0	0	1	1	1935	641	0	0	1	0	0	1	1	1935	641	0	0	1	0	0	1	1	1935	641	0	0	1	0	0	1	1	1935	641	0	0
+opendilab_ACE/snapshot-07090a3aaaa8	opendilab_ACE	en	2048	512	1	0	0	1	0	0	0	1	1512	511	0	0	1	0	0	0	1	1512	511	0	0	1	0	0	0	1	1512	511	0	0	1	0	0	0	1	1512	511	0	0
+opendilab_ACE/snapshot-07090a3aaaa8	opendilab_ACE	en	4096		1	1	1	1	0	0	1	1	4072	1195	0	0	1	0	0	1	1	4072	1195	0	0	1	1	1	1	1	3752	1209	23	0	1	1	1	1	1	3752	1209	23	0
+opendilab_ACE/snapshot-07090a3aaaa8	opendilab_ACE	en	4096	1024	1	1	0	1	0	0	1	1	3389	1016	0	0	1	0	0	1	1	3389	1016	0	0	1	1	1	0	1	3364	997	45	1	1	0	0	1	1	3389	1016	0	0
+opendilab_ACE/snapshot-07090a3aaaa8	opendilab_ACE	zh	2048		1	0	0	1	0	0	1	1	1935	641	0	0	1	0	0	1	1	1935	641	0	0	1	0	0	1	1	1935	641	0	0	1	0	0	1	1	1935	641	0	0
+opendilab_ACE/snapshot-07090a3aaaa8	opendilab_ACE	zh	2048	512	1	0	0	1	0	0	0	1	1512	511	0	0	1	0	0	0	1	1512	511	0	0	1	0	0	0	1	1512	511	0	0	1	0	0	0	1	1512	511	0	0
+opendilab_ACE/snapshot-07090a3aaaa8	opendilab_ACE	zh	4096		1	1	1	1	0	0	1	1	4050	1211	0	0	1	0	0	1	1	4050	1211	0	0	1	1	1	1	1	4087	1305	22	0	1	1	1	1	1	4087	1305	22	0
+opendilab_ACE/snapshot-07090a3aaaa8	opendilab_ACE	zh	4096	1024	1	1	0	1	0	0	1	1	3189	990	0	0	1	0	0	1	1	3189	990	0	0	1	1	1	0	1	3338	1014	42	1	1	0	0	1	1	3189	990	0	0
+opendilab_ACE/snapshot-074d960fa9b2	opendilab_ACE	en	2048		1	1	1	0	0	0	0	1	2026	573	0	0	1	0	0	0	1	2038	574	3	0	1	1	1	0	1	2022	575	23	0	1	1	1	0	1	2022	575	23	0
+opendilab_ACE/snapshot-074d960fa9b2	opendilab_ACE	en	2048	512	1	0	0	0	0	0	0	1	1771	503	0	0	1	0	0	0	1	1783	504	3	0	0	0	0	0	1	1771	503	0	0	0	0	0	0	1	1771	503	0	0
+opendilab_ACE/snapshot-074d960fa9b2	opendilab_ACE	en	4096		1	1	1	0	0	0	0	1	4093	1139	0	0	1	0	0	0	1	4042	1128	2	0	1	1	1	0	1	3991	1120	19	0	1	1	1	0	1	3991	1120	19	0
+opendilab_ACE/snapshot-074d960fa9b2	opendilab_ACE	en	4096	1024	1	1	1	0	0	0	0	1	3629	1021	0	0	1	0	0	0	1	3596	1013	2	0	1	1	1	0	1	3687	1022	19	0	1	1	1	0	1	3687	1022	19	0
+opendilab_ACE/snapshot-074d960fa9b2	opendilab_ACE	zh	2048		1	1	1	0	0	0	0	1	2040	568	0	0	1	0	0	0	1	1840	508	4	0	1	1	1	0	1	1844	525	30	0	1	1	1	0	1	1844	525	30	0
+opendilab_ACE/snapshot-074d960fa9b2	opendilab_ACE	zh	2048	512	1	0	0	1	0	0	0	1	1801	504	0	0	1	0	0	0	1	1801	504	0	0	1	0	0	0	1	1801	504	0	0	1	0	0	0	1	1801	504	0	0
+opendilab_ACE/snapshot-074d960fa9b2	opendilab_ACE	zh	4096		1	1	1	1	0	0	0	1	4070	1121	0	0	1	0	0	0	1	4070	1121	0	0	1	1	1	0	1	4047	1125	16	0	1	1	1	0	1	4047	1125	16	0
+opendilab_ACE/snapshot-074d960fa9b2	opendilab_ACE	zh	4096	1024	1	1	1	1	0	0	0	1	3700	1023	0	0	1	0	0	0	1	3700	1023	0	0	1	1	1	0	1	3668	1009	15	0	1	1	1	0	1	3668	1009	15	0
+opendilab_ACE/snapshot-0820a74a6360	opendilab_ACE	en	2048		1	0	0	0	0	0	0	1	2008	626	0	0	1	0	0	0	1	675	218	43	0	0	0	0	0	1	2008	626	0	0	0	0	0	0	1	2008	626	0	0
+opendilab_ACE/snapshot-0820a74a6360	opendilab_ACE	en	2048	512	1	0	0	0	0	0	0	1	1649	509	0	0	1	0	0	0	1	694	223	29	0	0	0	0	0	1	1649	509	0	0	0	0	0	0	1	1649	509	0	0
+opendilab_ACE/snapshot-0820a74a6360	opendilab_ACE	en	4096		1	0	0	0	0	0	0	1	4074	1235	0	0	1	0	0	0	1	3977	1206	5	0	0	0	0	0	1	4074	1235	0	0	0	0	0	0	1	4074	1235	0	0
+opendilab_ACE/snapshot-0820a74a6360	opendilab_ACE	en	4096	1024	1	0	0	0	0	0	0	1	3285	1012	0	0	1	0	0	0	1	2947	910	8	0	0	0	0	0	1	3285	1012	0	0	0	0	0	0	1	3285	1012	0	0
+opendilab_ACE/snapshot-0820a74a6360	opendilab_ACE	zh	2048		1	0	0	0	0	0	0	1	2007	625	0	0	1	0	0	0	1	674	217	43	0	0	0	0	0	1	2007	625	0	0	0	0	0	0	1	2007	625	0	0
+opendilab_ACE/snapshot-0820a74a6360	opendilab_ACE	zh	2048	512	1	0	0	0	0	0	0	1	1648	508	0	0	1	0	0	0	1	693	222	29	0	0	0	0	0	1	1648	508	0	0	0	0	0	0	1	1648	508	0	0
+opendilab_ACE/snapshot-0820a74a6360	opendilab_ACE	zh	4096		1	0	0	0	0	0	0	1	4046	1265	0	0	1	0	0	0	1	3085	954	21	0	0	0	0	0	1	4046	1265	0	0	0	0	0	0	1	4046	1265	0	0
+opendilab_ACE/snapshot-0820a74a6360	opendilab_ACE	zh	4096	1024	1	0	0	0	0	0	0	1	3284	1011	0	0	1	0	0	0	1	2946	909	8	0	0	0	0	0	1	3284	1011	0	0	0	0	0	0	1	3284	1011	0	0
+opendilab_ACE/snapshot-08471ef48974	opendilab_ACE	en	2048		1	1	1	1	0	0	1	1	1983	612	0	0	1	0	0	1	1	1983	612	0	0	1	1	1	0	1	1067	315	37	1	1	1	1	1	1	1283	380	31	0
+opendilab_ACE/snapshot-08471ef48974	opendilab_ACE	en	2048	512	1	1	1	1	0	0	1	1	1619	487	0	0	1	0	0	1	1	1619	487	0	0	1	1	1	1	1	1304	387	19	0	1	1	1	1	1	1304	387	19	0
+opendilab_ACE/snapshot-08471ef48974	opendilab_ACE	en	4096		1	1	1	1	1	1	1	1	4091	1179	0	0	1	1	1	1	1	4091	1179	0	0	1	1	1	1	1	4091	1179	0	0	1	1	1	1	1	4091	1179	0	0
+opendilab_ACE/snapshot-08471ef48974	opendilab_ACE	en	4096	1024	1	1	1	1	1	1	1	1	3365	978	0	0	1	1	1	1	1	3365	978	0	0	1	1	1	1	1	3365	978	0	0	1	1	1	1	1	3365	978	0	0
+opendilab_ACE/snapshot-08471ef48974	opendilab_ACE	zh	2048		1	1	1	1	0	0	1	1	2022	554	0	0	1	0	0	1	1	2022	554	0	0	1	1	1	0	1	1921	529	19	1	1	1	1	1	1	1651	471	18	0
+opendilab_ACE/snapshot-08471ef48974	opendilab_ACE	zh	2048	512	1	1	1	1	0	0	1	1	1797	497	0	0	1	0	0	1	1	1797	497	0	0	1	1	1	1	1	1670	476	13	0	1	1	1	1	1	1670	476	13	0
+opendilab_ACE/snapshot-08471ef48974	opendilab_ACE	zh	4096		1	1	1	1	0	0	1	1	4088	1154	0	0	1	0	0	1	1	4088	1154	0	0	1	1	1	1	1	4081	1157	14	0	1	1	1	1	1	4081	1157	14	0
+opendilab_ACE/snapshot-08471ef48974	opendilab_ACE	zh	4096	1024	1	1	1	1	0	0	1	1	3423	979	0	0	1	0	0	1	1	3423	979	0	0	1	1	1	1	1	3548	1023	8	0	1	1	1	1	1	3548	1023	8	0
+pytorch_rl/snapshot-00677a1ea463	pytorch_rl	en	2048		0	0	0	0	0	0	0	1	2005	541	0	0	0	0	0	0	1	2005	541	0	0	0	0	0	0	1	2005	541	0	0	0	0	0	0	1	2005	541	0	0
+pytorch_rl/snapshot-00677a1ea463	pytorch_rl	en	2048	512	0	0	0	0	0	0	0	1	1761	479	0	0	0	0	0	0	1	1761	479	0	0	0	0	0	0	1	1761	479	0	0	0	0	0	0	1	1761	479	0	0
+pytorch_rl/snapshot-00677a1ea463	pytorch_rl	en	4096		0	0	0	0	0	0	0	1	4090	1098	0	0	0	0	0	0	1	4090	1098	0	0	0	0	0	0	1	4090	1098	0	0	0	0	0	0	1	4090	1098	0	0
+pytorch_rl/snapshot-00677a1ea463	pytorch_rl	en	4096	1024	0	0	0	0	0	0	0	1	3755	999	0	0	0	0	0	0	1	3755	999	0	0	0	0	0	0	1	3755	999	0	0	0	0	0	0	1	3755	999	0	0
+pytorch_rl/snapshot-00677a1ea463	pytorch_rl	zh	2048		0	0	0	0	0	0	0	1	2005	541	0	0	0	0	0	0	1	2005	541	0	0	0	0	0	0	1	2005	541	0	0	0	0	0	0	1	2005	541	0	0
+pytorch_rl/snapshot-00677a1ea463	pytorch_rl	zh	2048	512	0	0	0	0	0	0	0	1	1761	479	0	0	0	0	0	0	1	1761	479	0	0	0	0	0	0	1	1761	479	0	0	0	0	0	0	1	1761	479	0	0
+pytorch_rl/snapshot-00677a1ea463	pytorch_rl	zh	4096		0	0	0	0	0	0	0	1	4090	1098	0	0	0	0	0	0	1	4090	1098	0	0	0	0	0	0	1	4090	1098	0	0	0	0	0	0	1	4090	1098	0	0
+pytorch_rl/snapshot-00677a1ea463	pytorch_rl	zh	4096	1024	0	0	0	0	0	0	0	1	3755	999	0	0	0	0	0	0	1	3755	999	0	0	0	0	0	0	1	3755	999	0	0	0	0	0	0	1	3755	999	0	0
+pytorch_rl/snapshot-00839c587c3b	pytorch_rl	en	2048		1	1	1	0	0	0	0	0	2035	558	0	0	1	0	0	0	1	1859	522	3	0	1	1	1	0	1	1875	531	4	0	1	1	1	0	1	1875	531	4	0
+pytorch_rl/snapshot-00839c587c3b	pytorch_rl	en	2048	512	1	1	1	0	0	0	0	0	1880	510	0	0	1	0	0	0	1	1668	466	4	0	1	1	1	0	1	1684	475	5	0	1	1	1	0	1	1684	475	5	0
+pytorch_rl/snapshot-00839c587c3b	pytorch_rl	en	4096		1	1	1	0	0	0	0	0	4093	1077	0	0	1	0	0	0	1	3997	1049	3	0	1	1	1	0	1	3870	1027	7	0	1	1	1	0	1	3870	1027	7	0
+pytorch_rl/snapshot-00839c587c3b	pytorch_rl	en	4096	1024	1	1	1	0	0	0	0	0	3878	1022	0	0	1	0	0	0	1	3782	994	3	0	1	1	1	0	1	3655	972	7	0	1	1	1	0	1	3655	972	7	0
+pytorch_rl/snapshot-00839c587c3b	pytorch_rl	zh	2048		1	1	1	0	0	0	0	0	2043	559	0	0	1	0	0	0	1	1963	543	2	0	1	1	1	0	1	1979	552	3	0	1	1	1	0	1	1979	552	3	0
+pytorch_rl/snapshot-00839c587c3b	pytorch_rl	zh	2048	512	1	1	1	0	0	0	0	0	1840	511	0	0	1	0	0	0	1	1771	498	1	0	1	1	1	0	1	1735	489	7	1	1	1	1	0	1	1660	453	13	0
+pytorch_rl/snapshot-00839c587c3b	pytorch_rl	zh	4096		1	1	1	0	0	0	0	0	4086	1077	0	0	1	0	0	0	1	4009	1062	3	0	1	1	1	0	1	3989	1060	6	0	1	1	1	0	1	3989	1060	6	0
+pytorch_rl/snapshot-00839c587c3b	pytorch_rl	zh	4096	1024	1	1	1	0	0	0	0	0	3848	1020	0	0	1	0	0	0	1	3820	1016	1	0	1	1	1	0	1	3685	982	3	0	1	1	1	0	1	3685	982	3	0
+pytorch_rl/snapshot-00d8e3c48876	pytorch_rl	en	2048		1	1	1	0	0	0	0	1	2033	552	0	0	1	0	0	0	1	2012	544	2	0	1	1	1	0	1	2020	525	21	0	1	1	1	0	1	2020	525	21	0
+pytorch_rl/snapshot-00d8e3c48876	pytorch_rl	en	2048	512	1	0	0	0	0	0	0	1	1839	503	0	0	1	0	0	0	1	1818	495	2	0	0	0	0	0	1	1839	503	0	0	0	0	0	0	1	1839	503	0	0
+pytorch_rl/snapshot-00d8e3c48876	pytorch_rl	en	4096		1	1	1	0	0	0	0	1	4089	1085	0	0	1	0	0	0	1	4016	1068	3	0	1	1	1	0	1	3957	1029	20	0	1	1	1	0	1	3957	1029	20	0
+pytorch_rl/snapshot-00d8e3c48876	pytorch_rl	en	4096	1024	1	1	1	0	0	0	0	1	3843	1022	0	0	1	0	0	0	1	3820	1015	2	0	1	1	1	0	1	3817	994	18	0	1	1	1	0	1	3817	994	18	0
+pytorch_rl/snapshot-00d8e3c48876	pytorch_rl	zh	2048		1	1	1	0	0	0	0	0	2021	551	0	0	1	0	0	0	1	2022	550	3	0	1	1	1	0	1	2020	525	23	0	1	1	1	0	1	2020	525	23	0
+pytorch_rl/snapshot-00d8e3c48876	pytorch_rl	zh	2048	512	1	0	0	0	0	0	0	0	1860	509	0	0	1	0	0	0	1	1743	471	2	0	0	0	0	0	0	1860	509	0	0	0	0	0	0	0	1860	509	0	0
+pytorch_rl/snapshot-00d8e3c48876	pytorch_rl	zh	4096		1	1	1	0	0	0	0	0	4078	1071	0	0	1	0	0	0	1	3941	1038	4	0	1	1	1	0	1	4040	1039	18	0	1	1	1	0	1	4040	1039	18	0
+pytorch_rl/snapshot-00d8e3c48876	pytorch_rl	zh	4096	1024	1	1	1	0	0	0	0	0	3901	1017	0	0	1	0	0	0	1	3874	1009	3	0	1	1	1	0	1	3909	992	22	0	1	1	1	0	1	3909	992	22	0
+pytorch_rl/snapshot-00e23ad681f4	pytorch_rl	en	2048		1	0	0	0	0	0	0	0	2041	592	0	0	1	0	0	0	1	1800	518	14	1	0	0	0	0	0	2041	592	0	0	0	0	0	0	0	2041	592	0	0
+pytorch_rl/snapshot-00e23ad681f4	pytorch_rl	en	2048	512	1	0	0	0	0	0	0	0	1755	512	0	0	1	0	0	0	1	1639	470	2	0	0	0	0	0	0	1755	512	0	0	0	0	0	0	0	1755	512	0	0
+pytorch_rl/snapshot-00e23ad681f4	pytorch_rl	en	4096		1	0	0	0	0	0	0	0	4024	1061	0	0	1	0	0	0	1	3945	1054	6	0	0	0	0	0	0	4024	1061	0	0	0	0	0	0	0	4024	1061	0	0
+pytorch_rl/snapshot-00e23ad681f4	pytorch_rl	en	4096	1024	1	0	0	0	0	0	0	0	3717	991	0	0	1	0	0	0	1	1828	521	61	1	0	0	0	0	0	3717	991	0	0	0	0	0	0	0	3717	991	0	0
+pytorch_rl/snapshot-00e23ad681f4	pytorch_rl	zh	2048		1	0	0	0	0	0	0	1	1972	523	0	0	1	0	0	0	1	1731	449	14	1	0	0	0	0	1	1972	523	0	0	0	0	0	0	1	1972	523	0	0
+pytorch_rl/snapshot-00e23ad681f4	pytorch_rl	zh	2048	512	1	0	0	0	0	0	0	1	1925	510	0	0	1	0	0	0	1	1684	436	14	1	0	0	0	0	1	1925	510	0	0	0	0	0	0	1	1925	510	0	0
+pytorch_rl/snapshot-00e23ad681f4	pytorch_rl	zh	4096		1	0	0	0	0	0	0	1	4083	1046	0	0	1	0	0	0	1	4088	1050	3	0	0	0	0	0	1	4083	1046	0	0	0	0	0	0	1	4083	1046	0	0
+pytorch_rl/snapshot-00e23ad681f4	pytorch_rl	zh	4096	1024	1	0	0	0	0	0	0	1	3860	987	0	0	1	0	0	0	1	3454	878	21	0	0	0	0	0	1	3860	987	0	0	0	0	0	0	1	3860	987	0	0
+pytorch_rl/snapshot-01a7270032ca	pytorch_rl	en	2048		1	1	1	0	0	0	0	1	2001	558	0	0	1	0	0	0	1	1958	539	3	0	1	1	1	0	1	1901	513	8	0	1	1	1	0	1	1901	513	8	0
+pytorch_rl/snapshot-01a7270032ca	pytorch_rl	en	2048	512	1	1	1	0	0	0	0	1	1839	511	0	0	1	0	0	0	1	1835	508	2	0	1	1	1	0	1	1849	506	8	0	1	1	1	0	1	1849	506	8	0
+pytorch_rl/snapshot-01a7270032ca	pytorch_rl	en	4096		1	1	1	0	0	0	0	1	4094	1058	0	0	1	0	0	0	1	3904	1011	5	0	1	1	1	0	1	4085	1049	8	0	1	1	1	0	1	4085	1049	8	0
+pytorch_rl/snapshot-01a7270032ca	pytorch_rl	en	4096	1024	1	1	1	0	0	0	0	1	3943	1024	0	0	1	0	0	0	1	3795	987	4	0	1	1	1	0	1	3957	1021	6	0	1	1	1	0	1	3957	1021	6	0
+pytorch_rl/snapshot-01a7270032ca	pytorch_rl	zh	2048		1	1	1	0	0	0	0	1	2001	558	0	0	1	0	0	0	1	1958	539	3	0	1	1	1	0	1	1901	513	8	0	1	1	1	0	1	1901	513	8	0
+pytorch_rl/snapshot-01a7270032ca	pytorch_rl	zh	2048	512	1	1	1	0	0	0	0	1	1839	511	0	0	1	0	0	0	1	1835	508	2	0	1	1	1	0	1	1849	506	8	1	1	1	1	0	1	1847	495	8	0
+pytorch_rl/snapshot-01a7270032ca	pytorch_rl	zh	4096		1	1	1	0	0	0	0	1	4094	1058	0	0	1	0	0	0	1	3904	1011	5	0	1	1	1	0	1	4085	1049	8	0	1	1	1	0	1	4085	1049	8	0
+pytorch_rl/snapshot-01a7270032ca	pytorch_rl	zh	4096	1024	1	1	1	0	0	0	0	1	3943	1024	0	0	1	0	0	0	1	3795	987	4	0	1	1	1	0	1	3957	1021	6	0	1	1	1	0	1	3957	1021	6	0
+pytorch_rl/snapshot-01cbdfb80f8c	pytorch_rl	en	2048		1	1	1	0	0	0	0	1	2008	539	0	0	1	0	0	0	1	1860	487	3	0	1	1	1	0	1	1965	509	10	0	1	1	1	0	1	1965	509	10	0
+pytorch_rl/snapshot-01cbdfb80f8c	pytorch_rl	en	2048	512	1	1	1	0	0	0	0	1	1952	503	0	0	1	0	0	0	1	2023	507	2	0	1	1	1	0	1	1919	490	18	0	1	1	1	0	1	1919	490	18	0
+pytorch_rl/snapshot-01cbdfb80f8c	pytorch_rl	en	4096		1	1	1	0	0	0	0	1	4093	1016	0	0	1	0	0	0	1	3757	931	16	0	1	1	1	0	1	3734	913	32	0	1	1	1	0	1	3734	913	32	0
+pytorch_rl/snapshot-01cbdfb80f8c	pytorch_rl	en	4096	1024	1	1	1	0	0	0	0	1	4068	1012	0	0	1	0	0	0	1	3732	927	16	0	1	1	1	0	1	3709	909	32	0	1	1	1	0	1	3709	909	32	0
+pytorch_rl/snapshot-01cbdfb80f8c	pytorch_rl	zh	2048		1	1	1	0	0	0	0	1	2008	539	0	0	1	0	0	0	1	1860	487	3	0	1	1	1	0	1	1965	509	10	0	1	1	1	0	1	1965	509	10	0
+pytorch_rl/snapshot-01cbdfb80f8c	pytorch_rl	zh	2048	512	1	1	1	0	0	0	0	1	1952	503	0	0	1	0	0	0	1	2023	507	2	0	1	1	1	0	1	1919	490	18	0	1	1	1	0	1	1919	490	18	0
+pytorch_rl/snapshot-01cbdfb80f8c	pytorch_rl	zh	4096		1	1	1	0	0	0	0	1	4093	1016	0	0	1	0	0	0	1	3757	931	16	0	1	1	1	0	1	3734	913	32	0	1	1	1	0	1	3734	913	32	0
+pytorch_rl/snapshot-01cbdfb80f8c	pytorch_rl	zh	4096	1024	1	1	1	0	0	0	0	1	4068	1012	0	0	1	0	0	0	1	3732	927	16	0	1	1	1	0	1	3709	909	32	0	1	1	1	0	1	3709	909	32	0
+pytorch_rl/snapshot-027bc32c13a2	pytorch_rl	en	2048		1	1	1	0	0	0	0	1	2020	578	0	0	1	0	0	0	1	1948	559	4	0	1	1	1	0	1	1887	471	28	0	1	1	1	0	1	1887	471	28	0
+pytorch_rl/snapshot-027bc32c13a2	pytorch_rl	en	2048	512	1	1	1	0	0	0	0	1	1748	509	0	0	1	0	0	0	1	1764	498	2	0	1	1	1	0	1	1906	476	25	0	1	1	1	0	1	1906	476	25	0
+pytorch_rl/snapshot-027bc32c13a2	pytorch_rl	en	4096		1	1	1	0	0	0	0	1	4077	1127	0	0	1	0	0	0	1	4095	1132	3	0	1	1	1	0	1	4049	1070	24	0	1	1	1	0	1	4049	1070	24	0
+pytorch_rl/snapshot-027bc32c13a2	pytorch_rl	en	4096	1024	1	1	1	0	0	0	0	1	3638	1017	0	0	1	0	0	0	1	3656	1022	3	0	1	1	1	0	1	3727	993	22	0	1	1	1	0	1	3727	993	22	0
+pytorch_rl/snapshot-027bc32c13a2	pytorch_rl	zh	2048		1	1	1	0	0	0	0	1	2033	587	0	0	1	0	0	0	1	2006	566	3	0	1	1	1	0	1	1886	470	29	0	1	1	1	0	1	1886	470	29	0
+pytorch_rl/snapshot-027bc32c13a2	pytorch_rl	zh	2048	512	1	1	1	0	0	0	0	1	1747	508	0	0	1	0	0	0	1	1763	497	2	0	1	1	1	0	1	1905	475	25	0	1	1	1	0	1	1905	475	25	0
+pytorch_rl/snapshot-027bc32c13a2	pytorch_rl	zh	4096		1	1	1	0	0	0	0	1	4070	1111	0	0	1	0	0	0	1	4079	1107	2	0	1	1	1	0	1	3899	990	25	0	1	1	1	0	1	3899	990	25	0
+pytorch_rl/snapshot-027bc32c13a2	pytorch_rl	zh	4096	1024	1	1	1	0	0	0	0	1	3650	1017	0	0	1	0	0	0	1	3608	1004	3	0	1	1	1	0	1	3709	965	23	0	1	1	1	0	1	3709	965	23	0
+pytorch_rl/snapshot-02c3ee04685d	pytorch_rl	en	2048		1	0	0	0	0	0	0	0	2034	584	0	0	1	0	0	0	1	1900	546	10	0	0	0	0	0	0	2034	584	0	0	0	0	0	0	0	2034	584	0	0
+pytorch_rl/snapshot-02c3ee04685d	pytorch_rl	en	2048	512	1	0	0	0	0	0	0	0	1755	499	0	0	1	0	0	0	1	1650	464	3	0	0	0	0	0	0	1755	499	0	0	0	0	0	0	0	1755	499	0	0
+pytorch_rl/snapshot-02c3ee04685d	pytorch_rl	en	4096		1	1	1	0	0	0	0	0	4075	1138	0	0	1	0	0	0	1	2185	617	61	0	1	1	1	0	1	3726	981	61	0	1	1	1	0	1	3726	981	61	0
+pytorch_rl/snapshot-02c3ee04685d	pytorch_rl	en	4096	1024	1	1	1	0	0	0	0	0	3616	1019	0	0	1	0	0	0	1	1918	547	57	0	1	1	1	0	1	3459	911	57	0	1	1	1	0	1	3459	911	57	0
+pytorch_rl/snapshot-02c3ee04685d	pytorch_rl	zh	2048		1	0	0	0	0	0	0	1	2042	576	0	0	1	0	0	0	1	1912	547	4	0	0	0	0	0	1	2042	576	0	0	0	0	0	0	1	2042	576	0	0
+pytorch_rl/snapshot-02c3ee04685d	pytorch_rl	zh	2048	512	1	0	0	0	0	0	0	1	1782	504	0	0	1	0	0	0	1	1615	467	6	0	0	0	0	0	1	1782	504	0	0	0	0	0	0	1	1782	504	0	0
+pytorch_rl/snapshot-02c3ee04685d	pytorch_rl	zh	4096		1	1	1	0	0	0	0	1	4081	1139	0	0	1	0	0	0	1	3886	1088	6	0	1	1	1	0	1	4070	1079	28	0	1	1	1	0	1	4070	1079	28	0
+pytorch_rl/snapshot-02c3ee04685d	pytorch_rl	zh	4096	1024	1	1	1	0	0	0	0	1	3608	1012	0	0	1	0	0	0	1	3413	961	6	0	1	1	1	0	1	3667	982	21	0	1	1	1	0	1	3667	982	21	0

@@ -1673,3 +1673,91 @@ fn demoted_approved_passage_is_not_reintroduced_by_task_providers() -> Result<()
     assert!(!after.to_string().contains(tail), "{after}");
     Ok(())
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn task_pairs_a_verified_call_position_with_its_complete_dependency() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("source");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-q"]);
+    let lead = "import transforms\n\ndef dispatch_event(value):\n";
+    let body = "    value = value + 1  # normalize the input for the request\n".repeat(90);
+    let site = "    return transforms.fold_payload(\n        value,\n        strict=True,\n    )\n";
+    let ambiguous = "\ndef dispatch_twice(value):\n    return transforms.fold_payload(value) + transforms.fold_payload(value)\n";
+    fs::write(
+        root.join("dispatch.py"),
+        format!("{lead}{body}{site}{ambiguous}"),
+    )?;
+    let definition = "def fold_payload(value, strict=False):\n    if strict:\n        return value * 3\n    return value\n";
+    fs::write(root.join("transforms.py"), definition)?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "Fixture"]);
+    let db_path = temp.path().join("index.sqlite");
+    let run = |query: &str, enabled: bool| -> Result<Vec<serde_json::Value>> {
+        let output = Command::new(env!("CARGO_BIN_EXE_memora"))
+            .env("MEMORA_EVAL_CALLSITE", if enabled { "1" } else { "0" })
+            .args([
+                "--project",
+                root.to_str().unwrap(),
+                "--db",
+                db_path.to_str().unwrap(),
+            ])
+            .args(["--home", temp.path().to_str().unwrap(), "task-context"])
+            .args([
+                query,
+                "--intent",
+                "what",
+                "--lexical",
+                "--budget",
+                "2048",
+                "--budget-tokens",
+                "512",
+            ])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout)?;
+        let wire = stdout.trim_end();
+        let raw: serde_json::Value = serde_json::from_str(wire)?;
+        assert_eq!(raw["used_bytes"], wire.len());
+        assert!(wire.len() <= 2048 && memora::code::token_count(wire) <= 512);
+        Ok(raw["evidence"].as_array().unwrap().clone())
+    };
+    for query in [
+        "In `dispatch.py`, show the call at `dispatch.py:94` and its implementation inside dispatch_event.",
+        "查看 `dispatch.py` 中 dispatch_event 在 `dispatch.py:94` 的调用和被调用函数的实现。",
+    ] {
+        let enabled = run(query, true)?;
+        let disabled = run(query, false)?;
+        assert_ne!(enabled, disabled);
+        assert_eq!(enabled[0]["path"], "dispatch.py");
+        assert!(enabled.iter().any(|e| {
+            e["path"] == "dispatch.py"
+                && e["excerpt"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(site.trim_end()))
+        }));
+        assert!(
+            enabled
+                .iter()
+                .any(|e| { e["path"] == "transforms.py" && e["excerpt"] == definition.trim_end() })
+        );
+    }
+    for query in [
+        "Show dispatch_event. Do not use `dispatch.py:94`.",
+        "Show `dispatch.py:94` without `transforms.py`.",
+        "Show the call in dispatch_twice at `dispatch.py:100`.",
+        "Show `dispatch.py:94` and `dispatch.py:100`.",
+    ] {
+        assert_eq!(run(query, true)?, run(query, false)?, "{query}");
+    }
+    fs::write(root.join(".gitignore"), "transforms.py\n")?;
+    git(&root, &["rm", "--cached", "transforms.py"]);
+    let ignored = run("Show the call in dispatch_event at `dispatch.py:94`.", true)?;
+    assert!(ignored.iter().all(|e| e["path"] != "transforms.py"));
+    Ok(())
+}

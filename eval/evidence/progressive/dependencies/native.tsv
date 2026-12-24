@@ -1,0 +1,961 @@
+repo	key	language	byte_cap	token_cap	variant	first_file	complete_target	complete_candidates	complete_dependencies	dependencies	used_bytes	used_tokens	elapsed_ms
+pathspec	ps1-zh	zh	2048		baseline	1	0	2	0	0	2047	617	82.153
+pathspec	ps1-zh	zh	2048		dependency	1	0	2	0	0	2047	617	93.333
+pathspec	ps1-zh	zh	4096		dependency	1	0	4	0	0	3949	1215	86.011
+pathspec	ps1-zh	zh	4096		baseline	1	0	4	0	0	3949	1215	83.121
+pathspec	ps1-zh	zh	2048	512	baseline	1	0	1	0	0	1652	506	89.742
+pathspec	ps1-zh	zh	2048	512	dependency	1	0	1	0	0	1652	506	92.337
+pathspec	ps1-zh	zh	4096	1024	dependency	1	0	3	0	0	3244	987	96.348
+pathspec	ps1-zh	zh	4096	1024	baseline	1	0	3	0	0	3244	987	105.43
+pathspec	ps1-en	en	2048		dependency	0	0	1	0	0	1974	594	95.198
+pathspec	ps1-en	en	2048		baseline	0	0	1	0	0	1974	594	98.846
+pathspec	ps1-en	en	4096		baseline	0	0	3	0	0	4089	1250	102.491
+pathspec	ps1-en	en	4096		dependency	0	0	3	0	0	4089	1250	102.609
+pathspec	ps1-en	en	2048	512	dependency	0	0	1	0	0	1700	508	119.508
+pathspec	ps1-en	en	2048	512	baseline	0	0	1	0	0	1700	508	104.191
+pathspec	ps1-en	en	4096	1024	baseline	0	0	2	0	0	3350	1019	106.159
+pathspec	ps1-en	en	4096	1024	dependency	0	0	2	0	0	3350	1019	104.164
+pathspec	ps2-zh	zh	2048		baseline	0	0	2	0	0	1985	609	100.544
+pathspec	ps2-zh	zh	2048		dependency	0	0	2	0	0	1985	609	90.99
+pathspec	ps2-zh	zh	4096		dependency	0	0	4	0	0	3944	1210	87.114
+pathspec	ps2-zh	zh	4096		baseline	0	0	4	0	0	3944	1210	95.986
+pathspec	ps2-zh	zh	2048	512	baseline	0	0	1	0	0	1652	506	87.303
+pathspec	ps2-zh	zh	2048	512	dependency	0	0	1	0	0	1652	506	84.631
+pathspec	ps2-zh	zh	4096	1024	dependency	0	0	3	0	0	3244	987	84.527
+pathspec	ps2-zh	zh	4096	1024	baseline	0	0	3	0	0	3244	987	91.278
+pathspec	ps2-en	en	2048		dependency	0	0	2	0	1	2045	644	67.667
+pathspec	ps2-en	en	2048		baseline	0	0	2	0	1	2045	644	71.645
+pathspec	ps2-en	en	4096		baseline	1	1	3	0	1	3855	1177	72.369
+pathspec	ps2-en	en	4096		dependency	1	1	3	0	1	3855	1177	69.004
+pathspec	ps2-en	en	2048	512	dependency	0	0	1	0	1	1601	501	77.368
+pathspec	ps2-en	en	2048	512	baseline	0	0	1	0	1	1601	501	74.936
+pathspec	ps2-en	en	4096	1024	baseline	1	1	2	0	1	3286	991	78.095
+pathspec	ps2-en	en	4096	1024	dependency	1	1	2	0	1	3286	991	79.338
+pathspec	ps3-zh	zh	2048		baseline	0	0	1	0	0	2042	597	74.843
+pathspec	ps3-zh	zh	2048		dependency	0	0	1	0	0	2042	597	81.3
+pathspec	ps3-zh	zh	4096		dependency	1	1	2	0	0	3900	1137	77.981
+pathspec	ps3-zh	zh	4096		baseline	1	1	2	0	0	3900	1137	78.251
+pathspec	ps3-zh	zh	2048	512	baseline	1	0	0	0	0	1744	505	86.669
+pathspec	ps3-zh	zh	2048	512	dependency	1	0	0	0	0	1744	505	88.036
+pathspec	ps3-zh	zh	4096	1024	dependency	1	1	1	0	0	3456	1011	87.187
+pathspec	ps3-zh	zh	4096	1024	baseline	1	1	1	0	0	3456	1011	108.291
+pathspec	ps3-en	en	2048		dependency	0	0	1	0	0	2042	597	82.203
+pathspec	ps3-en	en	2048		baseline	0	0	1	0	0	2042	597	77.555
+pathspec	ps3-en	en	4096		baseline	1	1	2	0	0	3901	1138	76.26
+pathspec	ps3-en	en	4096		dependency	1	1	2	0	0	3901	1138	77.037
+pathspec	ps3-en	en	2048	512	dependency	1	0	0	0	0	1742	510	74.636
+pathspec	ps3-en	en	2048	512	baseline	1	0	0	0	0	1742	510	77.746
+pathspec	ps3-en	en	4096	1024	baseline	1	1	1	0	0	3458	1012	84.544
+pathspec	ps3-en	en	4096	1024	dependency	1	1	1	0	0	3458	1012	88.24
+pathspec	ps4-zh	zh	2048		baseline	1	0	1	0	1	2029	607	81.048
+pathspec	ps4-zh	zh	2048		dependency	1	0	1	0	1	2029	607	83.122
+pathspec	ps4-zh	zh	4096		dependency	0	0	4	0	1	3964	1183	77.933
+pathspec	ps4-zh	zh	4096		baseline	0	0	4	0	1	3964	1183	88.79
+pathspec	ps4-zh	zh	2048	512	baseline	1	0	1	0	1	1681	507	91.908
+pathspec	ps4-zh	zh	2048	512	dependency	1	0	1	0	1	1681	507	83.431
+pathspec	ps4-zh	zh	4096	1024	dependency	0	0	3	0	1	3437	1022	88.71
+pathspec	ps4-zh	zh	4096	1024	baseline	0	0	3	0	1	3437	1022	105.572
+pathspec	ps4-en	en	2048		dependency	1	0	0	0	1	1978	596	144.086
+pathspec	ps4-en	en	2048		baseline	1	0	0	0	1	1978	596	123.059
+pathspec	ps4-en	en	4096		baseline	1	1	1	0	1	4070	1205	143.415
+pathspec	ps4-en	en	4096		dependency	1	1	1	0	1	4070	1205	121.043
+pathspec	ps4-en	en	2048	512	dependency	1	0	0	0	1	1656	503	114.574
+pathspec	ps4-en	en	2048	512	baseline	1	0	0	0	1	1656	503	132.205
+pathspec	ps4-en	en	4096	1024	baseline	1	1	1	0	1	3463	1023	136.094
+pathspec	ps4-en	en	4096	1024	dependency	1	1	1	0	1	3463	1023	145.226
+pathspec	ps5-zh	zh	2048		baseline	0	0	1	0	0	1974	593	127.893
+pathspec	ps5-zh	zh	2048		dependency	0	0	1	0	0	1974	593	147.386
+pathspec	ps5-zh	zh	4096		dependency	0	1	2	0	0	4063	1209	146.621
+pathspec	ps5-zh	zh	4096		baseline	0	1	2	0	0	4063	1209	120.66
+pathspec	ps5-zh	zh	2048	512	baseline	0	0	1	0	0	1700	507	124.093
+pathspec	ps5-zh	zh	2048	512	dependency	0	0	1	0	0	1700	507	128.594
+pathspec	ps5-zh	zh	4096	1024	dependency	0	0	2	0	0	3392	1018	138.983
+pathspec	ps5-zh	zh	4096	1024	baseline	0	0	2	0	0	3392	1018	166.957
+pathspec	ps5-en	en	2048		dependency	1	0	0	0	0	2033	626	128.748
+pathspec	ps5-en	en	2048		baseline	1	0	0	0	0	2033	626	122.687
+pathspec	ps5-en	en	4096		baseline	0	0	2	0	0	4079	1205	124.639
+pathspec	ps5-en	en	4096		dependency	0	0	2	0	0	4079	1205	144.301
+pathspec	ps5-en	en	2048	512	dependency	1	0	0	0	0	1648	509	128.9
+pathspec	ps5-en	en	2048	512	baseline	1	0	0	0	0	1648	509	136.048
+pathspec	ps5-en	en	4096	1024	baseline	0	0	1	0	0	3440	1023	116.83
+pathspec	ps5-en	en	4096	1024	dependency	0	0	1	0	0	3440	1023	143.851
+pathspec	ps6-zh	zh	2048		baseline	1	0	0	0	0	2015	607	161.559
+pathspec	ps6-zh	zh	2048		dependency	1	0	0	0	0	2015	607	125.979
+pathspec	ps6-zh	zh	4096		dependency	0	0	3	0	0	4089	1236	139.747
+pathspec	ps6-zh	zh	4096		baseline	0	0	3	0	0	4089	1236	165.462
+pathspec	ps6-zh	zh	2048	512	baseline	1	0	0	0	0	1684	509	141.074
+pathspec	ps6-zh	zh	2048	512	dependency	1	0	0	0	0	1684	509	151.135
+pathspec	ps6-zh	zh	4096	1024	dependency	0	0	2	0	0	3414	1023	152.2
+pathspec	ps6-zh	zh	4096	1024	baseline	0	0	2	0	0	3414	1023	152.638
+pathspec	ps6-en	en	2048		dependency	1	0	0	0	0	2015	607	119.146
+pathspec	ps6-en	en	2048		baseline	1	0	0	0	0	2015	607	138.132
+pathspec	ps6-en	en	4096		baseline	0	0	3	0	0	4069	1232	121.566
+pathspec	ps6-en	en	4096		dependency	0	0	3	0	0	4069	1232	122.25
+pathspec	ps6-en	en	2048	512	dependency	1	0	0	0	0	1669	497	137.523
+pathspec	ps6-en	en	2048	512	baseline	1	0	0	0	0	1669	497	144.931
+pathspec	ps6-en	en	4096	1024	baseline	0	0	2	0	0	3408	1023	168.756
+pathspec	ps6-en	en	4096	1024	dependency	0	0	2	0	0	3408	1023	134.417
+platformdirs	pd1-zh	zh	2048		baseline	1	0	2	0	0	1999	560	148.084
+platformdirs	pd1-zh	zh	2048		dependency	1	0	2	0	0	1999	560	172.883
+platformdirs	pd1-zh	zh	4096		dependency	1	0	3	0	0	4075	1130	168.484
+platformdirs	pd1-zh	zh	4096		baseline	1	0	3	0	0	4075	1130	171.565
+platformdirs	pd1-zh	zh	2048	512	baseline	1	0	2	0	0	1802	504	186.028
+platformdirs	pd1-zh	zh	2048	512	dependency	1	0	2	0	0	1802	504	157.467
+platformdirs	pd1-zh	zh	4096	1024	dependency	1	0	3	0	0	3604	1011	164.36
+platformdirs	pd1-zh	zh	4096	1024	baseline	1	0	3	0	0	3604	1011	162.228
+platformdirs	pd1-en	en	2048		dependency	1	1	2	0	0	2026	576	133.425
+platformdirs	pd1-en	en	2048		baseline	1	1	2	0	0	2026	576	157.405
+platformdirs	pd1-en	en	4096		baseline	1	1	4	0	0	3886	1069	132.814
+platformdirs	pd1-en	en	4096		dependency	1	1	4	0	0	3886	1069	150.507
+platformdirs	pd1-en	en	2048	512	dependency	1	1	1	0	0	1753	502	131.381
+platformdirs	pd1-en	en	2048	512	baseline	1	1	1	0	0	1753	502	142.28
+platformdirs	pd1-en	en	4096	1024	baseline	1	1	3	0	0	3614	996	173.441
+platformdirs	pd1-en	en	4096	1024	dependency	1	1	3	0	0	3614	996	165.198
+platformdirs	pd2-zh	zh	2048		baseline	1	0	3	0	0	2005	537	158.23
+platformdirs	pd2-zh	zh	2048		dependency	1	0	3	0	0	2005	537	162.628
+platformdirs	pd2-zh	zh	4096		dependency	1	0	6	0	0	3827	1042	169.699
+platformdirs	pd2-zh	zh	4096		baseline	1	0	6	0	0	3827	1042	171.404
+platformdirs	pd2-zh	zh	2048	512	baseline	1	0	3	0	0	1866	501	170.866
+platformdirs	pd2-zh	zh	2048	512	dependency	1	0	3	0	0	1866	501	143.549
+platformdirs	pd2-zh	zh	4096	1024	dependency	1	0	6	0	0	3542	956	122.612
+platformdirs	pd2-zh	zh	4096	1024	baseline	1	0	6	0	0	3542	956	145.775
+platformdirs	pd2-en	en	2048		dependency	0	0	2	0	1	1983	551	136.346
+platformdirs	pd2-en	en	2048		baseline	0	0	2	0	1	1983	551	204.869
+platformdirs	pd2-en	en	4096		baseline	1	1	5	0	1	3980	1088	154.809
+platformdirs	pd2-en	en	4096		dependency	1	1	5	0	1	3980	1088	140.535
+platformdirs	pd2-en	en	2048	512	dependency	0	0	2	0	1	1831	511	222.167
+platformdirs	pd2-en	en	2048	512	baseline	0	0	2	0	1	1831	511	179.564
+platformdirs	pd2-en	en	4096	1024	baseline	1	1	4	0	1	3627	995	157.628
+platformdirs	pd2-en	en	4096	1024	dependency	1	1	4	0	1	3627	995	155.951
+platformdirs	pd3-zh	zh	2048		baseline	1	1	2	0	0	2048	571	167.67
+platformdirs	pd3-zh	zh	2048		dependency	1	1	2	0	0	2048	571	154.968
+platformdirs	pd3-zh	zh	4096		dependency	1	1	5	0	0	4018	1107	178.637
+platformdirs	pd3-zh	zh	4096		baseline	1	1	5	0	0	4018	1107	157.335
+platformdirs	pd3-zh	zh	2048	512	baseline	1	1	2	0	0	1839	511	172.896
+platformdirs	pd3-zh	zh	2048	512	dependency	1	1	2	0	0	1839	511	170.135
+platformdirs	pd3-zh	zh	4096	1024	dependency	1	1	5	0	0	3580	987	167.469
+platformdirs	pd3-zh	zh	4096	1024	baseline	1	1	5	0	0	3580	987	185.176
+platformdirs	pd3-en	en	2048		dependency	1	1	2	0	0	2046	564	144.83
+platformdirs	pd3-en	en	2048		baseline	1	1	2	0	0	2046	564	160.599
+platformdirs	pd3-en	en	4096		baseline	1	1	5	0	0	4094	1131	159.867
+platformdirs	pd3-en	en	4096		dependency	1	1	5	0	0	4094	1131	131.692
+platformdirs	pd3-en	en	2048	512	dependency	1	1	2	0	0	1759	497	127.634
+platformdirs	pd3-en	en	2048	512	baseline	1	1	2	0	0	1759	497	128.165
+platformdirs	pd3-en	en	4096	1024	baseline	1	1	4	0	0	3690	1021	120.311
+platformdirs	pd3-en	en	4096	1024	dependency	1	1	4	0	0	3690	1021	113.572
+platformdirs	pd4-zh	zh	2048		baseline	0	0	1	0	0	1998	540	139.21
+platformdirs	pd4-zh	zh	2048		dependency	0	0	1	0	0	1998	540	221.215
+platformdirs	pd4-zh	zh	4096		dependency	1	0	3	0	0	3920	1102	163.865
+platformdirs	pd4-zh	zh	4096		baseline	1	0	3	0	0	3920	1102	162.663
+platformdirs	pd4-zh	zh	2048	512	baseline	0	0	1	0	0	1896	511	178.246
+platformdirs	pd4-zh	zh	2048	512	dependency	0	0	1	0	0	1896	511	176.553
+platformdirs	pd4-zh	zh	4096	1024	dependency	0	1	4	0	0	3815	1009	173.9
+platformdirs	pd4-zh	zh	4096	1024	baseline	0	1	4	0	0	3815	1009	171.351
+platformdirs	pd4-en	en	2048		dependency	0	0	1	0	0	1963	525	130.628
+platformdirs	pd4-en	en	2048		baseline	0	0	1	0	0	1963	525	135.052
+platformdirs	pd4-en	en	4096		baseline	1	0	2	0	0	4087	1127	132.212
+platformdirs	pd4-en	en	4096		dependency	1	0	2	0	0	4087	1127	114.265
+platformdirs	pd4-en	en	2048	512	dependency	0	0	1	0	0	1868	508	152.277
+platformdirs	pd4-en	en	2048	512	baseline	0	0	1	0	0	1868	508	142.912
+platformdirs	pd4-en	en	4096	1024	baseline	1	0	3	0	0	3644	1004	165.708
+platformdirs	pd4-en	en	4096	1024	dependency	1	0	3	0	0	3644	1004	158.932
+platformdirs	pd5-zh	zh	2048		baseline	1	1	3	0	0	2039	548	152.927
+platformdirs	pd5-zh	zh	2048		dependency	1	1	3	0	0	2039	548	136.984
+platformdirs	pd5-zh	zh	4096		dependency	1	1	6	0	0	4078	1124	148.005
+platformdirs	pd5-zh	zh	4096		baseline	1	1	6	0	0	4078	1124	135.954
+platformdirs	pd5-zh	zh	2048	512	baseline	1	1	2	0	0	1894	509	156.808
+platformdirs	pd5-zh	zh	2048	512	dependency	1	1	2	0	0	1894	509	158.317
+platformdirs	pd5-zh	zh	4096	1024	dependency	1	1	5	0	0	3699	1013	143.954
+platformdirs	pd5-zh	zh	4096	1024	baseline	1	1	5	0	0	3699	1013	137.71
+platformdirs	pd5-en	en	2048		dependency	1	0	1	0	0	2034	556	139.268
+platformdirs	pd5-en	en	2048		baseline	1	0	1	0	0	2034	556	126.036
+platformdirs	pd5-en	en	4096		baseline	1	1	3	0	0	4085	1085	144.729
+platformdirs	pd5-en	en	4096		dependency	1	1	3	0	0	4085	1085	150.084
+platformdirs	pd5-en	en	2048	512	dependency	1	0	1	0	0	1849	509	136.667
+platformdirs	pd5-en	en	2048	512	baseline	1	0	1	0	0	1849	509	142.792
+platformdirs	pd5-en	en	4096	1024	baseline	1	1	3	0	0	3840	1018	139.099
+platformdirs	pd5-en	en	4096	1024	dependency	1	1	3	0	0	3840	1018	154.674
+platformdirs	pd6-zh	zh	2048		baseline	0	0	1	0	0	1996	551	158.037
+platformdirs	pd6-zh	zh	2048		dependency	0	0	1	0	0	1996	551	146.43
+platformdirs	pd6-zh	zh	4096		dependency	0	0	4	0	0	3918	1060	135.437
+platformdirs	pd6-zh	zh	4096		baseline	0	0	4	0	0	3918	1060	122.922
+platformdirs	pd6-zh	zh	2048	512	baseline	0	0	1	0	0	1821	505	161.516
+platformdirs	pd6-zh	zh	2048	512	dependency	0	0	1	0	0	1821	505	136.271
+platformdirs	pd6-zh	zh	4096	1024	dependency	0	0	4	0	0	3597	983	141.019
+platformdirs	pd6-zh	zh	4096	1024	baseline	0	0	4	0	0	3597	983	130.998
+platformdirs	pd6-en	en	2048		dependency	0	0	2	0	0	2037	542	120.751
+platformdirs	pd6-en	en	2048		baseline	0	0	2	0	0	2037	542	117.599
+platformdirs	pd6-en	en	4096		baseline	0	0	3	0	0	3622	968	117.615
+platformdirs	pd6-en	en	4096		dependency	0	0	3	0	0	3622	968	150.004
+platformdirs	pd6-en	en	2048	512	dependency	0	0	1	0	0	1874	507	188.885
+platformdirs	pd6-en	en	2048	512	baseline	0	0	1	0	0	1874	507	149.084
+platformdirs	pd6-en	en	4096	1024	baseline	0	1	3	0	0	3808	1014	150.843
+platformdirs	pd6-en	en	4096	1024	dependency	0	1	3	0	0	3808	1014	158.885
+more-itertools	mi1-zh	zh	2048		baseline	0	0	0	0	0	2006	604	186.289
+more-itertools	mi1-zh	zh	2048		dependency	0	0	0	0	0	2006	604	187.306
+more-itertools	mi1-zh	zh	4096		dependency	0	0	1	0	0	4087	1229	183.26
+more-itertools	mi1-zh	zh	4096		baseline	0	0	1	0	0	4087	1229	171.834
+more-itertools	mi1-zh	zh	2048	512	baseline	0	0	0	0	0	1659	499	212.089
+more-itertools	mi1-zh	zh	2048	512	dependency	0	0	0	0	0	1659	499	226.636
+more-itertools	mi1-zh	zh	4096	1024	dependency	0	0	1	0	0	3403	1020	223.906
+more-itertools	mi1-zh	zh	4096	1024	baseline	0	0	1	0	0	3403	1020	211.223
+more-itertools	mi1-en	en	2048		dependency	0	0	0	0	1	2030	553	195.966
+more-itertools	mi1-en	en	2048		baseline	0	0	0	0	1	2030	553	167.234
+more-itertools	mi1-en	en	4096		baseline	0	0	1	0	1	4041	1052	187.163
+more-itertools	mi1-en	en	4096		dependency	0	0	1	0	1	4041	1052	188.923
+more-itertools	mi1-en	en	2048	512	dependency	0	0	0	0	1	1887	509	243.838
+more-itertools	mi1-en	en	2048	512	baseline	0	0	0	0	1	1887	509	225.338
+more-itertools	mi1-en	en	4096	1024	baseline	0	0	1	0	1	3919	1022	279.213
+more-itertools	mi1-en	en	4096	1024	dependency	0	0	1	0	1	3919	1022	210.889
+more-itertools	mi2-zh	zh	2048		baseline	0	0	1	0	0	2044	596	191.496
+more-itertools	mi2-zh	zh	2048		dependency	0	0	1	0	0	2044	596	203.033
+more-itertools	mi2-zh	zh	4096		dependency	0	0	3	0	0	4079	1146	218.005
+more-itertools	mi2-zh	zh	4096		baseline	0	0	3	0	0	4079	1146	193.766
+more-itertools	mi2-zh	zh	2048	512	baseline	0	0	1	0	0	1711	510	218.088
+more-itertools	mi2-zh	zh	2048	512	dependency	0	0	1	0	0	1711	510	201.075
+more-itertools	mi2-zh	zh	4096	1024	dependency	0	0	2	0	0	3574	1002	200.995
+more-itertools	mi2-zh	zh	4096	1024	baseline	0	0	2	0	0	3574	1002	225.888
+more-itertools	mi2-en	en	2048		dependency	0	0	1	0	0	2033	635	182.371
+more-itertools	mi2-en	en	2048		baseline	0	0	1	0	0	2033	635	189.453
+more-itertools	mi2-en	en	4096		baseline	0	0	3	0	0	4078	1202	198.777
+more-itertools	mi2-en	en	4096		dependency	0	0	3	0	0	4078	1202	211.339
+more-itertools	mi2-en	en	2048	512	dependency	0	0	1	0	0	1542	473	188.913
+more-itertools	mi2-en	en	2048	512	baseline	0	0	1	0	0	1542	473	180.287
+more-itertools	mi2-en	en	4096	1024	baseline	0	0	2	0	0	3510	1021	187.087
+more-itertools	mi2-en	en	4096	1024	dependency	0	0	2	0	0	3510	1021	177.336
+more-itertools	mi3-zh	zh	2048		baseline	0	0	1	0	0	2048	649	198.137
+more-itertools	mi3-zh	zh	2048		dependency	0	0	1	0	0	2048	649	231.168
+more-itertools	mi3-zh	zh	4096		dependency	0	0	4	0	0	4083	1237	214.797
+more-itertools	mi3-zh	zh	4096		baseline	0	0	4	0	0	4083	1237	215.851
+more-itertools	mi3-zh	zh	2048	512	baseline	0	0	1	0	0	1566	512	200.561
+more-itertools	mi3-zh	zh	2048	512	dependency	0	0	1	0	0	1566	512	207.424
+more-itertools	mi3-zh	zh	4096	1024	dependency	0	0	4	0	0	3393	1018	248.696
+more-itertools	mi3-zh	zh	4096	1024	baseline	0	0	4	0	0	3393	1018	229.577
+more-itertools	mi3-en	en	2048		dependency	0	0	2	0	0	2047	673	219.233
+more-itertools	mi3-en	en	2048		baseline	0	0	2	0	0	2047	673	232.903
+more-itertools	mi3-en	en	4096		baseline	0	0	4	0	0	4006	1322	214.713
+more-itertools	mi3-en	en	4096		dependency	0	0	4	0	0	4006	1322	173.998
+more-itertools	mi3-en	en	2048	512	dependency	0	0	2	0	0	1521	481	170.679
+more-itertools	mi3-en	en	2048	512	baseline	0	0	2	0	0	1521	481	186.473
+more-itertools	mi3-en	en	4096	1024	baseline	0	0	2	0	0	3161	1014	193.442
+more-itertools	mi3-en	en	4096	1024	dependency	0	0	2	0	0	3161	1014	206.935
+more-itertools	mi4-zh	zh	2048		baseline	0	0	2	0	0	2037	603	177.22
+more-itertools	mi4-zh	zh	2048		dependency	0	0	2	0	0	2037	603	199.546
+more-itertools	mi4-zh	zh	4096		dependency	0	0	4	0	0	4072	1168	207.343
+more-itertools	mi4-zh	zh	4096		baseline	0	0	4	0	0	4072	1168	285.954
+more-itertools	mi4-zh	zh	2048	512	baseline	0	0	2	0	0	1647	493	225.429
+more-itertools	mi4-zh	zh	2048	512	dependency	0	0	2	0	0	1647	493	206.998
+more-itertools	mi4-zh	zh	4096	1024	dependency	0	0	4	0	0	3412	987	210.716
+more-itertools	mi4-zh	zh	4096	1024	baseline	0	0	4	0	0	3412	987	175.523
+more-itertools	mi4-en	en	2048		dependency	0	0	1	0	1	2045	614	177.197
+more-itertools	mi4-en	en	2048		baseline	0	0	1	0	1	2045	614	160.148
+more-itertools	mi4-en	en	4096		baseline	1	0	3	1	1	4057	1142	169.789
+more-itertools	mi4-en	en	4096		dependency	1	0	3	1	1	4057	1142	176.42
+more-itertools	mi4-en	en	2048	512	dependency	1	0	1	1	1	1790	510	196.972
+more-itertools	mi4-en	en	2048	512	baseline	1	0	1	1	1	1790	510	184.37
+more-itertools	mi4-en	en	4096	1024	baseline	1	0	3	1	1	3612	1016	209.934
+more-itertools	mi4-en	en	4096	1024	dependency	1	0	3	1	1	3612	1016	207.24
+more-itertools	mi5-zh	zh	2048		baseline	1	0	3	0	0	1957	576	190.681
+more-itertools	mi5-zh	zh	2048		dependency	1	0	3	0	0	1957	576	222.631
+more-itertools	mi5-zh	zh	4096		dependency	1	0	6	0	0	4005	1107	210.564
+more-itertools	mi5-zh	zh	4096		baseline	1	0	6	0	0	4005	1107	200.295
+more-itertools	mi5-zh	zh	2048	512	baseline	1	0	3	0	0	1714	502	190.2
+more-itertools	mi5-zh	zh	2048	512	dependency	1	0	3	0	0	1714	502	206.778
+more-itertools	mi5-zh	zh	4096	1024	dependency	1	0	5	0	0	3663	1007	203.902
+more-itertools	mi5-zh	zh	4096	1024	baseline	1	0	5	0	0	3663	1007	185.828
+more-itertools	mi5-en	en	2048		dependency	1	0	2	0	0	2034	557	149.767
+more-itertools	mi5-en	en	2048		baseline	1	0	2	0	0	2034	557	178.575
+more-itertools	mi5-en	en	4096		baseline	0	0	3	0	0	4070	1122	193.363
+more-itertools	mi5-en	en	4096		dependency	0	0	3	0	0	4070	1122	202.129
+more-itertools	mi5-en	en	2048	512	dependency	1	0	2	0	0	1762	501	204.315
+more-itertools	mi5-en	en	2048	512	baseline	1	0	2	0	0	1762	501	174.813
+more-itertools	mi5-en	en	4096	1024	baseline	0	0	3	0	0	3465	951	195.389
+more-itertools	mi5-en	en	4096	1024	dependency	0	0	3	0	0	3465	951	193.442
+more-itertools	mi6-zh	zh	2048		baseline	1	1	2	1	3	1903	599	200.884
+more-itertools	mi6-zh	zh	2048		dependency	1	1	2	1	3	1903	599	184.183
+more-itertools	mi6-zh	zh	4096		dependency	1	1	5	2	3	4076	1236	188.615
+more-itertools	mi6-zh	zh	4096		baseline	1	1	5	2	3	4076	1236	196.564
+more-itertools	mi6-zh	zh	2048	512	baseline	1	1	1	0	3	1474	477	208.529
+more-itertools	mi6-zh	zh	2048	512	dependency	1	1	1	0	3	1474	477	207.778
+more-itertools	mi6-zh	zh	4096	1024	dependency	1	1	3	1	3	3232	1001	184.782
+more-itertools	mi6-zh	zh	4096	1024	baseline	1	1	3	1	3	3232	1001	225.682
+more-itertools	mi6-en	en	2048		dependency	1	1	1	0	3	1939	603	213.917
+more-itertools	mi6-en	en	2048		baseline	1	1	1	0	3	1939	603	173.017
+more-itertools	mi6-en	en	4096		baseline	1	1	3	2	3	3828	1175	181.451
+more-itertools	mi6-en	en	4096		dependency	1	1	3	3	3	4040	1230	198.081
+more-itertools	mi6-en	en	2048	512	dependency	1	0	1	1	3	1661	498	165.041
+more-itertools	mi6-en	en	2048	512	baseline	1	0	1	1	3	1661	498	205.165
+more-itertools	mi6-en	en	4096	1024	baseline	1	1	2	1	3	3272	982	198.706
+more-itertools	mi6-en	en	4096	1024	dependency	1	1	3	2	3	3364	1009	196.204
+badger	00d70b45785d	en	2048		baseline	1	0	1	0	0	2048	683	124.407
+badger	00d70b45785d	en	2048		dependency	1	0	1	0	0	2048	683	139.651
+badger	00d70b45785d	en	4096		dependency	1	0	3	0	0	4090	1331	173.645
+badger	00d70b45785d	en	4096		baseline	1	0	3	0	0	4090	1331	177.55
+badger	00d70b45785d	en	2048	512	baseline	1	0	1	0	0	1543	510	177.588
+badger	00d70b45785d	en	2048	512	dependency	1	0	1	0	0	1543	510	151.127
+badger	00d70b45785d	en	4096	1024	dependency	1	0	2	0	0	3165	1022	180.834
+badger	00d70b45785d	en	4096	1024	baseline	1	0	2	0	0	3165	1022	195.496
+badger	050360ea0c6e	en	2048		dependency	0	0	5	0	0	2033	705	145.635
+badger	050360ea0c6e	en	2048		baseline	0	0	5	0	0	2033	705	135.678
+badger	050360ea0c6e	en	4096		baseline	0	0	6	0	0	3891	1324	135.912
+badger	050360ea0c6e	en	4096		dependency	0	0	6	0	0	3891	1324	126.437
+badger	050360ea0c6e	en	2048	512	dependency	0	0	3	0	0	1385	478	128.633
+badger	050360ea0c6e	en	2048	512	baseline	0	0	3	0	0	1385	478	138.489
+badger	050360ea0c6e	en	4096	1024	baseline	0	0	5	0	0	2957	989	144.545
+badger	050360ea0c6e	en	4096	1024	dependency	0	0	5	0	0	2957	989	155.313
+badger	07b873d31527	en	2048		baseline	0	0	3	0	0	1859	617	138.727
+badger	07b873d31527	en	2048		dependency	0	0	3	0	0	1859	617	151.978
+badger	07b873d31527	en	4096		dependency	0	0	3	0	0	4013	1352	150.934
+badger	07b873d31527	en	4096		baseline	0	0	3	0	0	4013	1352	136.17
+badger	07b873d31527	en	2048	512	baseline	0	0	1	0	0	1473	492	143.229
+badger	07b873d31527	en	2048	512	dependency	0	0	1	0	0	1473	492	162.056
+badger	07b873d31527	en	4096	1024	dependency	0	0	3	0	0	2983	1003	149.673
+badger	07b873d31527	en	4096	1024	baseline	0	0	3	0	0	2983	1003	170.64
+badger	0966b68c9341	en	2048		dependency	0	0	2	0	2	2035	653	155.78
+badger	0966b68c9341	en	2048		baseline	0	0	2	0	2	2035	653	146.794
+badger	0966b68c9341	en	4096		baseline	1	0	3	0	2	3912	1287	148.264
+badger	0966b68c9341	en	4096		dependency	1	0	3	0	2	3912	1287	135.17
+badger	0966b68c9341	en	2048	512	dependency	0	0	2	0	2	1576	493	134.353
+badger	0966b68c9341	en	2048	512	baseline	0	0	2	0	2	1576	493	145.614
+badger	0966b68c9341	en	4096	1024	baseline	0	0	4	0	2	3203	1022	182.117
+badger	0966b68c9341	en	4096	1024	dependency	0	0	4	0	2	3203	1022	164.447
+badger	096fb6ac0695	en	2048		baseline	0	1	2	0	0	2044	653	134.956
+badger	096fb6ac0695	en	2048		dependency	0	1	2	0	0	2044	653	160.899
+badger	096fb6ac0695	en	4096		dependency	0	1	4	0	0	4095	1274	143.684
+badger	096fb6ac0695	en	4096		baseline	0	1	4	0	0	4095	1274	153.482
+badger	096fb6ac0695	en	2048	512	baseline	0	1	2	0	0	1551	497	161.228
+badger	096fb6ac0695	en	2048	512	dependency	0	1	2	0	0	1551	497	159.478
+badger	096fb6ac0695	en	4096	1024	dependency	0	1	4	0	0	3294	1018	165.587
+badger	096fb6ac0695	en	4096	1024	baseline	0	1	4	0	0	3294	1018	173.726
+badger	0d1a21b4952d	en	2048		dependency	1	1	1	0	0	2046	721	175.85
+badger	0d1a21b4952d	en	2048		baseline	1	1	1	0	0	2046	721	228.91
+badger	0d1a21b4952d	en	4096		baseline	1	1	1	0	0	4093	1366	266.405
+badger	0d1a21b4952d	en	4096		dependency	1	1	1	0	0	4093	1366	161.472
+badger	0d1a21b4952d	en	2048	512	dependency	1	0	0	0	0	1494	508	250.313
+badger	0d1a21b4952d	en	2048	512	baseline	1	0	0	0	0	1494	508	154.673
+badger	0d1a21b4952d	en	4096	1024	baseline	1	1	1	0	0	3034	1021	170.161
+badger	0d1a21b4952d	en	4096	1024	dependency	1	1	1	0	0	3034	1021	169.232
+badger	1d1dda90e7bf	en	2048		baseline	0	0	1	0	0	2036	690	163.711
+badger	1d1dda90e7bf	en	2048		dependency	0	0	1	0	0	2036	690	178.233
+badger	1d1dda90e7bf	en	4096		dependency	0	0	3	0	0	4041	1338	161.834
+badger	1d1dda90e7bf	en	4096		baseline	0	0	3	0	0	4041	1338	149.565
+badger	1d1dda90e7bf	en	2048	512	baseline	1	0	1	0	0	1477	495	151.313
+badger	1d1dda90e7bf	en	2048	512	dependency	1	0	1	0	0	1477	495	161.205
+badger	1d1dda90e7bf	en	4096	1024	dependency	0	0	2	0	0	3076	1021	163.819
+badger	1d1dda90e7bf	en	4096	1024	baseline	0	0	2	0	0	3076	1021	180.357
+badger	2466017f9695	en	2048		dependency	1	1	3	0	0	1965	657	134.089
+badger	2466017f9695	en	2048		baseline	1	1	3	0	0	1965	657	148.106
+badger	2466017f9695	en	4096		baseline	1	1	5	0	0	4021	1349	150.846
+badger	2466017f9695	en	4096		dependency	1	1	5	0	0	4021	1349	145.798
+badger	2466017f9695	en	2048	512	dependency	1	1	2	0	0	1509	507	225.411
+badger	2466017f9695	en	2048	512	baseline	1	1	2	0	0	1509	507	167.457
+badger	2466017f9695	en	4096	1024	baseline	1	1	4	0	0	3026	1023	191.222
+badger	2466017f9695	en	4096	1024	dependency	1	1	4	0	0	3026	1023	168.121
+badger	27f71fd6a1ca	en	2048		baseline	0	0	1	0	0	1930	629	151.388
+badger	27f71fd6a1ca	en	2048		dependency	0	0	1	0	0	1930	629	147.964
+badger	27f71fd6a1ca	en	4096		dependency	0	0	3	0	0	4039	1293	154.801
+badger	27f71fd6a1ca	en	4096		baseline	0	0	3	0	0	4039	1293	153.045
+badger	27f71fd6a1ca	en	2048	512	baseline	0	0	1	0	0	1636	506	179.6
+badger	27f71fd6a1ca	en	2048	512	dependency	0	0	1	0	0	1636	506	166.366
+badger	27f71fd6a1ca	en	4096	1024	dependency	0	0	2	0	0	3232	1018	187.319
+badger	27f71fd6a1ca	en	4096	1024	baseline	0	0	2	0	0	3232	1018	161.244
+badger	287aeb597730	en	2048		dependency	1	1	2	0	0	2043	639	176.981
+badger	287aeb597730	en	2048		baseline	1	1	2	0	0	2043	639	150.369
+badger	287aeb597730	en	4096		baseline	1	1	3	0	0	4026	1298	127.873
+badger	287aeb597730	en	4096		dependency	1	1	3	0	0	4026	1298	141.067
+badger	287aeb597730	en	2048	512	dependency	1	1	2	0	0	1515	489	153.065
+badger	287aeb597730	en	2048	512	baseline	1	1	2	0	0	1515	489	144.73
+badger	287aeb597730	en	4096	1024	baseline	1	1	2	0	0	3274	1023	133.14
+badger	287aeb597730	en	4096	1024	dependency	1	1	2	0	0	3274	1023	132.808
+badger	29f1afe5210f	en	2048		baseline	1	0	3	0	0	1835	600	146.895
+badger	29f1afe5210f	en	2048		dependency	1	0	3	0	0	1835	600	153.328
+badger	29f1afe5210f	en	4096		dependency	1	1	6	0	0	4057	1334	162.301
+badger	29f1afe5210f	en	4096		baseline	1	1	6	0	0	4057	1334	131.508
+badger	29f1afe5210f	en	2048	512	baseline	1	0	2	0	0	1570	510	154.46
+badger	29f1afe5210f	en	2048	512	dependency	1	0	2	0	0	1570	510	156.355
+badger	29f1afe5210f	en	4096	1024	dependency	1	1	5	0	0	3142	1021	154.372
+badger	29f1afe5210f	en	4096	1024	baseline	1	1	5	0	0	3142	1021	173.908
+badger	2c3e41f86ff0	en	2048		dependency	1	0	2	0	0	1990	662	138.192
+badger	2c3e41f86ff0	en	2048		baseline	1	0	2	0	0	1990	662	142.654
+badger	2c3e41f86ff0	en	4096		baseline	1	0	5	0	0	4007	1339	203.431
+badger	2c3e41f86ff0	en	4096		dependency	1	0	5	0	0	4007	1339	133.229
+badger	2c3e41f86ff0	en	2048	512	dependency	1	0	2	0	0	1509	507	146.559
+badger	2c3e41f86ff0	en	2048	512	baseline	1	0	2	0	0	1509	507	154.963
+badger	2c3e41f86ff0	en	4096	1024	baseline	1	0	4	0	0	3124	1023	148.714
+badger	2c3e41f86ff0	en	4096	1024	dependency	1	0	4	0	0	3124	1023	176.977
+badger	30fe6881fa37	en	2048		baseline	0	0	1	0	0	1998	628	156.313
+badger	30fe6881fa37	en	2048		dependency	0	0	1	0	0	1998	628	134.617
+badger	30fe6881fa37	en	4096		dependency	0	0	3	0	0	4095	1302	176.846
+badger	30fe6881fa37	en	4096		baseline	0	0	3	0	0	4095	1302	133.004
+badger	30fe6881fa37	en	2048	512	baseline	0	0	1	0	0	1600	497	138.419
+badger	30fe6881fa37	en	2048	512	dependency	0	0	1	0	0	1600	497	133.016
+badger	30fe6881fa37	en	4096	1024	dependency	0	0	2	0	0	3217	1018	144.775
+badger	30fe6881fa37	en	4096	1024	baseline	0	0	2	0	0	3217	1018	149.305
+badger	320027e7acb7	en	2048		dependency	0	0	0	0	1	2043	666	136.167
+badger	320027e7acb7	en	2048		baseline	0	0	0	0	1	2043	666	145.582
+badger	320027e7acb7	en	4096		baseline	0	0	1	0	1	4041	1278	131.972
+badger	320027e7acb7	en	4096		dependency	0	0	1	0	1	4041	1278	159.545
+badger	320027e7acb7	en	2048	512	dependency	0	0	0	0	1	1484	499	161.98
+badger	320027e7acb7	en	2048	512	baseline	0	0	0	0	1	1484	499	161.094
+badger	320027e7acb7	en	4096	1024	baseline	0	0	0	0	1	3120	1019	186.023
+badger	320027e7acb7	en	4096	1024	dependency	0	0	0	0	1	3120	1019	168.904
+badger	35ab5c7d8f35	en	2048		baseline	0	0	3	0	0	2042	624	147.004
+badger	35ab5c7d8f35	en	2048		dependency	0	0	3	0	0	2042	624	184.511
+badger	35ab5c7d8f35	en	4096		dependency	1	1	5	0	0	4040	1271	146.246
+badger	35ab5c7d8f35	en	4096		baseline	1	1	5	0	0	4040	1271	128.185
+badger	35ab5c7d8f35	en	2048	512	baseline	0	0	2	0	0	1636	499	167.219
+badger	35ab5c7d8f35	en	2048	512	dependency	0	0	2	0	0	1636	499	173.956
+badger	35ab5c7d8f35	en	4096	1024	dependency	1	1	3	0	0	3197	1010	170.836
+badger	35ab5c7d8f35	en	4096	1024	baseline	1	1	3	0	0	3197	1010	176.394
+badger	36a8d8f21f13	en	2048		dependency	0	0	2	0	1	2013	652	159.973
+badger	36a8d8f21f13	en	2048		baseline	0	0	2	0	1	2013	652	142.795
+badger	36a8d8f21f13	en	4096		baseline	0	0	4	0	1	4061	1364	160.478
+badger	36a8d8f21f13	en	4096		dependency	0	0	4	0	1	4061	1364	144.181
+badger	36a8d8f21f13	en	2048	512	dependency	0	0	2	0	1	1555	500	143.88
+badger	36a8d8f21f13	en	2048	512	baseline	0	0	2	0	1	1555	500	145.706
+badger	36a8d8f21f13	en	4096	1024	baseline	0	0	3	0	1	2915	973	150.545
+badger	36a8d8f21f13	en	4096	1024	dependency	0	0	3	0	1	2915	973	157.595
+badger	37ee94436326	en	2048		baseline	0	0	1	0	0	2048	696	149.836
+badger	37ee94436326	en	2048		dependency	0	0	1	0	0	2048	696	151.888
+badger	37ee94436326	en	4096		dependency	0	0	4	0	0	3983	1328	154.225
+badger	37ee94436326	en	4096		baseline	0	0	4	0	0	3983	1328	165.066
+badger	37ee94436326	en	2048	512	baseline	0	0	0	0	0	1542	507	139.683
+badger	37ee94436326	en	2048	512	dependency	0	0	0	0	0	1542	507	177.326
+badger	37ee94436326	en	4096	1024	dependency	0	0	2	0	0	3063	1016	147.703
+badger	37ee94436326	en	4096	1024	baseline	0	0	2	0	0	3063	1016	141.767
+badger	3dfcce806c44	en	2048		dependency	0	0	2	0	0	2010	668	152.235
+badger	3dfcce806c44	en	2048		baseline	0	0	2	0	0	2010	668	174.194
+badger	3dfcce806c44	en	4096		baseline	0	1	4	0	0	4083	1382	134.871
+badger	3dfcce806c44	en	4096		dependency	0	1	4	0	0	4083	1382	147.812
+badger	3dfcce806c44	en	2048	512	dependency	0	0	1	0	0	1572	509	155.256
+badger	3dfcce806c44	en	2048	512	baseline	0	0	1	0	0	1572	509	141.968
+badger	3dfcce806c44	en	4096	1024	baseline	0	0	4	0	0	3102	1023	161.959
+badger	3dfcce806c44	en	4096	1024	dependency	0	0	4	0	0	3102	1023	152.241
+pannellum	36c87a0546ec	en	2048		baseline	1	0	0	0	8	2028	561	113.614
+pannellum	36c87a0546ec	en	2048		dependency	1	0	0	0	8	2028	561	117.984
+pannellum	36c87a0546ec	en	4096		dependency	1	1	3	0	8	4089	1156	126.725
+pannellum	36c87a0546ec	en	4096		baseline	1	1	3	0	8	4089	1156	99.082
+pannellum	36c87a0546ec	en	2048	512	baseline	1	0	0	0	8	1836	510	118.815
+pannellum	36c87a0546ec	en	2048	512	dependency	1	0	0	0	8	1836	510	126.337
+pannellum	36c87a0546ec	en	4096	1024	dependency	1	1	2	0	8	3612	1023	91.402
+pannellum	36c87a0546ec	en	4096	1024	baseline	1	1	2	0	8	3612	1023	89.321
+pannellum	3a281c43bdf2	en	2048		dependency	1	0	0	0	8	2043	558	83.336
+pannellum	3a281c43bdf2	en	2048		baseline	1	0	0	0	8	2043	558	97.946
+pannellum	3a281c43bdf2	en	4096		baseline	1	1	3	0	8	4096	1110	107.317
+pannellum	3a281c43bdf2	en	4096		dependency	1	1	3	0	8	4096	1110	104.602
+pannellum	3a281c43bdf2	en	2048	512	dependency	1	0	0	0	8	1886	511	85.138
+pannellum	3a281c43bdf2	en	2048	512	baseline	1	0	0	0	8	1886	511	98.085
+pannellum	3a281c43bdf2	en	4096	1024	baseline	1	1	3	0	8	3777	1018	135.788
+pannellum	3a281c43bdf2	en	4096	1024	dependency	1	1	3	0	8	3777	1018	111.321
+pannellum	4137a5dbf270	en	2048		baseline	0	0	1	0	8	2025	559	88.107
+pannellum	4137a5dbf270	en	2048		dependency	0	0	1	0	8	2025	559	103.358
+pannellum	4137a5dbf270	en	4096		dependency	0	1	4	0	8	4023	1107	125.916
+pannellum	4137a5dbf270	en	4096		baseline	0	1	4	0	8	4023	1107	106.207
+pannellum	4137a5dbf270	en	2048	512	baseline	0	0	1	0	8	1859	505	88.497
+pannellum	4137a5dbf270	en	2048	512	dependency	0	0	1	0	8	1859	505	108.658
+pannellum	4137a5dbf270	en	4096	1024	dependency	0	1	4	0	8	3695	1016	98.05
+pannellum	4137a5dbf270	en	4096	1024	baseline	0	1	4	0	8	3695	1016	131.027
+pannellum	451f646147c9	en	2048		dependency	1	0	0	0	8	2030	611	92.624
+pannellum	451f646147c9	en	2048		baseline	1	0	0	0	8	2030	611	81.59
+pannellum	451f646147c9	en	4096		baseline	1	1	3	0	8	4095	1210	138.297
+pannellum	451f646147c9	en	4096		dependency	1	1	3	0	8	4095	1210	109.793
+pannellum	451f646147c9	en	2048	512	dependency	1	0	0	0	8	1676	506	124.905
+pannellum	451f646147c9	en	2048	512	baseline	1	0	0	0	8	1676	506	95.234
+pannellum	451f646147c9	en	4096	1024	baseline	1	1	3	0	8	3324	998	115.602
+pannellum	451f646147c9	en	4096	1024	dependency	1	1	3	0	8	3324	998	113.107
+pannellum	47a1430bf1c7	en	2048		baseline	1	0	1	0	8	2044	574	111.869
+pannellum	47a1430bf1c7	en	2048		dependency	1	0	1	0	8	2044	574	101.635
+pannellum	47a1430bf1c7	en	4096		dependency	1	1	3	0	8	4006	1152	82.864
+pannellum	47a1430bf1c7	en	4096		baseline	1	1	3	0	8	4006	1152	80.57
+pannellum	47a1430bf1c7	en	2048	512	baseline	1	0	0	0	8	1798	508	89.297
+pannellum	47a1430bf1c7	en	2048	512	dependency	1	0	0	0	8	1798	508	103.606
+pannellum	47a1430bf1c7	en	4096	1024	dependency	1	0	4	2	8	3316	950	122.578
+pannellum	47a1430bf1c7	en	4096	1024	baseline	1	0	4	2	8	3316	950	107.858
+pannellum	5854518465c1	en	2048		dependency	0	0	1	0	8	2040	617	92.002
+pannellum	5854518465c1	en	2048		baseline	0	0	1	0	8	2040	617	110.937
+pannellum	5854518465c1	en	4096		baseline	0	1	4	1	8	3987	1150	116.336
+pannellum	5854518465c1	en	4096		dependency	0	1	4	1	8	3987	1150	109.887
+pannellum	5854518465c1	en	2048	512	dependency	0	0	1	0	8	1700	510	101.918
+pannellum	5854518465c1	en	2048	512	baseline	0	0	1	0	8	1700	510	115.293
+pannellum	5854518465c1	en	4096	1024	baseline	0	1	3	0	8	3544	1024	104.239
+pannellum	5854518465c1	en	4096	1024	dependency	0	1	3	0	8	3544	1024	94.224
+pannellum	8eb5d600c84f	en	2048		baseline	0	0	1	0	8	2032	603	99.481
+pannellum	8eb5d600c84f	en	2048		dependency	0	0	1	0	8	2032	603	115.899
+pannellum	8eb5d600c84f	en	4096		dependency	0	1	3	0	8	4095	1206	83.862
+pannellum	8eb5d600c84f	en	4096		baseline	0	1	3	0	8	4095	1206	77.192
+pannellum	8eb5d600c84f	en	2048	512	baseline	1	0	0	0	8	1929	512	92.21
+pannellum	8eb5d600c84f	en	2048	512	dependency	1	0	0	0	8	1929	512	78.61
+pannellum	8eb5d600c84f	en	4096	1024	dependency	0	1	2	0	8	3387	1020	89.442
+pannellum	8eb5d600c84f	en	4096	1024	baseline	0	1	2	0	8	3387	1020	83.794
+pannellum	9389ec6f16cc	en	2048		dependency	1	0	1	1	8	2035	586	65.118
+pannellum	9389ec6f16cc	en	2048		baseline	1	0	1	1	8	2035	586	74.454
+pannellum	9389ec6f16cc	en	4096		baseline	1	1	3	3	8	3961	1280	105.461
+pannellum	9389ec6f16cc	en	4096		dependency	1	1	3	3	8	3961	1280	70.569
+pannellum	9389ec6f16cc	en	2048	512	dependency	1	0	1	1	8	1747	510	81.557
+pannellum	9389ec6f16cc	en	2048	512	baseline	1	0	1	1	8	1747	510	70.852
+pannellum	9389ec6f16cc	en	4096	1024	baseline	1	0	2	2	8	3079	995	76.195
+pannellum	9389ec6f16cc	en	4096	1024	dependency	1	0	2	2	8	3079	995	108.604
+pannellum	a946d0c3a162	en	2048		baseline	0	0	1	0	8	2031	616	99.945
+pannellum	a946d0c3a162	en	2048		dependency	0	0	1	0	8	2031	616	113.481
+pannellum	a946d0c3a162	en	4096		dependency	0	1	3	0	8	4090	1175	142.442
+pannellum	a946d0c3a162	en	4096		baseline	0	1	3	0	8	4090	1175	109.674
+pannellum	a946d0c3a162	en	2048	512	baseline	0	0	1	0	8	1669	509	93.991
+pannellum	a946d0c3a162	en	2048	512	dependency	0	0	1	0	8	1669	509	89.837
+pannellum	a946d0c3a162	en	4096	1024	dependency	0	0	3	0	8	3486	1023	128.552
+pannellum	a946d0c3a162	en	4096	1024	baseline	0	0	3	0	8	3486	1023	145.298
+pannellum	aa5d622765e0	en	2048		dependency	1	0	0	0	8	2031	641	125.693
+pannellum	aa5d622765e0	en	2048		baseline	1	0	0	0	8	2031	641	94.2
+pannellum	aa5d622765e0	en	4096		baseline	1	1	2	1	8	3953	1260	97.919
+pannellum	aa5d622765e0	en	4096		dependency	1	1	2	1	8	3953	1260	111.683
+pannellum	aa5d622765e0	en	2048	512	dependency	1	0	0	0	8	1605	510	113.114
+pannellum	aa5d622765e0	en	2048	512	baseline	1	0	0	0	8	1605	510	129.899
+pannellum	aa5d622765e0	en	4096	1024	baseline	1	0	1	0	8	3240	1024	137.397
+pannellum	aa5d622765e0	en	4096	1024	dependency	1	0	1	0	8	3240	1024	139.424
+pannellum	af2459ce1000	en	2048		baseline	1	0	0	0	8	2030	611	124.767
+pannellum	af2459ce1000	en	2048		dependency	1	0	0	0	8	2030	611	135.556
+pannellum	af2459ce1000	en	4096		dependency	1	1	3	0	8	4094	1209	116.878
+pannellum	af2459ce1000	en	4096		baseline	1	1	3	0	8	4094	1209	121.359
+pannellum	af2459ce1000	en	2048	512	baseline	1	0	0	0	8	1676	506	128.253
+pannellum	af2459ce1000	en	2048	512	dependency	1	0	0	0	8	1676	506	121.855
+pannellum	af2459ce1000	en	4096	1024	dependency	1	1	3	0	8	3317	992	116.738
+pannellum	af2459ce1000	en	4096	1024	baseline	1	1	3	0	8	3317	992	120.322
+pannellum	cccce9d4903b	en	2048		dependency	1	1	1	0	8	2003	602	126.132
+pannellum	cccce9d4903b	en	2048		baseline	1	1	1	0	8	2003	602	129.737
+pannellum	cccce9d4903b	en	4096		baseline	1	1	3	1	8	4011	1136	86.575
+pannellum	cccce9d4903b	en	4096		dependency	1	1	3	1	8	4011	1136	98.672
+pannellum	cccce9d4903b	en	2048	512	dependency	1	1	1	0	8	1655	498	99.182
+pannellum	cccce9d4903b	en	2048	512	baseline	1	1	1	0	8	1655	498	112.391
+pannellum	cccce9d4903b	en	4096	1024	baseline	1	1	3	1	8	3514	977	143.222
+pannellum	cccce9d4903b	en	4096	1024	dependency	1	1	3	1	8	3514	977	121.725
+pannellum	d897de8ff8df	en	2048		baseline	0	0	1	0	8	2010	663	98.367
+pannellum	d897de8ff8df	en	2048		dependency	0	0	1	0	8	2010	663	117.484
+pannellum	d897de8ff8df	en	4096		dependency	0	1	2	0	8	4079	1283	121.377
+pannellum	d897de8ff8df	en	4096		baseline	0	1	2	0	8	4079	1283	108.528
+pannellum	d897de8ff8df	en	2048	512	baseline	1	0	0	0	8	1651	505	108.897
+pannellum	d897de8ff8df	en	2048	512	dependency	1	0	0	0	8	1651	505	121.723
+pannellum	d897de8ff8df	en	4096	1024	dependency	0	0	1	0	8	3271	1022	141.534
+pannellum	d897de8ff8df	en	4096	1024	baseline	0	0	1	0	8	3271	1022	134.638
+pannellum	e5bb00896d58	en	2048		dependency	0	0	1	0	8	2038	577	97.045
+pannellum	e5bb00896d58	en	2048		baseline	0	0	1	0	8	2038	577	109.956
+pannellum	e5bb00896d58	en	4096		baseline	0	1	3	0	8	4068	1160	111.812
+pannellum	e5bb00896d58	en	4096		dependency	0	1	3	0	8	4068	1160	125.731
+pannellum	e5bb00896d58	en	2048	512	dependency	0	0	1	0	8	1799	507	125.733
+pannellum	e5bb00896d58	en	2048	512	baseline	0	0	1	0	8	1799	507	105.819
+pannellum	e5bb00896d58	en	4096	1024	baseline	0	1	3	0	8	3600	1019	126.63
+pannellum	e5bb00896d58	en	4096	1024	dependency	0	1	3	0	8	3600	1019	140.007
+pannellum	f2d00f48ff9b	en	2048		baseline	0	0	1	0	8	2032	574	116.282
+pannellum	f2d00f48ff9b	en	2048		dependency	0	0	1	0	8	2032	574	91.176
+pannellum	f2d00f48ff9b	en	4096		dependency	0	1	4	0	8	4092	1231	113.411
+pannellum	f2d00f48ff9b	en	4096		baseline	0	1	4	0	8	4092	1231	109.356
+pannellum	f2d00f48ff9b	en	2048	512	baseline	0	0	1	0	8	1862	509	118.038
+pannellum	f2d00f48ff9b	en	2048	512	dependency	0	0	1	0	8	1862	509	106.584
+pannellum	f2d00f48ff9b	en	4096	1024	dependency	0	1	3	0	8	3556	1024	122.617
+pannellum	f2d00f48ff9b	en	4096	1024	baseline	0	1	3	0	8	3556	1024	126.857
+pannellum	f34bbcd0bcba	en	2048		dependency	0	1	2	0	8	2022	533	121.636
+pannellum	f34bbcd0bcba	en	2048		baseline	0	1	2	0	8	2022	533	127.59
+pannellum	f34bbcd0bcba	en	4096		baseline	0	1	3	0	8	3957	1093	108.335
+pannellum	f34bbcd0bcba	en	4096		dependency	0	1	3	0	8	3957	1093	104.333
+pannellum	f34bbcd0bcba	en	2048	512	dependency	0	1	2	0	8	1910	510	104.585
+pannellum	f34bbcd0bcba	en	2048	512	baseline	0	1	2	0	8	1910	510	96.527
+pannellum	f34bbcd0bcba	en	4096	1024	baseline	0	1	3	0	8	3595	989	114.536
+pannellum	f34bbcd0bcba	en	4096	1024	dependency	0	1	3	0	8	3595	989	99.808
+pannellum	f656a332c39b	en	2048		baseline	1	0	0	1	8	2013	621	113.107
+pannellum	f656a332c39b	en	2048		dependency	1	0	0	1	8	2013	621	133.058
+pannellum	f656a332c39b	en	4096		dependency	1	0	1	3	8	4025	1254	133.864
+pannellum	f656a332c39b	en	4096		baseline	1	0	1	3	8	4025	1254	108.893
+pannellum	f656a332c39b	en	2048	512	baseline	0	0	0	0	8	1847	503	115.275
+pannellum	f656a332c39b	en	2048	512	dependency	0	0	0	0	8	1847	503	108.487
+pannellum	f656a332c39b	en	4096	1024	dependency	1	0	0	2	8	3340	1024	126.408
+pannellum	f656a332c39b	en	4096	1024	baseline	1	0	0	2	8	3340	1024	130.564
+pannellum	f9867cfaef7b	en	2048		dependency	0	0	1	0	8	1938	512	97.659
+pannellum	f9867cfaef7b	en	2048		baseline	0	0	1	0	8	1938	512	108.145
+pannellum	f9867cfaef7b	en	4096		baseline	0	1	3	0	8	4007	1102	116.309
+pannellum	f9867cfaef7b	en	4096		dependency	0	1	3	0	8	4007	1102	110.52
+pannellum	f9867cfaef7b	en	2048	512	dependency	0	0	1	0	8	1673	485	91.923
+pannellum	f9867cfaef7b	en	2048	512	baseline	0	0	1	0	8	1673	485	113.626
+pannellum	f9867cfaef7b	en	4096	1024	baseline	0	1	3	0	8	3654	1001	116.55
+pannellum	f9867cfaef7b	en	4096	1024	dependency	0	1	3	0	8	3654	1001	121.765
+librosa	3e2e1a883c43	en	2048		baseline	1	0	2	0	0	2039	642	167.829
+librosa	3e2e1a883c43	en	2048		dependency	1	0	2	0	0	2039	642	275.099
+librosa	3e2e1a883c43	en	4096		dependency	1	0	3	0	0	4094	1312	204.996
+librosa	3e2e1a883c43	en	4096		baseline	1	0	3	0	0	4094	1312	187.36
+librosa	3e2e1a883c43	en	2048	512	baseline	1	0	1	0	0	1564	505	199.67
+librosa	3e2e1a883c43	en	2048	512	dependency	1	0	1	0	0	1564	505	249.206
+librosa	3e2e1a883c43	en	4096	1024	dependency	1	0	3	0	0	3179	1020	192.769
+librosa	3e2e1a883c43	en	4096	1024	baseline	1	0	3	0	0	3179	1020	211.343
+librosa	41c64d768041	en	2048		dependency	1	1	1	0	2	2043	638	220.152
+librosa	41c64d768041	en	2048		baseline	1	1	1	0	2	2043	638	255.283
+librosa	41c64d768041	en	4096		baseline	0	1	2	0	2	4087	1281	196.097
+librosa	41c64d768041	en	4096		dependency	0	1	2	0	2	4087	1281	214.418
+librosa	41c64d768041	en	2048	512	dependency	1	1	1	0	2	1721	510	220.739
+librosa	41c64d768041	en	2048	512	baseline	1	1	1	0	2	1721	510	219.539
+librosa	41c64d768041	en	4096	1024	baseline	1	1	2	0	2	3226	985	221.749
+librosa	41c64d768041	en	4096	1024	dependency	1	1	2	0	2	3226	985	199.104
+librosa	4887f9c9c376	en	2048		baseline	0	0	1	1	1	2008	609	218.481
+librosa	4887f9c9c376	en	2048		dependency	0	0	1	1	1	2008	609	176.386
+librosa	4887f9c9c376	en	4096		dependency	1	1	2	1	1	4094	1253	175.467
+librosa	4887f9c9c376	en	4096		baseline	1	1	2	1	1	4094	1253	222.055
+librosa	4887f9c9c376	en	2048	512	baseline	0	0	0	0	1	1778	505	213.602
+librosa	4887f9c9c376	en	2048	512	dependency	0	0	0	0	1	1778	505	231.046
+librosa	4887f9c9c376	en	4096	1024	dependency	1	1	2	0	1	3410	1019	203.472
+librosa	4887f9c9c376	en	4096	1024	baseline	1	1	2	0	1	3410	1019	164.417
+librosa	4c70d3d83b88	en	2048		dependency	0	0	1	0	0	1920	574	162.219
+librosa	4c70d3d83b88	en	2048		baseline	0	0	1	0	0	1920	574	189.558
+librosa	4c70d3d83b88	en	4096		baseline	0	0	3	0	0	3947	1135	144.849
+librosa	4c70d3d83b88	en	4096		dependency	0	0	3	0	0	3947	1135	154.081
+librosa	4c70d3d83b88	en	2048	512	dependency	0	0	1	0	0	1664	502	138.885
+librosa	4c70d3d83b88	en	2048	512	baseline	0	0	1	0	0	1664	502	147.142
+librosa	4c70d3d83b88	en	4096	1024	baseline	0	0	2	0	0	3473	1023	169.577
+librosa	4c70d3d83b88	en	4096	1024	dependency	0	0	2	0	0	3473	1023	153.4
+librosa	5181e3580e9b	en	2048		baseline	0	0	0	0	0	2045	610	263.417
+librosa	5181e3580e9b	en	2048		dependency	0	0	0	0	0	2045	610	158.178
+librosa	5181e3580e9b	en	4096		dependency	1	1	2	0	0	3933	1212	154.39
+librosa	5181e3580e9b	en	4096		baseline	1	1	2	0	0	3933	1212	163.81
+librosa	5181e3580e9b	en	2048	512	baseline	0	0	0	0	0	1670	496	174.913
+librosa	5181e3580e9b	en	2048	512	dependency	0	0	0	0	0	1670	496	208.727
+librosa	5181e3580e9b	en	4096	1024	dependency	1	1	1	0	0	3508	1021	197.28
+librosa	5181e3580e9b	en	4096	1024	baseline	1	1	1	0	0	3508	1021	207.889
+librosa	518b91462414	en	2048		dependency	0	0	1	0	1	2036	581	198.411
+librosa	518b91462414	en	2048		baseline	0	0	1	0	1	2036	581	194.129
+librosa	518b91462414	en	4096		baseline	1	0	3	1	1	3860	1064	172.698
+librosa	518b91462414	en	4096		dependency	1	0	3	1	1	3860	1064	184.414
+librosa	518b91462414	en	2048	512	dependency	0	0	0	0	1	1803	510	206.476
+librosa	518b91462414	en	2048	512	baseline	0	0	0	0	1	1803	510	174.83
+librosa	518b91462414	en	4096	1024	baseline	1	0	2	1	1	3696	1010	186.651
+librosa	518b91462414	en	4096	1024	dependency	1	0	2	1	1	3696	1010	213.97
+librosa	5db696537487	en	2048		baseline	1	0	1	0	0	2039	637	203.934
+librosa	5db696537487	en	2048		dependency	1	0	1	0	0	2039	637	212.186
+librosa	5db696537487	en	4096		dependency	1	0	2	0	0	4080	1251	199.046
+librosa	5db696537487	en	4096		baseline	1	0	2	0	0	4080	1251	199.583
+librosa	5db696537487	en	2048	512	baseline	0	0	1	0	0	1698	507	211.889
+librosa	5db696537487	en	2048	512	dependency	0	0	1	0	0	1698	507	239.115
+librosa	5db696537487	en	4096	1024	dependency	1	0	2	0	0	3411	1022	208.625
+librosa	5db696537487	en	4096	1024	baseline	1	0	2	0	0	3411	1022	233.379
+librosa	642841238878	en	2048		dependency	1	1	3	2	2	1979	645	162.524
+librosa	642841238878	en	2048		baseline	1	1	2	1	2	1880	607	186.84
+librosa	642841238878	en	4096		baseline	1	1	3	2	2	4084	1268	188.939
+librosa	642841238878	en	4096		dependency	1	1	3	2	2	4084	1268	241.095
+librosa	642841238878	en	2048	512	dependency	1	0	1	0	2	1604	508	172.752
+librosa	642841238878	en	2048	512	baseline	1	0	1	0	2	1604	508	185.706
+librosa	642841238878	en	4096	1024	baseline	1	1	3	2	2	3241	1023	229.656
+librosa	642841238878	en	4096	1024	dependency	1	1	3	2	2	3241	1023	165.689
+librosa	6a0f082e7b1e	en	2048		baseline	0	0	1	0	0	2019	633	168.256
+librosa	6a0f082e7b1e	en	2048		dependency	0	0	1	0	0	2019	633	155.783
+librosa	6a0f082e7b1e	en	4096		dependency	1	0	2	0	0	4090	1255	213.737
+librosa	6a0f082e7b1e	en	4096		baseline	1	0	2	0	0	4090	1255	202.835
+librosa	6a0f082e7b1e	en	2048	512	baseline	0	0	1	0	0	1597	498	176.28
+librosa	6a0f082e7b1e	en	2048	512	dependency	0	0	1	0	0	1597	498	182.85
+librosa	6a0f082e7b1e	en	4096	1024	dependency	1	0	3	0	0	3301	1020	227.567
+librosa	6a0f082e7b1e	en	4096	1024	baseline	1	0	3	0	0	3301	1020	192.309
+librosa	6b0659f648ed	en	2048		dependency	0	0	1	0	2	1901	597	148.802
+librosa	6b0659f648ed	en	2048		baseline	0	0	1	0	2	1901	597	174.379
+librosa	6b0659f648ed	en	4096		baseline	0	1	3	0	2	4056	1235	185.608
+librosa	6b0659f648ed	en	4096		dependency	0	1	3	0	2	4056	1235	191.867
+librosa	6b0659f648ed	en	2048	512	dependency	0	0	0	0	2	1627	491	153.024
+librosa	6b0659f648ed	en	2048	512	baseline	0	0	0	0	2	1627	491	201.975
+librosa	6b0659f648ed	en	4096	1024	baseline	0	1	3	0	2	3158	975	178.687
+librosa	6b0659f648ed	en	4096	1024	dependency	0	1	3	0	2	3158	975	196.484
+librosa	6b11baa7838c	en	2048		baseline	1	0	0	0	0	2003	590	183.329
+librosa	6b11baa7838c	en	2048		dependency	1	0	0	0	0	2003	590	208.588
+librosa	6b11baa7838c	en	4096		dependency	1	0	1	0	0	4094	1186	217.723
+librosa	6b11baa7838c	en	4096		baseline	1	0	1	0	0	4094	1186	173.617
+librosa	6b11baa7838c	en	2048	512	baseline	1	0	0	0	0	1717	503	225.835
+librosa	6b11baa7838c	en	2048	512	dependency	1	0	0	0	0	1717	503	225.424
+librosa	6b11baa7838c	en	4096	1024	dependency	1	0	1	0	0	3484	1019	242.218
+librosa	6b11baa7838c	en	4096	1024	baseline	1	0	1	0	0	3484	1019	196.845
+librosa	76cb28296259	en	2048		dependency	0	0	1	0	4	2044	618	184.107
+librosa	76cb28296259	en	2048		baseline	0	0	1	0	4	2044	618	156.677
+librosa	76cb28296259	en	4096		baseline	0	0	2	2	4	4067	1161	182.916
+librosa	76cb28296259	en	4096		dependency	0	0	2	2	4	4067	1161	174.696
+librosa	76cb28296259	en	2048	512	dependency	0	0	1	1	4	1773	502	198.09
+librosa	76cb28296259	en	2048	512	baseline	0	0	1	1	4	1773	502	178.907
+librosa	76cb28296259	en	4096	1024	baseline	0	0	2	1	4	3509	1023	179.186
+librosa	76cb28296259	en	4096	1024	dependency	0	0	2	1	4	3509	1023	216.782
+qiskit	095472c79012	en	2048		baseline	1	1	2	0	1	1769	535	248.969
+qiskit	095472c79012	en	2048		dependency	1	1	2	0	1	1769	535	218.188
+qiskit	095472c79012	en	4096		dependency	1	1	3	0	1	4095	1169	234.791
+qiskit	095472c79012	en	4096		baseline	1	1	3	0	1	4095	1169	227.761
+qiskit	095472c79012	en	2048	512	baseline	1	1	1	0	1	1624	507	244.13
+qiskit	095472c79012	en	2048	512	dependency	1	1	1	0	1	1624	507	246.674
+qiskit	095472c79012	en	4096	1024	dependency	1	1	2	0	1	3470	1007	222.991
+qiskit	095472c79012	en	4096	1024	baseline	1	1	2	0	1	3470	1007	225.241
+qiskit	0aa81f849a9a	en	2048		dependency	1	1	1	0	0	2003	559	427.755
+qiskit	0aa81f849a9a	en	2048		baseline	1	1	1	0	0	2003	559	406.187
+qiskit	0aa81f849a9a	en	4096		baseline	1	1	2	0	0	4095	1131	328.19
+qiskit	0aa81f849a9a	en	4096		dependency	1	1	2	0	0	4095	1131	324.626
+qiskit	0aa81f849a9a	en	2048	512	dependency	1	0	0	0	0	1753	485	351.609
+qiskit	0aa81f849a9a	en	2048	512	baseline	1	0	0	0	0	1753	485	337.026
+qiskit	0aa81f849a9a	en	4096	1024	baseline	1	1	2	0	0	3730	1021	338.992
+qiskit	0aa81f849a9a	en	4096	1024	dependency	1	1	2	0	0	3730	1021	320.714
+qiskit	0b79be6f7159	en	2048		baseline	0	0	1	0	0	1851	539	380.066
+qiskit	0b79be6f7159	en	2048		dependency	0	0	1	0	0	1851	539	379.396
+qiskit	0b79be6f7159	en	4096		dependency	0	1	2	0	0	4073	1207	338.418
+qiskit	0b79be6f7159	en	4096		baseline	0	1	2	0	0	4073	1207	332.48
+qiskit	0b79be6f7159	en	2048	512	baseline	0	0	0	0	0	1781	503	331.492
+qiskit	0b79be6f7159	en	2048	512	dependency	0	0	0	0	0	1781	503	368.837
+qiskit	0b79be6f7159	en	4096	1024	dependency	0	0	1	0	0	3415	1022	436.905
+qiskit	0b79be6f7159	en	4096	1024	baseline	0	0	1	0	0	3415	1022	408.053
+qiskit	0bf4d055087b	en	2048		dependency	1	1	1	0	0	2038	541	278.383
+qiskit	0bf4d055087b	en	2048		baseline	1	1	1	0	0	2038	541	277.306
+qiskit	0bf4d055087b	en	4096		baseline	1	1	1	0	0	4084	1107	257.221
+qiskit	0bf4d055087b	en	4096		dependency	1	1	1	0	0	4084	1107	218.657
+qiskit	0bf4d055087b	en	2048	512	dependency	1	1	1	0	0	1879	495	251.795
+qiskit	0bf4d055087b	en	2048	512	baseline	1	1	1	0	0	1879	495	252.499
+qiskit	0bf4d055087b	en	4096	1024	baseline	1	1	1	0	0	3784	1023	257.851
+qiskit	0bf4d055087b	en	4096	1024	dependency	1	1	1	0	0	3784	1023	270.354
+qiskit	0c289616c9d2	en	2048		baseline	0	0	1	0	2	2004	614	426.711
+qiskit	0c289616c9d2	en	2048		dependency	0	0	1	0	2	2004	614	430.945
+qiskit	0c289616c9d2	en	4096		dependency	0	0	3	0	2	4067	1167	446.168
+qiskit	0c289616c9d2	en	4096		baseline	0	0	3	0	2	4067	1167	394.808
+qiskit	0c289616c9d2	en	2048	512	baseline	0	0	2	0	2	1758	511	415.114
+qiskit	0c289616c9d2	en	2048	512	dependency	0	0	2	0	2	1758	511	386.306
+qiskit	0c289616c9d2	en	4096	1024	dependency	0	0	2	0	2	3520	1024	311.893
+qiskit	0c289616c9d2	en	4096	1024	baseline	0	0	2	0	2	3520	1024	436.241
+qiskit	0d3d0a935733	en	2048		dependency	0	0	2	0	0	1738	464	384.567
+qiskit	0d3d0a935733	en	2048		baseline	0	0	2	0	0	1738	464	319.227
+qiskit	0d3d0a935733	en	4096		baseline	0	0	5	0	0	4017	1105	373.113
+qiskit	0d3d0a935733	en	4096		dependency	0	0	5	0	0	4017	1105	366.774
+qiskit	0d3d0a935733	en	2048	512	dependency	0	0	1	0	0	1932	505	289.193
+qiskit	0d3d0a935733	en	2048	512	baseline	0	0	1	0	0	1932	505	347.752
+qiskit	0d3d0a935733	en	4096	1024	baseline	0	0	3	0	0	3732	1020	395.725
+qiskit	0d3d0a935733	en	4096	1024	dependency	0	0	3	0	0	3732	1020	376.378
+qiskit	0db3a780d898	en	2048		baseline	1	0	1	0	0	1976	546	323.058
+qiskit	0db3a780d898	en	2048		dependency	1	0	1	0	0	1976	546	305.965
+qiskit	0db3a780d898	en	4096		dependency	1	0	2	0	0	4089	1074	310.183
+qiskit	0db3a780d898	en	4096		baseline	1	0	2	0	0	4089	1074	337.863
+qiskit	0db3a780d898	en	2048	512	baseline	1	0	1	0	0	1838	511	250.994
+qiskit	0db3a780d898	en	2048	512	dependency	1	0	1	0	0	1838	511	311.813
+qiskit	0db3a780d898	en	4096	1024	dependency	1	0	2	0	0	3881	1021	339.906
+qiskit	0db3a780d898	en	4096	1024	baseline	1	0	2	0	0	3881	1021	304.391
+qiskit	0de646a37159	en	2048		dependency	1	1	1	0	0	2040	552	296.14
+qiskit	0de646a37159	en	2048		baseline	1	1	1	0	0	2040	552	286.773
+qiskit	0de646a37159	en	4096		baseline	1	1	3	0	0	4095	1143	275.684
+qiskit	0de646a37159	en	4096		dependency	1	1	3	0	0	4095	1143	302.188
+qiskit	0de646a37159	en	2048	512	dependency	1	1	1	0	0	1883	511	304.733
+qiskit	0de646a37159	en	2048	512	baseline	1	1	1	0	0	1883	511	290.253
+qiskit	0de646a37159	en	4096	1024	baseline	1	1	3	0	0	3631	1011	328.426
+qiskit	0de646a37159	en	4096	1024	dependency	1	1	3	0	0	3631	1011	290.001
+qiskit	0ff92355d3ac	en	2048		baseline	0	0	1	0	0	2002	542	351.127
+qiskit	0ff92355d3ac	en	2048		dependency	0	0	1	0	0	2002	542	362.035
+qiskit	0ff92355d3ac	en	4096		dependency	0	1	2	0	0	4077	1083	328.24
+qiskit	0ff92355d3ac	en	4096		baseline	0	1	2	0	0	4077	1083	357.937
+qiskit	0ff92355d3ac	en	2048	512	baseline	1	1	1	0	0	1879	504	352.04
+qiskit	0ff92355d3ac	en	2048	512	dependency	1	1	1	0	0	1879	504	346.578
+qiskit	0ff92355d3ac	en	4096	1024	dependency	0	1	2	0	0	3763	1012	328.877
+qiskit	0ff92355d3ac	en	4096	1024	baseline	0	1	2	0	0	3763	1012	369.265
+qiskit	1196571ca66a	en	2048		dependency	1	0	1	0	0	2014	583	290.105
+qiskit	1196571ca66a	en	2048		baseline	1	0	1	0	0	2014	583	252.194
+qiskit	1196571ca66a	en	4096		baseline	1	0	2	0	0	4047	1136	301.477
+qiskit	1196571ca66a	en	4096		dependency	1	0	2	0	0	4047	1136	288.777
+qiskit	1196571ca66a	en	2048	512	dependency	1	0	1	0	0	1717	511	192.423
+qiskit	1196571ca66a	en	2048	512	baseline	1	0	1	0	0	1717	511	228.941
+qiskit	1196571ca66a	en	4096	1024	baseline	1	0	2	0	0	3635	1017	323.74
+qiskit	1196571ca66a	en	4096	1024	dependency	1	0	2	0	0	3635	1017	311.843
+qiskit	11fe7b2ae770	en	2048		baseline	1	1	2	0	0	2032	578	315.052
+qiskit	11fe7b2ae770	en	2048		dependency	1	1	2	0	0	2032	578	331.599
+qiskit	11fe7b2ae770	en	4096		dependency	1	1	3	0	0	3769	1030	238.417
+qiskit	11fe7b2ae770	en	4096		baseline	1	1	3	0	0	3769	1030	272.548
+qiskit	11fe7b2ae770	en	2048	512	baseline	1	1	1	0	0	1719	493	309.76
+qiskit	11fe7b2ae770	en	2048	512	dependency	1	1	1	0	0	1719	493	300.58
+qiskit	11fe7b2ae770	en	4096	1024	dependency	1	1	3	0	0	3536	975	294.103
+qiskit	11fe7b2ae770	en	4096	1024	baseline	1	1	3	0	0	3536	975	303.231
+qiskit	12b606ff5ae4	en	2048		dependency	1	1	2	0	0	1899	512	248.699
+qiskit	12b606ff5ae4	en	2048		baseline	1	1	2	0	0	1899	512	248.327
+qiskit	12b606ff5ae4	en	4096		baseline	1	1	2	0	0	3954	1067	245.905
+qiskit	12b606ff5ae4	en	4096		dependency	1	1	2	0	0	3954	1067	252.334
+qiskit	12b606ff5ae4	en	2048	512	dependency	1	1	1	0	0	1771	470	230.926
+qiskit	12b606ff5ae4	en	2048	512	baseline	1	1	1	0	0	1771	470	252.357
+qiskit	12b606ff5ae4	en	4096	1024	baseline	1	1	2	0	0	3585	979	268.037
+qiskit	12b606ff5ae4	en	4096	1024	dependency	1	1	2	0	0	3585	979	252.581
+raft	2129b528da31	en	2048		baseline	0	0	2	0	0	2036	645	103.409
+raft	2129b528da31	en	2048		dependency	0	0	2	0	0	2036	645	91.231
+raft	2129b528da31	en	4096		dependency	0	1	4	0	0	4091	1286	88.701
+raft	2129b528da31	en	4096		baseline	0	1	4	0	0	4091	1286	95.73
+raft	2129b528da31	en	2048	512	baseline	0	0	1	0	0	1552	494	92.505
+raft	2129b528da31	en	2048	512	dependency	0	0	1	0	0	1552	494	121.799
+raft	2129b528da31	en	4096	1024	dependency	0	1	2	0	0	3226	1019	157.34
+raft	2129b528da31	en	4096	1024	baseline	0	1	2	0	0	3226	1019	122.483
+raft	216a48f8147f	en	2048		dependency	0	1	3	0	0	2013	626	140.15
+raft	216a48f8147f	en	2048		baseline	0	1	3	0	0	2013	626	129.199
+raft	216a48f8147f	en	4096		baseline	0	1	4	0	0	4037	1272	89.952
+raft	216a48f8147f	en	4096		dependency	0	1	4	0	0	4037	1272	106.192
+raft	216a48f8147f	en	2048	512	dependency	0	1	2	0	0	1608	496	112.423
+raft	216a48f8147f	en	2048	512	baseline	0	1	2	0	0	1608	496	112.626
+raft	216a48f8147f	en	4096	1024	baseline	0	1	4	0	0	3146	1008	123.455
+raft	216a48f8147f	en	4096	1024	dependency	0	1	4	0	0	3146	1008	90.886
+raft	218f185611b3	en	2048		baseline	0	0	2	0	0	2008	605	98.686
+raft	218f185611b3	en	2048		dependency	0	0	2	0	0	2008	605	135.46
+raft	218f185611b3	en	4096		dependency	0	0	3	0	0	4093	1211	96.609
+raft	218f185611b3	en	4096		baseline	0	0	3	0	0	4093	1211	100.158
+raft	218f185611b3	en	2048	512	baseline	0	0	2	0	0	1662	500	131.711
+raft	218f185611b3	en	2048	512	dependency	0	0	2	0	0	1662	500	151.7
+raft	218f185611b3	en	4096	1024	dependency	0	0	3	0	0	3454	1016	122.872
+raft	218f185611b3	en	4096	1024	baseline	0	0	3	0	0	3454	1016	122.827
+raft	277ccf92c39a	en	2048		dependency	1	1	2	0	0	2019	608	111.265
+raft	277ccf92c39a	en	2048		baseline	1	1	2	0	0	2019	608	107.655
+raft	277ccf92c39a	en	4096		baseline	1	1	6	0	0	4059	1214	112.304
+raft	277ccf92c39a	en	4096		dependency	1	1	6	0	0	4059	1214	117.878
+raft	277ccf92c39a	en	2048	512	dependency	1	1	2	0	0	1686	496	153.126
+raft	277ccf92c39a	en	2048	512	baseline	1	1	2	0	0	1686	496	134.144
+raft	277ccf92c39a	en	4096	1024	baseline	1	1	4	0	0	3364	1015	116.219
+raft	277ccf92c39a	en	4096	1024	dependency	1	1	4	0	0	3364	1015	110.543
+raft	28afc8447c8a	en	2048		baseline	0	1	3	0	0	1953	610	113.028
+raft	28afc8447c8a	en	2048		dependency	0	1	3	0	0	1953	610	105.487
+raft	28afc8447c8a	en	4096		dependency	0	1	5	0	0	4094	1293	103.525
+raft	28afc8447c8a	en	4096		baseline	0	1	5	0	0	4094	1293	123.141
+raft	28afc8447c8a	en	2048	512	baseline	0	1	2	0	0	1640	511	149.234
+raft	28afc8447c8a	en	2048	512	dependency	0	1	2	0	0	1640	511	116.952
+raft	28afc8447c8a	en	4096	1024	dependency	0	1	5	0	0	3322	1023	113.292
+raft	28afc8447c8a	en	4096	1024	baseline	0	1	5	0	0	3322	1023	136.549
+raft	299e6fe10993	en	2048		dependency	1	1	1	0	0	1975	564	104.214
+raft	299e6fe10993	en	2048		baseline	1	1	1	0	0	1975	564	138.934
+raft	299e6fe10993	en	4096		baseline	1	1	3	0	0	3950	1124	141.377
+raft	299e6fe10993	en	4096		dependency	1	1	3	0	0	3950	1124	123.285
+raft	299e6fe10993	en	2048	512	dependency	0	0	2	0	0	1788	511	138.866
+raft	299e6fe10993	en	2048	512	baseline	0	0	2	0	0	1788	511	145.528
+raft	299e6fe10993	en	4096	1024	baseline	1	1	4	0	0	3459	963	122.336
+raft	299e6fe10993	en	4096	1024	dependency	1	1	4	0	0	3459	963	125.468
+raft	2e30e79fe56b	en	2048		baseline	0	0	2	0	0	2026	651	125.04
+raft	2e30e79fe56b	en	2048		dependency	0	0	2	0	0	2026	651	113.494
+raft	2e30e79fe56b	en	4096		dependency	1	1	3	0	0	4078	1295	136.757
+raft	2e30e79fe56b	en	4096		baseline	1	1	3	0	0	4078	1295	125.404
+raft	2e30e79fe56b	en	2048	512	baseline	0	0	2	0	0	1608	511	115.924
+raft	2e30e79fe56b	en	2048	512	dependency	0	0	2	0	0	1608	511	139.999
+raft	2e30e79fe56b	en	4096	1024	dependency	1	1	3	0	0	3039	961	124.242
+raft	2e30e79fe56b	en	4096	1024	baseline	1	1	3	0	0	3039	961	126.74
+raft	3509fab66e6e	en	2048		dependency	0	0	2	0	0	1944	551	111.591
+raft	3509fab66e6e	en	2048		baseline	0	0	2	0	0	1944	551	145.764
+raft	3509fab66e6e	en	4096		baseline	0	1	5	0	0	4095	1167	117.179
+raft	3509fab66e6e	en	4096		dependency	0	1	5	0	0	4095	1167	108.972
+raft	3509fab66e6e	en	2048	512	dependency	0	0	1	0	0	1778	499	112.946
+raft	3509fab66e6e	en	2048	512	baseline	0	0	1	0	0	1778	499	109.099
+raft	3509fab66e6e	en	4096	1024	baseline	0	1	5	0	0	3597	1023	94.13
+raft	3509fab66e6e	en	4096	1024	dependency	0	1	5	0	0	3597	1023	120.304
+raft	3765dc6de388	en	2048		baseline	1	0	3	0	0	2037	662	115.521
+raft	3765dc6de388	en	2048		dependency	1	0	3	0	0	2037	662	128.02
+raft	3765dc6de388	en	4096		dependency	1	1	8	0	0	3927	1229	146.056
+raft	3765dc6de388	en	4096		baseline	1	1	8	0	0	3927	1229	136.69
+raft	3765dc6de388	en	2048	512	baseline	1	0	3	0	0	1615	511	121.59
+raft	3765dc6de388	en	2048	512	dependency	1	0	3	0	0	1615	511	116.709
+raft	3765dc6de388	en	4096	1024	dependency	1	0	5	0	0	3112	1003	116.925
+raft	3765dc6de388	en	4096	1024	baseline	1	0	5	0	0	3112	1003	110.738
+raft	3b3de99b4c6c	en	2048		dependency	1	1	1	0	0	2046	560	130.805
+raft	3b3de99b4c6c	en	2048		baseline	1	1	1	0	0	2046	560	123.953
+raft	3b3de99b4c6c	en	4096		baseline	1	1	2	0	0	4082	1135	158.709
+raft	3b3de99b4c6c	en	4096		dependency	1	1	2	0	0	4082	1135	159.44
+raft	3b3de99b4c6c	en	2048	512	dependency	1	1	1	0	0	1770	486	125.898
+raft	3b3de99b4c6c	en	2048	512	baseline	1	1	1	0	0	1770	486	115.468
+raft	3b3de99b4c6c	en	4096	1024	baseline	1	1	2	0	0	3725	1020	110.319
+raft	3b3de99b4c6c	en	4096	1024	dependency	1	1	2	0	0	3725	1020	103.228
+raft	3db26dd1a5e6	en	2048		baseline	0	0	2	0	0	2047	637	121.315
+raft	3db26dd1a5e6	en	2048		dependency	0	0	2	0	0	2047	637	140.698
+raft	3db26dd1a5e6	en	4096		dependency	0	0	4	0	0	4082	1263	129.315
+raft	3db26dd1a5e6	en	4096		baseline	0	0	4	0	0	4082	1263	129.722
+raft	3db26dd1a5e6	en	2048	512	baseline	0	0	1	0	0	1713	510	103.436
+raft	3db26dd1a5e6	en	2048	512	dependency	0	0	1	0	0	1713	510	101.219
+raft	3db26dd1a5e6	en	4096	1024	dependency	0	0	3	0	0	3259	987	103.29
+raft	3db26dd1a5e6	en	4096	1024	baseline	0	0	3	0	0	3259	987	109.486
+raft	40d303665e04	en	2048		dependency	1	0	2	0	0	1991	576	130.181
+raft	40d303665e04	en	2048		baseline	1	0	2	0	0	1991	576	116.817
+raft	40d303665e04	en	4096		baseline	1	0	4	0	0	4091	1168	149.702
+raft	40d303665e04	en	4096		dependency	1	0	4	0	0	4091	1168	160.478
+raft	40d303665e04	en	2048	512	dependency	1	0	1	0	0	1733	512	92.724
+raft	40d303665e04	en	2048	512	baseline	1	0	1	0	0	1733	512	108.107
+raft	40d303665e04	en	4096	1024	baseline	1	0	3	0	0	3537	1021	125.739
+raft	40d303665e04	en	4096	1024	dependency	1	0	3	0	0	3537	1021	141.939
+driver	4bd594971295	en	2048		baseline	1	1	1	0	0	2045	599	203.969
+driver	4bd594971295	en	2048		dependency	1	1	1	0	0	2045	599	188.44
+driver	4bd594971295	en	4096		dependency	1	1	1	0	0	4094	1185	150.252
+driver	4bd594971295	en	4096		baseline	1	1	1	0	0	4094	1185	163.579
+driver	4bd594971295	en	2048	512	baseline	0	0	0	0	0	1738	509	182.889
+driver	4bd594971295	en	2048	512	dependency	0	0	0	0	0	1738	509	189.901
+driver	4bd594971295	en	4096	1024	dependency	1	1	1	0	0	3515	1019	200.523
+driver	4bd594971295	en	4096	1024	baseline	1	1	1	0	0	3515	1019	177.575
+driver	5385bce6a630	en	2048		dependency	0	0	1	0	1	2044	575	197.71
+driver	5385bce6a630	en	2048		baseline	0	0	1	0	1	2044	575	248.655
+driver	5385bce6a630	en	4096		baseline	0	0	2	0	1	4081	1151	169.978
+driver	5385bce6a630	en	4096		dependency	0	0	2	0	1	4081	1151	159.474
+driver	5385bce6a630	en	2048	512	dependency	0	0	1	0	1	1827	511	193.782
+driver	5385bce6a630	en	2048	512	baseline	0	0	1	0	1	1827	511	194.374
+driver	5385bce6a630	en	4096	1024	baseline	0	0	2	0	1	3418	966	191.471
+driver	5385bce6a630	en	4096	1024	dependency	0	0	2	0	1	3418	966	196.565
+driver	5992afebe6b6	en	2048		baseline	0	0	2	0	5	2032	605	225.344
+driver	5992afebe6b6	en	2048		dependency	0	0	2	0	5	2032	605	282.885
+driver	5992afebe6b6	en	4096		dependency	0	0	4	0	5	3988	1170	176.482
+driver	5992afebe6b6	en	4096		baseline	0	0	4	0	5	3988	1170	226.304
+driver	5992afebe6b6	en	2048	512	baseline	0	0	1	0	5	1705	504	207.143
+driver	5992afebe6b6	en	2048	512	dependency	0	0	1	0	5	1705	504	191.752
+driver	5992afebe6b6	en	4096	1024	dependency	0	0	3	0	5	3405	997	221.946
+driver	5992afebe6b6	en	4096	1024	baseline	0	0	3	0	5	3405	997	224.804
+driver	5c8707ae624c	en	2048		dependency	1	0	2	1	1	1973	559	191.265
+driver	5c8707ae624c	en	2048		baseline	1	0	2	1	1	1973	559	191.804
+driver	5c8707ae624c	en	4096		baseline	1	0	4	1	1	4078	1133	169.457
+driver	5c8707ae624c	en	4096		dependency	1	0	4	1	1	4078	1133	146.507
+driver	5c8707ae624c	en	2048	512	dependency	1	0	2	1	1	1761	500	163.631
+driver	5c8707ae624c	en	2048	512	baseline	1	0	2	1	1	1761	500	168.527
+driver	5c8707ae624c	en	4096	1024	baseline	1	0	3	1	1	3669	1023	183.391
+driver	5c8707ae624c	en	4096	1024	dependency	1	0	3	1	1	3669	1023	206.434
+driver	5e9330054655	en	2048		baseline	1	1	1	0	0	1921	539	278.016
+driver	5e9330054655	en	2048		dependency	1	1	1	0	0	1921	539	263.861
+driver	5e9330054655	en	4096		dependency	1	1	4	0	0	3964	1123	189.404
+driver	5e9330054655	en	4096		baseline	1	1	4	0	0	3964	1123	190.89
+driver	5e9330054655	en	2048	512	baseline	1	1	1	0	0	1669	474	218.188
+driver	5e9330054655	en	2048	512	dependency	1	1	1	0	0	1669	474	184.183
+driver	5e9330054655	en	4096	1024	dependency	1	1	4	0	0	3496	986	203.971
+driver	5e9330054655	en	4096	1024	baseline	1	1	4	0	0	3496	986	187.371
+driver	5ebbebd907a1	en	2048		dependency	1	1	1	0	0	2042	586	201.272
+driver	5ebbebd907a1	en	2048		baseline	1	1	1	0	0	2042	586	212.396
+driver	5ebbebd907a1	en	4096		baseline	0	1	2	0	0	4092	1118	168.813
+driver	5ebbebd907a1	en	4096		dependency	0	1	2	0	0	4092	1118	176.182
+driver	5ebbebd907a1	en	2048	512	dependency	1	1	1	0	0	1763	503	204.026
+driver	5ebbebd907a1	en	2048	512	baseline	1	1	1	0	0	1763	503	205.543
+driver	5ebbebd907a1	en	4096	1024	baseline	0	1	3	0	0	3533	954	208.854
+driver	5ebbebd907a1	en	4096	1024	dependency	0	1	3	0	0	3533	954	201.242
+driver	5fa60202a546	en	2048		baseline	0	0	1	0	0	2034	585	167.998
+driver	5fa60202a546	en	2048		dependency	0	0	1	0	0	2034	585	178.531
+driver	5fa60202a546	en	4096		dependency	0	0	3	0	0	4089	1180	171.286
+driver	5fa60202a546	en	4096		baseline	0	0	3	0	0	4089	1180	190.048
+driver	5fa60202a546	en	2048	512	baseline	0	0	1	0	0	1741	502	176.62
+driver	5fa60202a546	en	2048	512	dependency	0	0	1	0	0	1741	502	221.059
+driver	5fa60202a546	en	4096	1024	dependency	0	0	2	0	0	3567	1021	192.878
+driver	5fa60202a546	en	4096	1024	baseline	0	0	2	0	0	3567	1021	189.72
+driver	658a22e535ca	en	2048		dependency	1	1	3	0	0	2028	560	216.501
+driver	658a22e535ca	en	2048		baseline	1	1	3	0	0	2028	560	284.823
+driver	658a22e535ca	en	4096		baseline	1	1	5	0	0	4062	1079	222.13
+driver	658a22e535ca	en	4096		dependency	1	1	5	0	0	4062	1079	247.045
+driver	658a22e535ca	en	2048	512	dependency	1	1	2	0	0	1889	511	242.476
+driver	658a22e535ca	en	2048	512	baseline	1	1	2	0	0	1889	511	248.137
+driver	658a22e535ca	en	4096	1024	baseline	1	1	4	0	0	3855	1023	267.387
+driver	658a22e535ca	en	4096	1024	dependency	1	1	4	0	0	3855	1023	251.721
+driver	6f5d8dd6e2ce	en	2048		baseline	0	0	2	0	5	2032	605	244.644
+driver	6f5d8dd6e2ce	en	2048		dependency	0	0	2	0	5	2032	605	210.941
+driver	6f5d8dd6e2ce	en	4096		dependency	0	0	4	0	5	3988	1170	206.961
+driver	6f5d8dd6e2ce	en	4096		baseline	0	0	4	0	5	3988	1170	203.033
+driver	6f5d8dd6e2ce	en	2048	512	baseline	0	0	1	0	5	1705	504	219.215
+driver	6f5d8dd6e2ce	en	2048	512	dependency	0	0	1	0	5	1705	504	225.062
+driver	6f5d8dd6e2ce	en	4096	1024	dependency	0	0	3	0	5	3405	997	231.375
+driver	6f5d8dd6e2ce	en	4096	1024	baseline	0	0	3	0	5	3405	997	280.478
+driver	712e76f079d0	en	2048		dependency	1	1	2	0	0	1993	587	331.52
+driver	712e76f079d0	en	2048		baseline	1	1	2	0	0	1993	587	369.739
+driver	712e76f079d0	en	4096		baseline	1	1	4	0	0	4096	1193	352.961
+driver	712e76f079d0	en	4096		dependency	1	1	4	0	0	4096	1193	279.429
+driver	712e76f079d0	en	2048	512	dependency	1	1	2	0	0	1726	504	256.364
+driver	712e76f079d0	en	2048	512	baseline	1	1	2	0	0	1726	504	242.013
+driver	712e76f079d0	en	4096	1024	baseline	1	1	4	0	0	3549	1019	297.233
+driver	712e76f079d0	en	4096	1024	dependency	1	1	4	0	0	3549	1019	266.35
+driver	73c87da0dd6c	en	2048		baseline	0	0	1	0	1	1992	590	190.622
+driver	73c87da0dd6c	en	2048		dependency	0	0	1	0	1	1992	590	207.538
+driver	73c87da0dd6c	en	4096		dependency	1	0	3	0	1	4082	1230	198.045
+driver	73c87da0dd6c	en	4096		baseline	1	0	3	0	1	4082	1230	238.978
+driver	73c87da0dd6c	en	2048	512	baseline	0	0	1	0	1	1649	478	216.742
+driver	73c87da0dd6c	en	2048	512	dependency	0	0	1	0	1	1649	478	223.77
+driver	73c87da0dd6c	en	4096	1024	dependency	0	0	3	0	1	3693	1012	233.258
+driver	73c87da0dd6c	en	4096	1024	baseline	0	0	3	0	1	3693	1012	204.729
+driver	79b20d182b20	en	2048		dependency	1	0	1	0	1	2008	577	250.153
+driver	79b20d182b20	en	2048		baseline	1	0	1	0	1	2008	577	236.413
+driver	79b20d182b20	en	4096		baseline	1	0	3	0	1	4027	1114	317.429
+driver	79b20d182b20	en	4096		dependency	1	0	3	0	1	4027	1114	255.618
+driver	79b20d182b20	en	2048	512	dependency	1	0	1	0	1	1734	511	244.562
+driver	79b20d182b20	en	2048	512	baseline	1	0	1	0	1	1734	511	228.428
+driver	79b20d182b20	en	4096	1024	baseline	1	0	2	0	1	3687	1022	250.916
+driver	79b20d182b20	en	4096	1024	dependency	1	0	2	0	1	3687	1022	251.524
