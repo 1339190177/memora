@@ -1761,3 +1761,89 @@ fn task_pairs_a_verified_call_position_with_its_complete_dependency() -> Result<
     assert!(ignored.iter().all(|e| e["path"] != "transforms.py"));
     Ok(())
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn task_pairs_a_go_package_call_but_does_not_expand_a_shadowed_call() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("source");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-q"]);
+    let mut caller = String::from("package handler\n\nfunc dispatch(value int) int {\n");
+    caller.push_str(&"    value += 1 // Normalize the request before dispatch.\n".repeat(80));
+    caller.push_str("    return foldPayload(value)\n}\n");
+    caller.push_str("\nfunc dispatchCallback(value int, foldPayload func(int) int) int {\n");
+    caller.push_str(
+        &"    value += 1 // Normalize the input before invoking the callback.\n".repeat(80),
+    );
+    caller.push_str("    return foldPayload(value)\n}\n");
+    fs::write(root.join("dispatch.go"), &caller)?;
+    let definition = "func foldPayload(value int) int {\n    return value * 3\n}";
+    fs::write(
+        root.join("payload.go"),
+        format!("package handler\n\n{definition}\n"),
+    )?;
+    fs::write(root.join("go.mod"), "module example.com/handler\n")?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "Fixture"]);
+    let db = temp.path().join("index.sqlite");
+    let lines: Vec<_> = caller
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| line.contains("return foldPayload(value)").then_some(i + 1))
+        .collect();
+    let run = |owner: &str, site: usize, enabled: bool| -> Result<serde_json::Value> {
+        let query = format!(
+            "Show the call in {owner} in `dispatch.go` at `dispatch.go:{site}` and its implementation."
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_memora"))
+            .env("MEMORA_EVAL_CALLSITE", if enabled { "1" } else { "0" })
+            .arg("--project")
+            .arg(&root)
+            .arg("--db")
+            .arg(&db)
+            .arg("--home")
+            .arg(temp.path())
+            .args([
+                "task-context",
+                &query,
+                "--intent",
+                "what",
+                "--lexical",
+                "--budget",
+                "2048",
+                "--budget-tokens",
+                "512",
+            ])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout)?;
+        let wire = stdout.trim_end();
+        let page: serde_json::Value = serde_json::from_str(wire)?;
+        assert_eq!(page["used_bytes"], wire.len());
+        assert!(wire.len() <= 2048 && memora::code::token_count(wire) <= 512);
+        Ok(page["evidence"].clone())
+    };
+    let evidence = run("dispatch", lines[0], true)?;
+    assert_ne!(evidence, run("dispatch", lines[0], false)?);
+    let rows = evidence.as_array().unwrap();
+    assert!(rows.iter().any(|row| {
+        row["path"] == "dispatch.go"
+            && row["excerpt"]
+                .as_str()
+                .is_some_and(|text| text.contains("return foldPayload(value)"))
+    }));
+    assert!(
+        rows.iter()
+            .any(|row| row["path"] == "payload.go" && row["excerpt"] == definition)
+    );
+    assert_eq!(
+        run("dispatchCallback", lines[1], true)?,
+        run("dispatchCallback", lines[1], false)?
+    );
+    Ok(())
+}

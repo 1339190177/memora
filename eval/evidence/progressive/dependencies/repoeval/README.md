@@ -121,3 +121,25 @@ All 384 Memora pages passed source and budget checks. Auggie 1.3.1 supplied 48 f
 | Total | 9 / 7 | 4 / 2 | 19 / 15 |
 
 Clone the three commits into `/tmp/go-transfer/{cobra,gin,hugo}` and use the same capture and scoring commands as the live comparison. Add `--cases go-cases.jsonl` to each invocation. Regenerate the manifest with `go run freeze_go.go /tmp/go-transfer/cobra /tmp/go-transfer/gin /tmp/go-transfer/hugo`. The cases file pins the Git tree for each clone.
+
+## Go lexical binding and package identity
+
+The Go index now checks lexical shadowing and resolves within the named package. It keeps production and test declarations separate. Call-site packing accepts the resulting same-package and explicit-import edges when the caller and callee match the checkout and the complete pair fits. The packer still requires `MEMORA_EVAL_CALLSITE=1`. Go resolution works from tracked source and does not select build tags or resolve dynamic dispatch.
+
+At 4 KB, the table counts queries with the full call expression and complete target declaration. The previous binary is the merge revision `5c9f7eb`. The updated binary uses source revision `df8f65b`. The old packer flag produced the same pages either way. Auggie 1.3.1 was queried after index completion with the same prompts. Its byte prefix truncates the retrieved stream to 4,096 bytes. The untruncated column uses the full retrieved stream.
+
+| Repositories | Calls | Previous EN / ZH | Updated EN / ZH | Auggie prefix EN / ZH | Auggie full EN / ZH |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cobra, Gin, Hugo | 24 | 9 / 7 | 24 / 24 | 4 / 2 | 19 / 15 |
+| HCL, Chi | 12 | 0 / 2 | 12 / 12 | 1 / 1 | 12 / 9 |
+
+At 2 KB, the updated packer covers 23/24 calls per language on the three transfer repositories and 12/12 on the two held-out repositories. The counts hold at both byte-only and dual caps. All 2 KB hits remain at 4 KB. At the 4 KB byte cap, the replacement cost on the three transfer repositories is two previously complete retrieved definitions in one case per language. First-file coverage for English falls from 24/24 at 2 KB to 22/24 at 4 KB in the transfer set, while complete pair coverage increases. The held-out set loses one complete retrieved definition per language at the 2 KB byte cap and none at 4 KB.
+
+The two languages share call sites. The held-out set uses the same positive fixture generator as the transfer set and requires an explicit file and line. It measures source retrieval on those tasks. The scorer verifies checkout source lines and the JSON byte and optional cl100k_base token budgets. The equivalent corpus for ambiguous locations, Go build variants and task outputs still needs evaluation.
+
+- [Updated results on Cobra, Gin and Hugo](go-bindings.tsv)
+- [HCL and Chi frozen cases](go-holdout-cases.jsonl)
+- [HCL and Chi previous baseline](go-holdout-baseline.tsv)
+- [HCL and Chi paired results with Auggie](go-holdout.tsv)
+
+To reproduce the holdout, check out HashiCorp HCL at `6b5068090eef06b1f127f61529db5ba0be7ed343` and Go Chi at `9b9fb55def404397748a9fc7e044efe9db1d618e` in the `hcl` and `chi` snapshot directories. Run the live capture and scoring commands with `--cases go-holdout-cases.jsonl`. Both official snapshots carry an open-source license. Committed fixtures and score files contain coordinates, queries and metrics. Raw source excerpts remain outside this repository.

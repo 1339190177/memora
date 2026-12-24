@@ -23,7 +23,9 @@ impl Provenance {
 pub fn from_resolution(resolution: Option<&str>, confidence: Option<f64>) -> Provenance {
     match resolution.unwrap_or("") {
         "explicit_import" | "qualified_name" | "path_dependency" | "local_scope"
-        | "imported_impl" | "resolved" | "call" => Provenance::Extracted,
+        | "imported_impl" | "resolved" | "call" | "go_package" | "go_import" => {
+            Provenance::Extracted
+        }
         "closure_parameter" | "receiver_type" | "field_type" | "local_type" | "parameter_type"
         | "constructor" | "implicit_interface" | "trait_dispatch" | "body_similarity"
         | "return_flow" | "argument_flow" => Provenance::Inferred,
