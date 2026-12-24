@@ -47,7 +47,7 @@ def verify(rows, project, cache):
                 if root_path.is_relative_to(project) and root_path.is_file() else []
             )
         source = cache[key]
-        if 1 <= line <= len(source) and text.strip() == source[line - 1].strip():
+        if 1 <= line <= len(source) and text.rstrip() == source[line - 1].rstrip():
             yield path, line, text
 
 

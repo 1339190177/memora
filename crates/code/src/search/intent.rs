@@ -468,14 +468,18 @@ impl<'a> CallPosition<'a> {
             return false;
         }
         let leaf = name.rsplit("::").next().unwrap_or(name);
+        let basename = path.rsplit('/').next().unwrap_or(path);
+        let excludes_file = |reference: &str| {
+            reference == path || !reference.contains('/') && reference == basename
+        };
         !self.rejected.iter().any(|span| {
             span.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | ':'))
-                .map(|word| word.trim_start_matches("./"))
+                .map(|word| word.trim_start_matches("./").trim_end_matches('.'))
                 .any(|word| {
-                    word == path
+                    excludes_file(word)
                         || word == leaf
                         || word == name
-                        || source_position(word).is_some_and(|(file, _)| file == path)
+                        || source_position(word).is_some_and(|(file, _)| excludes_file(&file))
                 })
         })
     }
@@ -558,7 +562,6 @@ fn project_with_names(task: &str, mut name: impl FnMut(usize, &str)) -> Projecti
                 // A single path in backticks is explicit. Do not mine
                 // arbitrary snippets for string literals or comments.
                 if let Some((path, line)) = source_position(&code) {
-                    files.push((span.start, path.clone()));
                     positions.push((span.start, path, line));
                 } else if let Some(path) = file_name(&code) {
                     files.push((span.start, path));
@@ -681,11 +684,28 @@ mod tests {
             "Show `src/session.py:8`, without `helper.py`.",
             "Show `src/session.py:8`, not `fold_payload`.",
             "查看 `src/session.py:8`，不看 `helper.py`。",
+            "Show `src/session.py:8` without helper.py.",
+            "Show `src/session.py:8`, not `helper.py:12`.",
         ] {
             let got = CallPosition::parse(text).unwrap();
-            assert!(!got.permits("helper.py", "Pipe::fold_payload"), "{text}");
+            assert!(
+                !got.permits("src/helper.py", "Pipe::fold_payload"),
+                "{text}"
+            );
             assert!(got.permits("fallback.py", "Pipe::other"), "{text}");
         }
+        let got = CallPosition::parse("Show `src/session.py:8` without `src/helper.py`.").unwrap();
+        assert!(!got.permits("src/helper.py", "fold_payload"));
+        assert!(got.permits("other/helper.py", "fold_payload"));
+    }
+
+    #[test]
+    fn call_positions_do_not_nominate_files_for_ordinary_search() {
+        let raw = "Show the call at `src/session.py:8` in `src/helper.py`.";
+        let query = Query::parse(raw);
+        assert!(query.source.files.contains_key("src/helper.py"));
+        assert!(!query.source.files.contains_key("src/session.py"));
+        assert_eq!(CallPosition::parse(raw).unwrap().path, "src/session.py");
     }
 
     #[test]

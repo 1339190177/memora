@@ -21,7 +21,7 @@ At 4 KB, the first file matches the caller in 54 English and 55 Chinese Memora q
 
 ## Live call-site packing
 
-With `MEMORA_EVAL_CALLSITE=1`, a single affirmative inline `path:line` reference in a source task can identify a call. Memora checks the AST line and column, the unique extracted edge, checkout digests and file visibility. It prices the whole call and the complete cross-file definition together against the final JSON budget. It then tries to keep complete baseline functions in retrieval order and refills from baseline ranges. The comparison uses the same binary with the flag off and on. The 128 fresh Auggie queries include the identical inline reference. Auggie common caps truncate one retrieved stream per query. Memora packs separately at each cap. The Auggie columns have only a byte cap.
+With `MEMORA_EVAL_CALLSITE=1`, a single affirmative inline `path:line` reference in a source task can identify a call. Memora checks the AST line and column, the unique extracted edge, checkout digests and file visibility. It prices the whole call and the complete cross-file definition together against the workspace-local JSON budget. It then tries to keep complete baseline functions in retrieval order and refills from baseline ranges. Federated `code.task` merges individual records under a separate budget and can trim either part of the pair. The comparison uses the same binary with the flag off and on. The 128 fresh Auggie queries include the identical inline reference. Auggie common caps truncate one retrieved stream per query. Memora packs separately at each cap. The Auggie columns have only a byte cap.
 
 | Language | Byte and optional token cap | Memora off | Memora on | Auggie byte prefix | Auggie full |
 | --- | --- | ---: | ---: | ---: | ---: |
