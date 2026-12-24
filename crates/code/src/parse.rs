@@ -857,7 +857,7 @@ pub(crate) fn identifier_token(kind: &str) -> bool {
     )
 }
 
-fn call_target_ident(node: Node) -> Option<Node> {
+pub(crate) fn call_target_ident(node: Node) -> Option<Node> {
     let mut function = match node.kind() {
         "call_expression" | "call" => node.child_by_field_name("function")?,
         "macro_invocation" => node.child_by_field_name("macro")?,

@@ -52,7 +52,7 @@ pub struct TaskPlan {
     order: Vec<(usize, usize)>,
     boundaries: Vec<usize>,
     functions: Vec<definitions::Definition>,
-    direct_calls: Option<dependencies::DirectCalls>,
+    anchored_call: Option<callsite::AnchoredCall>,
     pub files: Vec<String>,
     pub source_first: bool,
     pub symbols: Vec<String>,
@@ -63,8 +63,8 @@ pub fn token_count(text: &str) -> usize {
         .map_or(text.len(), |enc| enc.encode_ordinary(text).len())
 }
 
+mod callsite;
 mod definitions;
-mod dependencies;
 mod relevance;
 
 impl TaskPlan {
@@ -433,15 +433,18 @@ impl NavigationSession {
                 files.push(path.clone());
             }
         }
-        let direct_calls = if functions.is_empty() {
-            None
+        let anchored_call = if std::env::var("MEMORA_EVAL_CALLSITE").as_deref() == Ok("1") {
+            match (crate::search::CallPosition::parse(q), result.as_ref()) {
+                (Some(position), Some(result)) => {
+                    callsite::AnchoredCall::find(&index, &mut plan, allowed, result, &position)?
+                }
+                _ => None,
+            }
         } else {
-            result
-                .as_ref()
-                .and_then(|r| dependencies::direct_calls(&plan, r))
+            None
         };
         Ok(TaskPlan {
-            direct_calls,
+            anchored_call,
             functions,
             snapshot: None,
             source_first,
@@ -488,7 +491,7 @@ mod tests {
             order: vec![(0, 1), (0, 4), (0, 2), (0, 3)],
             boundaries: vec![1, 2, 4],
             functions: vec![],
-            direct_calls: None,
+            anchored_call: None,
         };
         let handle = task.page(0..1)?.entries[0].ranges[0].handle.clone();
         assert_eq!(task.pack_tail(0..1, 8, None)?, 0..1);

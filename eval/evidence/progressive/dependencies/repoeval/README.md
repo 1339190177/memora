@@ -19,6 +19,27 @@ Auggie 1.3.1 supplied 128 fresh retrieval responses. Both providers searched the
 
 At 4 KB, the first file matches the caller in 54 English and 55 Chinese Memora queries. Auggie has 59 and 55. [Native and Auggie pairs](native.tsv)
 
+## Live call-site packing
+
+With `MEMORA_EVAL_CALLSITE=1`, a single affirmative inline `path:line` reference in a source task can identify a call. Memora checks the AST line and column, the unique extracted edge, checkout digests and file visibility. It prices the whole call and the complete cross-file definition together against the final JSON budget. It then tries to keep complete baseline functions in retrieval order and refills from baseline ranges. The comparison uses the same binary with the flag off and on. The 128 fresh Auggie queries include the identical inline reference. Auggie common caps truncate one retrieved stream per query. Memora packs separately at each cap. The Auggie columns have only a byte cap.
+
+| Language | Byte and optional token cap | Memora off | Memora on | Auggie byte prefix | Auggie full |
+| --- | --- | ---: | ---: | ---: | ---: |
+| English | 2,048 B | 1/64 | 32/64 | 0/64 | 43/64 |
+| English | 2,048 B + 512 tokens | 0/64 | 29/64 | | |
+| English | 4,096 B | 2/64 | 41/64 | 2/64 | 43/64 |
+| English | 4,096 B + 1,024 tokens | 2/64 | 41/64 | | |
+| Chinese | 2,048 B | 0/64 | 32/64 | 0/64 | 41/64 |
+| Chinese | 2,048 B + 512 tokens | 0/64 | 29/64 | | |
+| Chinese | 4,096 B | 0/64 | 41/64 | 3/64 | 41/64 |
+| Chinese | 4,096 B + 1,024 tokens | 0/64 | 41/64 | | |
+
+At 4 KB, the first source file matches the caller in 54 → 61 English and 55 → 62 Chinese queries. Auggie reaches 62 and 56 respectively. The experimental page displaces three complete retrieved definitions across two English cases and four across three Chinese cases. Complete caller coverage falls from 19 to 17 in English and from 19 to 16 in Chinese. No previously complete pair was lost to the new policy at a fixed cap. No complete pair at 2 KB was lost at 4 KB in either cap family. The two Chinese dual-cap losses from the previous trial (Fortuna `snapshot-4c348b30406d` and ACE `snapshot-08471ef48974`) now fit at both caps.
+
+All 1,024 Memora pages passed checked-out source reconciliation and their byte and applicable cl100k_base limits. Non-source records matched within each pair. At the 4 KB byte cap, Memora P50/P95 moved from 173/384 to 192/422 ms in English and 205/439 to 212/487 ms in Chinese. Auggie's full-response P50/P95 was 1,902/2,333 ms in English and 1,872/2,279 ms in Chinese. The local and hosted timings use different execution paths and include host and network effects. [Live per-case results](callsite.tsv)
+
+With answer labels, serving the 2 KB page whenever it already contains the requested pair keeps all 4 KB hits and saves 26.0–26.3% of bytes. The same replay on the dual caps saves 23.0–24.0% of bytes and 22.5–23.3% of tokens. This is an offline estimate with answer labels. A live policy requires evidence of correct resolution and calibration on held-out repositories.
+
 ## Call-site-first replay
 
 The replay receives the file and line already present in the prompt as a structured position. It finds the containing AST statement and looks for one explicit-import edge at that position in the captured search results. It prices the statement and complete callee together, using the same JSON format, source handles and token encoding as the captured page. It then tries the baseline's source records in order with the remaining budget. The held metadata includes the baseline omitted-line count. This validates the source selection and budget in a replay. The live planner still needs to derive and verify the position, enforce current visibility, and issue its own handles.
@@ -75,3 +96,19 @@ python3.12 stopping.py /tmp/repoeval-replay.tsv > /tmp/repoeval-stopping.tsv
 ```
 
 The original Memora arm uses the opt-in prototype at `f1a53a8`, whose base tree matches `ebd5527`. The statement and callee pair tests the retrieval/expansion split described by [Late Code Chunking](https://aclanthology.org/2026.acl-short.64/). The stopping replay tests coverage of explicitly requested evidence, following the sufficiency distinction in [Sufficient Context](https://arxiv.org/abs/2411.06037).
+
+For the live comparison, build this revision with `cargo build --locked --release --no-default-features --features cli --bin memora`. Pass `--position` to both captures and use a fresh output directory for each. Use `score.py --preservation --verify-tokens` inside the replay environment above to reproduce `callsite.tsv` from the two live captures.
+
+## Go transfer
+
+Three public Go repositories provide 24 same-package, cross-file calls. The fixture generator parses tracked production Go files with the standard library. It selects a unique call line with a bare identifier and a unique definition in another file of the same package. It discards references resolved by the parser within the caller file. The generator takes eight calls per repository by a stable hash, with distinct caller files. It runs without building or executing repository code. [Frozen Go cases](go-cases.jsonl)
+
+| Repository | Release | Commit |
+| --- | --- | --- |
+| Cobra | v1.10.2 | `88b30ab89da2d0d0abb153818746c5a2d30eccec` |
+| Gin | v1.11.0 | `6ad6205e9c94a4b8a320219e28c37c29d22a7a2c` |
+| Hugo | v0.133.0 | `c9777473d1369f812d727a6c07dc57ad7be7bf62` |
+
+Memora returned identical pages with the flag off and on across 192 pairs. Pair coverage at 4 KB was 9/24 in English and 7/24 in Chinese. First-file coverage was 15/24 and 24/24. All 24 labeled edges were present in the index with `go_package` resolution. A separate fixture demonstrated that a function-valued parameter can shadow a same-named package function while the index still reports a `go_package` edge to the package declaration. The call-site packer requires extracted provenance and conservatively declines these edges.
+
+Clone the three commits into `/tmp/go-transfer/{cobra,gin,hugo}` and use the same capture and scoring commands as the live comparison. Add `--cases go-cases.jsonl` to each invocation. Regenerate the manifest with `go run freeze_go.go /tmp/go-transfer/cobra /tmp/go-transfer/gin /tmp/go-transfer/hugo`. The cases file pins the Git tree for each clone.

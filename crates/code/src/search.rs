@@ -19,7 +19,9 @@ mod heading;
 mod importers;
 mod intent;
 pub(crate) use first::upper_class;
-pub(crate) use intent::{affirmative_prose, compound_identifier, history_keys, task_head};
+pub(crate) use intent::{
+    CallPosition, affirmative_prose, compound_identifier, history_keys, task_head,
+};
 mod language;
 mod literal;
 #[cfg(feature = "local-model")]

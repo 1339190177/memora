@@ -117,10 +117,19 @@ def main():
     parser.add_argument("snapshots", type=Path)
     parser.add_argument("memora", type=Path)
     parser.add_argument("--auggie", type=Path)
+    parser.add_argument("--cases", type=Path, default=HERE / "cases.jsonl")
+    parser.add_argument("--verify-tokens", action="store_true",
+                        help="Recount cl100k_base tokens and check both wire caps (requires tiktoken).")
     parser.add_argument("--partial", action="store_true")
+    parser.add_argument("--preservation", action="store_true",
+                        help="Report source coordinates and complete retrieved functions that were removed.")
     args = parser.parse_args()
     snapshots = args.snapshots.resolve()
-    cases = {row["id"]: row for row in read(HERE / "cases.jsonl")}
+    cases = {row["id"]: row for row in read(args.cases)}
+    encode = None
+    if args.verify_tokens:
+        import tiktoken
+        encode = tiktoken.get_encoding("cl100k_base").encode_ordinary
     memora = read(args.memora)
     auggie = {(row["id"], row["lang"]): row for row in read(args.auggie)} if args.auggie else {}
     aug_rows = {}
@@ -145,22 +154,44 @@ def main():
         ref = reference(case, project, cache)
         data.update(search_signals(search.get(key, []), case))
         variants = sorted(row["results"])
+        variant_coordinates = {}
         for mode in variants:
             result = row["results"][mode]
             raw = list(memora_rows(result["page"]))
             checked = list(verify(raw, project, cache))
             assert len(raw) == len(checked), spec
+            if args.preservation:
+                variant_coordinates[mode] = {(p, n) for p, n, _ in checked}
             stats = coverage(checked, ref)
             common = coverage(list(prefix(checked, cap)), ref)
             data.update((f"m{mode}_{k}", v) for k, v in stats.items())
             data.update((f"m{mode}_common_{k}", v) for k, v in common.items())
             data[f"m{mode}_bytes"] = result["page"]["used_bytes"]
             data[f"m{mode}_ms"] = round(result["ms"], 2)
+            if encode:
+                wire = json.dumps(result["page"], ensure_ascii=False, separators=(",", ":"))
+                assert len(wire.encode()) == data[f"m{mode}_bytes"] <= cap, spec
+                count = len(encode(wire))
+                assert tokens is None or count <= tokens, spec
+                data[f"m{mode}_tokens"] = count
             group = (key[1], cap, tokens, mode)
             aggregates[group].update(stats)
             samples[group].append(result["ms"])
         pages = [row["results"][m]["page"] for m in variants]
         data["changed"] = int(any(page != pages[0] for page in pages[1:]))
+        if args.preservation:
+            initial = variant_coordinates[variants[0]]
+            complete = [
+                coords for hit in search.get(key, [])
+                if hit["kind"] == "function" and 0 < hit["start"] <= hit["end"]
+                and hit["end"] - hit["start"] < len(initial)
+                and (coords := {(hit["path"], n) for n in range(hit["start"], hit["end"] + 1)}) <= initial
+            ]
+            non_source = [[e for e in page["evidence"] if e["source"] not in SOURCE] for page in pages]
+            assert all(records == non_source[0] for records in non_source), spec
+            for mode, coords in variant_coordinates.items():
+                data[f"m{mode}_lines_removed"] = len(initial - coords)
+                data[f"m{mode}_complete_functions_removed"] = sum(not definition <= coords for definition in complete)
         if data["changed"]:
             changed.add(spec)
         if key in auggie:

@@ -284,27 +284,23 @@ impl TaskContext {
                 self.backfill(item)?;
             }
         }
-        let selection =
-            if use_scope && std::env::var("MEMORA_EVAL_DIRECT_DEPENDENCY").as_deref() == Ok("1") {
-                let retained = reserved + self.evidence.len() - evidence_before_backfill;
-                let mut checked = false;
-                let plan_lines = plan.lines();
-                let chosen = plan.prefer_direct_dependency(selection, |page, lines| {
-                    checked = true;
-                    Ok(self
-                        .try_source_page(page, plan_lines - lines, retained)?
-                        .is_some())
-                })?;
-                if checked {
-                    ensure!(
-                        self.try_source(plan, chosen.clone(), retained)?.is_some(),
-                        "task context exceeds budget"
-                    );
-                }
-                chosen
-            } else {
-                selection
-            };
+        let selection = if self.intent == "what" && !history_requested {
+            let retained = reserved + self.evidence.len() - evidence_before_backfill;
+            let mut checked = false;
+            let chosen = plan.prefer_anchored_call(selection, |page, omitted| {
+                checked = true;
+                Ok(self.try_source_page(page, omitted, retained)?.is_some())
+            })?;
+            if checked {
+                ensure!(
+                    self.try_source(plan, chosen.clone(), retained)?.is_some(),
+                    "task context exceeds budget"
+                );
+            }
+            chosen
+        } else {
+            selection
+        };
         ensure!(self.fits()?, "task context exceeds budget");
         Ok(selection)
     }

@@ -40,6 +40,7 @@ struct Analysis {
     anchor_end: Option<usize>,
     source: SourcePreference,
     negatives: Vec<std::ops::Range<usize>>,
+    excludes_tests: bool,
 }
 
 static GRAMMAR: std::sync::LazyLock<std::collections::HashMap<&str, &str>> =
@@ -138,6 +139,8 @@ impl Analysis {
                         let modifier = text[negative_start..i].trim();
                         if !modifier.is_empty() {
                             result.source.excluded_test_terms.push(modifier.to_owned());
+                        } else {
+                            result.excludes_tests = true;
                         }
                     } else {
                         test_end.get_or_insert(end);
@@ -240,6 +243,7 @@ impl<'a> Query<'a> {
             quoted_call,
             files,
             identifiers,
+            ..
         } = project_with_names(raw, |i, name| {
             if include_simple && raw[i..].starts_with('`') && super::literal::identifier(name) {
                 let start = i + raw[i..].len() - raw[i..].trim_start_matches('`').len();
@@ -258,6 +262,7 @@ impl<'a> Query<'a> {
             anchor_end,
             mut source,
             negatives,
+            ..
         } = Analysis::parse(&prose.to_ascii_lowercase());
         let mut requested = std::collections::BTreeSet::new();
         let mut rejected = std::collections::BTreeSet::new();
@@ -411,10 +416,76 @@ pub(crate) fn history_keys(raw: &str) -> std::collections::BTreeSet<String> {
     keys
 }
 
+pub(crate) struct CallPosition<'a> {
+    pub(crate) path: String,
+    pub(crate) line: usize,
+    rejected: Vec<&'a str>,
+    excludes_tests: bool,
+    query: Query<'a>,
+}
+
+impl<'a> CallPosition<'a> {
+    pub(crate) fn parse(raw: &'a str) -> Option<Self> {
+        if !raw.contains('`') || !raw.contains(':') {
+            return None;
+        }
+        let projected = project(raw);
+        if projected.positions.is_empty() {
+            return None;
+        }
+        let analysis = Analysis::parse(&projected.text.to_ascii_lowercase());
+        let mut positions = projected
+            .positions
+            .into_iter()
+            .filter_map(|(offset, path, line)| {
+                (!analysis.negatives.iter().any(|span| span.contains(&offset)))
+                    .then_some((path, line))
+            });
+        let (path, line) = positions.next()?;
+        if positions.any(|(other, row)| other != path || row != line) {
+            return None;
+        }
+        let rejected = analysis
+            .negatives
+            .into_iter()
+            .map(|range| &raw[range])
+            .collect();
+        Some(Self {
+            path,
+            line,
+            rejected,
+            excludes_tests: analysis.excludes_tests && !analysis.intent.has(Intent::TESTS),
+            query: Query::parse(raw),
+        })
+    }
+
+    pub(crate) fn permits(&self, path: &str, name: &str) -> bool {
+        if self.query.excludes(path)
+            || self.query.excluded_name(name)
+            || self.query.source.excluded_test_path(path)
+            || self.excludes_tests && super::source::test_path(path)
+        {
+            return false;
+        }
+        let leaf = name.rsplit("::").next().unwrap_or(name);
+        !self.rejected.iter().any(|span| {
+            span.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | ':'))
+                .map(|word| word.trim_start_matches("./"))
+                .any(|word| {
+                    word == path
+                        || word == leaf
+                        || word == name
+                        || source_position(word).is_some_and(|(file, _)| file == path)
+                })
+        })
+    }
+}
+
 struct Projection {
     text: String,
     quoted_call: bool,
     files: Vec<(usize, String)>,
+    positions: Vec<(usize, String, usize)>,
     identifiers: Vec<std::ops::Range<usize>>,
 }
 
@@ -443,6 +514,15 @@ fn file_name(value: &str) -> Option<String> {
     Some(path.to_owned())
 }
 
+fn source_position(value: &str) -> Option<(String, usize)> {
+    let (path, line) = value.rsplit_once(':')?;
+    if line.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let line = line.parse::<usize>().ok().filter(|line| *line > 0)?;
+    Some((file_name(path)?, line))
+}
+
 pub(super) fn visible_prose(task: &str) -> String {
     project(task).text.to_ascii_lowercase()
 }
@@ -453,6 +533,7 @@ fn project(task: &str) -> Projection {
 
 fn project_with_names(task: &str, mut name: impl FnMut(usize, &str)) -> Projection {
     let mut files = Vec::new();
+    let mut positions = Vec::new();
     let mut identifiers = Vec::new();
     let heading_end = task.len() - task.trim_start().len()
         + task.trim_start().lines().next().unwrap_or_default().len();
@@ -476,7 +557,10 @@ fn project_with_names(task: &str, mut name: impl FnMut(usize, &str)) -> Projecti
                 quoted_call |= span.end <= heading_end && code.contains('(');
                 // A single path in backticks is explicit. Do not mine
                 // arbitrary snippets for string literals or comments.
-                if let Some(path) = file_name(&code) {
+                if let Some((path, line)) = source_position(&code) {
+                    files.push((span.start, path.clone()));
+                    positions.push((span.start, path, line));
+                } else if let Some(path) = file_name(&code) {
                     files.push((span.start, path));
                 } else {
                     if code
@@ -549,6 +633,7 @@ fn project_with_names(task: &str, mut name: impl FnMut(usize, &str)) -> Projecti
             .expect("only complete Markdown spans and ASCII bytes were masked"),
         quoted_call,
         files,
+        positions,
         identifiers,
     }
 }
@@ -556,6 +641,52 @@ fn project_with_names(task: &str, mut name: impl FnMut(usize, &str)) -> Projecti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn call_positions_share_markdown_and_negation_boundaries() {
+        for (text, path, line) in [
+            ("Show `src/session.py:8`", "src/session.py", 8),
+            ("查看 `./src/session.py:8` 这一处调用", "src/session.py", 8),
+            (
+                "Show `src/session.py:8`, not `src/session.py:9`.",
+                "src/session.py",
+                8,
+            ),
+            (
+                "不看 `src/session.py:9`，查看 `src/session.py:8`。",
+                "src/session.py",
+                8,
+            ),
+        ] {
+            let got = CallPosition::parse(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!((got.path.as_str(), got.line), (path, line));
+        }
+        for text in [
+            "Not `src/session.py:8`.",
+            "不要 `src/session.py:8`。",
+            "Show `src/session.py:8` and `src/session.py:9`.",
+            "Show `src/session.py:0`.",
+            "Show `../session.py:8`.",
+            "Show `/tmp/session.py:8`.",
+            "Show the example:\n\n~~~text\n`src/session.py:8`\n~~~",
+            "Show the example:\n\n> `src/session.py:8`",
+            "Show the example [reference](src/session.py:8).",
+        ] {
+            assert!(CallPosition::parse(text).is_none(), "{text}");
+        }
+        let got = CallPosition::parse("Show `src/session.py:8` without tests.").unwrap();
+        assert!(!got.permits("tests/test_helper.py", "fold_payload"));
+        assert!(got.permits("src/helper.py", "fold_payload"));
+        for text in [
+            "Show `src/session.py:8`, without `helper.py`.",
+            "Show `src/session.py:8`, not `fold_payload`.",
+            "查看 `src/session.py:8`，不看 `helper.py`。",
+        ] {
+            let got = CallPosition::parse(text).unwrap();
+            assert!(!got.permits("helper.py", "Pipe::fold_payload"), "{text}");
+            assert!(got.permits("fallback.py", "Pipe::other"), "{text}");
+        }
+    }
 
     #[test]
     fn lexical_query_preserves_code_when_the_words_are_grammatical() {

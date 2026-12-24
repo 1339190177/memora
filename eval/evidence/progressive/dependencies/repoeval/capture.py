@@ -14,9 +14,11 @@ CAPS = ((2048, None), (2048, 512), (4096, None), (4096, 1024))
 
 
 class Memora:
-    def __init__(self, binary, project, work, mode):
+    def __init__(self, binary, project, work, mode, position):
         env = {k: v for k, v in os.environ.items() if not k.startswith("MEMORA_")}
-        env.update(MEMORA_CODE_DICTIONARY="1", MEMORA_EVAL_DIRECT_DEPENDENCY=mode)
+        env["MEMORA_CODE_DICTIONARY"] = "1"
+        flag = "MEMORA_EVAL_CALLSITE" if position else "MEMORA_EVAL_DIRECT_DEPENDENCY"
+        env[flag] = mode
         self.proc = subprocess.Popen(
             [binary, "--project", project, "--db", work / f"{project.name}-{mode}.sqlite",
              "--home", work / "home", "mcp", "--code"],
@@ -75,14 +77,14 @@ def batches(project, cases, opts):
     modes = tuple(opts.modes.split(","))
     with ExitStack() as stack:
         engines = {
-            mode: stack.enter_context(Memora(opts.binary, project, opts.work, mode))
+            mode: stack.enter_context(Memora(opts.binary, project, opts.work, mode, opts.position))
             for mode in modes
         }
         for engine in engines.values():
             engine.task("Describe the repository layout.", 2048, None)
         for i, case in enumerate(cases):
             for j, lang in enumerate(("en", "zh")):
-                q = case[lang]
+                q = prompt(case, lang, opts.position)
                 for k, (cap, tokens) in enumerate(CAPS):
                     order = modes if (i + j + k) % 2 == 0 else modes[::-1]
                     results = {mode: engines[mode].task(q, cap, tokens) for mode in order}
@@ -91,12 +93,17 @@ def batches(project, cases, opts):
                 yield dict(id=case["id"], lang=lang, search=search)
 
 
+def prompt(case, lang, position):
+    text = case[lang]
+    return f"{text} `{case['caller'][0]}:{case['site'][0]}`" if position else text
+
+
 def auggie(project, cases, opts):
     sys.path.insert(0, str(HERE.parents[3]))
     import compare
 
     queries = [(case, lang) for case in cases for lang in opts.auggie_languages.split(",")]
-    compare.CASES = [{"query": case[lang]} for case, lang in queries]
+    compare.CASES = [{"query": prompt(case, lang, opts.position)} for case, lang in queries]
 
     def save(i, response, ms):
         assert not response.get("isError"), response
@@ -114,6 +121,9 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--modes", default="0,1")
+    parser.add_argument("--cases", type=Path, default=HERE / "cases.jsonl")
+    parser.add_argument("--position", action="store_true",
+                        help="Include the explicit file:line reference and compare the call-site packer.")
     parser.add_argument("--auggie", action="store_true")
     parser.add_argument("--auggie-languages", default="en")
     parser.add_argument("--only", nargs="*")
@@ -122,7 +132,7 @@ def main():
         parser.error("--binary is required for Memora")
     opts.work.mkdir(exist_ok=True)
     groups = defaultdict(list)
-    with (HERE / "cases.jsonl").open() as stream:
+    with opts.cases.open() as stream:
         for case in map(json.loads, stream):
             groups[case["repo"]].append(case)
     for repo, cases in groups.items():
