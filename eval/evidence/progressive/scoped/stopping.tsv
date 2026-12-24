@@ -1,0 +1,9 @@
+set	limits	repos	queries	policy	stopped	stopped_repos	large_coverage	chosen_coverage	losses	gains	byte_savings_percent	token_savings_percent	loss_upper95_percent	serial_rpc_ms_change_percent	loss_ids
+anchored-final.jsonl	bytes	5	48	top2	4	3	21	21	0	0	4.2	4.28	52.71	103.45	none
+anchored-final.jsonl	bytes	5	48	independent	4	3	21	21	0	0	4.2	4.28	52.71	103.45	none
+anchored-final.jsonl	dual	5	48	top2	4	3	21	21	0	0	4.18	4.25	52.71	86.9	none
+anchored-final.jsonl	dual	5	48	independent	4	3	21	21	0	0	4.18	4.25	52.71	86.9	none
+anchored-holdout.jsonl	bytes	6	72	top2	9	4	43	41	2	0	6.54	6.77	54.96	93.1	3765dc6de388,29f1afe5210f
+anchored-holdout.jsonl	bytes	6	72	independent	8	4	43	41	2	0	5.75	6.04	59.97	94.59	3765dc6de388,29f1afe5210f
+anchored-holdout.jsonl	dual	6	72	top2	4	2	36	36	0	0	2.54	2.8	52.71	94.2	none
+anchored-holdout.jsonl	dual	6	72	independent	4	2	36	36	0	0	2.54	2.8	52.71	94.2	none
