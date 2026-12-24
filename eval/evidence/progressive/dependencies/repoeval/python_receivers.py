@@ -28,9 +28,10 @@ def receiver_expression(prefix):
             elif token.string in pairs.values():
                 if not closing or token.string != closing.pop():
                     return None
-    except tokenize.TokenError as error:
-        if error.args[0] != "EOF in multi-line statement":
+    except tokenize.TokenError:
+        if not closing:
             return None
+        # The AST parser checks that closing the collected delimiters repairs the prefix.
     try:
         tree = ast.parse(source + "".join(reversed(closing)))
     except SyntaxError:

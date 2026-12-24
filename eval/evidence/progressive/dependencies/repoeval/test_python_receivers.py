@@ -27,6 +27,9 @@ class ReceiversTest(unittest.TestCase):
         self.assertEqual(value.id, "client")
         self.assertIsNone(receiver_expression("    return 'client."))
 
+    def test_unterminated_string_inside_open_call_abstains(self):
+        self.assertIsNone(receiver_expression('return outer("""client.'))
+
     def test_module_alias_and_annotation_in_defining_scope(self):
         source = """
             from . import service as api
