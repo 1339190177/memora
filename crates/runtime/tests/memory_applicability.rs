@@ -334,12 +334,10 @@ fn legacy_locus_hash_survives_refresh_until_the_body_changes() -> Result<()> {
         10,
     )?;
     bind_retry(&service, id)?;
-    let src = fs::read_to_string(dir.path().join("retry.rs"))?;
-    let legacy = memora_code::legacy_body_hashes(std::path::Path::new("retry.rs"), &src)?
-        .into_iter()
-        .find(|(name, _, _)| name == "retry")
-        .map(|(_, _, hash)| hash)
-        .expect("legacy hash");
+    let symbol = "fn retry() {\n    1;\n}";
+    let legacy = blake3::hash(symbol.replacen("retry", "\u{1e}", 1).as_bytes())
+        .to_hex()
+        .to_string();
     service.connection().execute(
         "UPDATE memory_locus SET body_hash=? WHERE memory_id=?",
         rusqlite::params![legacy, id],
@@ -358,6 +356,82 @@ fn legacy_locus_hash_survives_refresh_until_the_body_changes() -> Result<()> {
     )?;
     assert!(!stale.selected.contains(&id), "{stale:?}");
     assert!(stale.withheld.contains(&id), "{stale:?}");
+    Ok(())
+}
+
+#[test]
+fn unsupported_text_anchor_is_not_withheld_as_stale() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    git(dir.path(), &["config", "user.email", "memora@example.com"]);
+    git(dir.path(), &["config", "user.name", "Memora"]);
+    fs::write(dir.path().join("notes.txt"), "retry later\n")?;
+    git(dir.path(), &["add", "notes.txt"]);
+    git(dir.path(), &["commit", "-qm", "init"]);
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(&mut service, "Keep retry notes bounded", 10)?;
+    service.engine().code_index().refresh()?;
+    service.bind_locus(
+        id,
+        &CodeLocus {
+            path: "notes.txt".into(),
+            symbol_name: "retry".into(),
+            ..Default::default()
+        },
+    )?;
+    let recalled = service.recall(&ContextRequest::new("retry notes bounded", 4096), 12)?;
+    assert!(recalled.selected.contains(&id), "{recalled:?}");
+    assert!(!recalled.withheld.contains(&id), "{recalled:?}");
+    let explained = service.explain(id, 12)?;
+    let applicability = explained.applicability.expect("applicability");
+    assert_ne!(applicability.applicability, Applicability::Stale);
+    assert!(
+        applicability
+            .stale
+            .iter()
+            .all(|reason| !reason.contains("symbol_deleted")),
+        "{applicability:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn workbench_knowledge_pack_withholds_stale_code_bound_memory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path(), "fn retry() {\n    1;\n}\n");
+    let db = dir.path().join("memora.db");
+    let mut service = MemoraService::open(&db, dir.path())?;
+    let id = approve(&mut service, "Keep retry bounded in workbench packs", 10)?;
+    bind_retry(&service, id)?;
+    drop(service);
+    let mut workbench = memora_runtime::Workbench::open(
+        db,
+        dir.path().to_path_buf(),
+        Some(dir.path().to_path_buf()),
+    )?;
+    let pack_cmd = || memora_runtime::Command::KnowledgePack {
+        query: "retry bounded workbench packs".into(),
+        mode: None,
+        budget: None,
+        include_candidates: false,
+    };
+    let current = workbench.dispatch(pack_cmd(), None, 12)?;
+    let current_ids: Vec<_> = current["memory_context"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|memory| memory["id"].as_i64())
+        .collect();
+    assert!(current_ids.contains(&id), "{current:?}");
+    fs::write(dir.path().join("retry.rs"), "fn retry() {\n    8;\n}\n")?;
+    let stale = workbench.dispatch(pack_cmd(), None, 13)?;
+    let stale_ids: Vec<_> = stale["memory_context"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|memory| memory["id"].as_i64())
+        .collect();
+    assert!(!stale_ids.contains(&id), "{stale:?}");
     Ok(())
 }
 

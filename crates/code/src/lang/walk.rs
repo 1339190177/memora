@@ -1,7 +1,7 @@
 //! Shared definition walker for the newly added languages. Each family still
 //! supplies node-kind rules for symbols, owners, calls and imports.
 use super::semantic;
-use super::{Family, docs_before, fingerprint, ident_ok, line, site, text};
+use super::{Family, docs_before, fingerprint, ident_ok, legacy_fingerprint, line, site, text};
 use crate::graph::Site;
 use crate::imports::Import;
 use crate::parse::{ExtractMode, Symbol, ValueFlow, shadow};
@@ -200,6 +200,8 @@ pub fn extract_with_facts<'tree>(
                     }
                     let (signature, body_hash) =
                         fingerprint(declaration, def.name_node, src, &def.name);
+                    let legacy_body_hash =
+                        legacy_fingerprint(declaration, def.name_node, src, &def.name);
                     symbols.push(Symbol {
                         behavior: String::new(),
                         facts: vec![],
@@ -242,6 +244,7 @@ pub fn extract_with_facts<'tree>(
                         signature,
                         docstring_bytes: 0,
                         body_hash,
+                        legacy_body_hash: legacy_body_hash.into(),
                         similarity_sketch: if mode.deep() && def.kind == "function" {
                             crate::similarity::sketch(node, src)
                         } else {

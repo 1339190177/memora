@@ -117,8 +117,30 @@ pub struct Symbol {
     /// legacy blobs.
     #[serde(default)]
     pub body_hash: String,
+    /// Pre-`ast1` raw-text digest computed from the exact extractor node.
+    /// Drift uses this for databases written before the normalized hash.
+    /// Cached payloads omit the field, so equality ignores it.
+    #[serde(skip)]
+    pub(crate) legacy_body_hash: LegacyBodyHash,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) similarity_sketch: Option<crate::similarity::Sketch>,
+}
+
+/// Transient legacy digest. Revision caches drop it, so two otherwise
+/// identical symbols still compare equal after a cache round-trip.
+#[derive(Clone, Debug, Default, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct LegacyBodyHash(pub(crate) String);
+
+impl PartialEq for LegacyBodyHash {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl From<String> for LegacyBodyHash {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
 }
 
 /// Semantic relation sites persisted for both working-tree and revision graphs.
@@ -647,7 +669,7 @@ fn extract_with(
             } else {
                 Vec::new()
             };
-            let (signature, body_hash) = fingerprint(node, src, name);
+            let (signature, body_hash, legacy_body_hash) = fingerprint(node, src, name);
             let (facts, flow) =
                 if with_chunks && family == Family::Rust && node.kind() == "function_item" {
                     facts::collect(node, src, is_test)
@@ -699,6 +721,7 @@ fn extract_with(
                     0
                 },
                 body_hash,
+                legacy_body_hash: legacy_body_hash.into(),
                 similarity_sketch: if mode.deep() && kind == "function" {
                     crate::similarity::sketch(node, src)
                 } else {
@@ -971,7 +994,7 @@ pub(crate) fn forwards_parameter(node: Node, src: &str) -> bool {
     false
 }
 
-fn fingerprint(node: Node, src: &str, name: &str) -> (String, String) {
+fn fingerprint(node: Node, src: &str, name: &str) -> (String, String, String) {
     let signature = declaration(node, src);
     let name_node = node.child_by_field_name("name").or_else(|| {
         (node.kind() == "field_definition")
@@ -981,54 +1004,57 @@ fn fingerprint(node: Node, src: &str, name: &str) -> (String, String) {
     (
         signature,
         lang::symbol_body_hash(node, src, name, name_node),
+        legacy_parse_body_hash(node, src, name),
     )
 }
 
-pub fn legacy_body_hash(node: Node, src: &str, name: &str) -> String {
-    let name_node = node.child_by_field_name("name").or_else(|| {
+/// Pre-PR `main` raw-text body hash for the legacy tree-sitter families.
+/// The digest is taken from the exact symbol node the extractor hashed.
+fn legacy_parse_body_hash(node: Node, src: &str, name: &str) -> String {
+    let start = node.start_byte();
+    let mut ranges = Vec::new();
+    if let Some(declared) = node.child_by_field_name("name").or_else(|| {
         (node.kind() == "field_definition")
             .then(|| node.child_by_field_name("property"))
             .flatten()
-    });
-    lang::legacy_raw_body_hash(node, src, name, name_node)
+    }) && text(declared, src) == name
+    {
+        ranges.push((declared.start_byte(), declared.end_byte()));
+    }
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if let Some(target) = call_target_ident(current)
+            && identifier_token(target.kind())
+            && text(target, src) == name
+        {
+            ranges.push((target.start_byte(), target.end_byte()));
+        }
+        let mut cursor = current.walk();
+        for child in current.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    let mut masked = text(node, src).to_owned();
+    for (from, to) in ranges.into_iter().rev() {
+        let rel_from = from.saturating_sub(start);
+        let rel_to = to.saturating_sub(start);
+        if rel_to <= masked.len() && masked.get(rel_from..rel_to) == Some(name) {
+            masked.replace_range(rel_from..rel_to, "\u{1e}");
+        }
+    }
+    blake3::hash(masked.as_bytes()).to_hex().to_string()
 }
 
 /// Recompute pre-`ast1` body hashes for symbols in `src`. Used when a stored
 /// memory locus still carries a legacy raw-text digest.
 pub fn legacy_body_hashes(path: &Path, src: &str) -> Result<Vec<(String, String, String)>> {
     let (symbols, _, _) = extract_path(path, src)?;
-    let language = grammar(path).context("unsupported tracked source")?;
-    let mut parser = Parser::new();
-    parser.set_language(&language)?;
-    let tree = parser.parse(src, None).context("parse failed")?;
-    let mut out = Vec::new();
-    for symbol in symbols {
-        if let Some(node) = node_covering(tree.root_node(), symbol.start, symbol.end) {
-            out.push((
-                symbol.name.clone(),
-                symbol.qualified.clone(),
-                legacy_body_hash(node, src, &symbol.name),
-            ));
-        }
-    }
-    Ok(out)
-}
-
-fn node_covering(root: Node, start_line: usize, end_line: usize) -> Option<Node> {
-    let mut best = None;
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        let start = node.start_position().row + 1;
-        let end = node.end_position().row + 1;
-        if start == start_line && end == end_line {
-            best = Some(node);
-        }
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            stack.push(child);
-        }
-    }
-    best
+    Ok(symbols
+        .into_iter()
+        .map(|symbol| (symbol.name, symbol.qualified, symbol.legacy_body_hash.0))
+        .collect())
 }
 
 fn body_node(node: Node) -> Option<Node> {

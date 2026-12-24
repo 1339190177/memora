@@ -508,6 +508,11 @@ pub fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (Strin
     )
 }
 
+/// Pre-PR `main` raw-text digest for languages extracted through `walk`.
+pub fn legacy_fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> String {
+    legacy_raw_body_hash(node, src, name, Some(name_node))
+}
+
 /// Hash a symbol body after dropping comments and insignificant whitespace.
 /// String and character literals keep their original contents so a real body
 /// edit still changes the digest. The declaration name and recursive call

@@ -181,8 +181,10 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
         current_name: None,
         current_stable_id: None,
     };
+    let parsed = crate::parse::supports(Path::new(&locus.path));
     let live_bytes = read_worktree_bytes(project, &locus.path);
-    if let Some(bytes) = live_bytes.as_ref()
+    if parsed
+        && let Some(bytes) = live_bytes.as_ref()
         && table_ready(db)
     {
         let live = file_digest_bytes(bytes);
@@ -216,10 +218,11 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
     }
     let live_digest = file_digest_bytes(live_bytes.as_ref().unwrap());
     let symbols = load_symbols(db, project)?;
-    if locus.stable_id.is_empty() && locus.symbol_name.is_empty() {
+    if !parsed || (locus.stable_id.is_empty() && locus.symbol_name.is_empty()) {
         if !locus.file_digest.is_empty() && !digest_matches(&locus.file_digest, &live_digest) {
             hint.kind = DriftKind::BodyChanged;
-        } else if let Some(indexed) = indexed_digest(db, project, &locus.path)?
+        } else if parsed
+            && let Some(indexed) = indexed_digest(db, project, &locus.path)?
             && !digest_matches(&indexed, &live_digest)
         {
             hint.kind = DriftKind::BodyChanged;

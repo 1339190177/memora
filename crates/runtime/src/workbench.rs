@@ -471,7 +471,19 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
             request.mode = mode;
             request.budget = budget;
             request.include_candidates = include_candidates;
-            json!(ContextEngine::for_store(store).context_pack(&request, now)?)
+            let mut pack = ContextEngine::for_store(store).context_pack(&request, now)?;
+            let stale = crate::applicability::stale_ids_at(
+                store.connection(),
+                store.project(),
+                &pack
+                    .memory_context
+                    .iter()
+                    .map(|memory| memory.id)
+                    .collect::<Vec<_>>(),
+            )?;
+            pack.memory_context
+                .retain(|memory| !stale.contains(&memory.id));
+            json!(pack)
         }
         Command::KnowledgeReview { id, action } => json!({
             "state": memora_knowledge::KnowledgeStore::new(store.connection(), store.project())?

@@ -1,5 +1,7 @@
 //! Perl package scopes and calls with a statically named target.
-use super::{col, docs_before, fingerprint, line, qualified::in_scope, site, text};
+use super::{
+    col, docs_before, fingerprint, legacy_fingerprint, line, qualified::in_scope, site, text,
+};
 use crate::graph::Site;
 use crate::imports::Import;
 use crate::parse::{ExtractMode, Symbol};
@@ -119,6 +121,7 @@ fn symbol(
         ("", name)
     };
     let (signature, body_hash) = fingerprint(node, name_node, src, text(name_node, src));
+    let legacy_body_hash = legacy_fingerprint(node, name_node, src, text(name_node, src));
     Symbol {
         name: name.to_owned(),
         qualified: in_scope(package, name),
@@ -132,6 +135,7 @@ fn symbol(
         },
         signature,
         body_hash,
+        legacy_body_hash: legacy_body_hash.into(),
         ..Symbol::default()
     }
 }

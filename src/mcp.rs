@@ -799,6 +799,42 @@ impl From<ProposalInput> for Proposal {
     }
 }
 
+fn redact_reason(reason: &str) -> String {
+    if reason.contains('/') || reason.contains('\\') || reason.contains("source ") {
+        "source_check_failed".into()
+    } else {
+        reason.to_owned()
+    }
+}
+
+fn redact_applicability(value: &mut serde_json::Value) {
+    if let Some(reason) = value.get_mut("reason")
+        && let Some(text) = reason.as_str()
+    {
+        *reason = serde_json::json!(redact_reason(text));
+    }
+    for key in ["stale", "unchecked"] {
+        if let Some(items) = value.get_mut(key).and_then(|v| v.as_array_mut()) {
+            for item in items {
+                if let Some(text) = item.as_str() {
+                    *item = serde_json::json!(redact_reason(text));
+                }
+            }
+        }
+    }
+    if let Some(checked) = value.get_mut("checked").and_then(|v| v.as_array_mut()) {
+        for locus in checked {
+            if let Some(path) = locus.get_mut("path")
+                && path
+                    .as_str()
+                    .is_some_and(|p| p.contains('/') || p.contains('\\'))
+            {
+                *path = serde_json::json!("redacted");
+            }
+        }
+    }
+}
+
 fn now() -> i64 {
     UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64
 }
@@ -1842,17 +1878,7 @@ impl Server {
                 .collect();
             let applicability = e.applicability.as_ref().map(|item| {
                 let mut value = serde_json::to_value(item).unwrap_or(serde_json::Value::Null);
-                if let Some(checked) = value.get_mut("checked").and_then(|v| v.as_array_mut()) {
-                    for locus in checked {
-                        if let Some(path) = locus.get_mut("path")
-                            && path
-                                .as_str()
-                                .is_some_and(|p| p.contains('/') || p.contains('\\'))
-                        {
-                            *path = serde_json::json!("redacted");
-                        }
-                    }
-                }
+                redact_applicability(&mut value);
                 value
             });
             Ok(serde_json::json!({

@@ -1167,6 +1167,13 @@ def run(binary, root, server=None):
         assert read("recall", task="lookup", symbols=["MemoryStore"])["selected"] == [rule]
         assert read("recall", task="lookup", files=["src/other.rs"], symbols=["Store"])["selected"] == []
         read("recall", True, include_pending=True, **hints)
+        (root / "src" / "store.rs").write_text("pub struct MemoryStore { changed: bool }\n")
+        stale_explain = read("explain", id=rule)
+        stale_applicability = json.dumps(stale_explain["applicability"])
+        assert stale_explain["applicability"]["applicability"] == "stale", stale_explain
+        assert "src/store.rs" not in stale_applicability and "src/" not in stale_applicability, stale_explain
+        assert str(root) not in json.dumps(stale_explain)
+        (root / "src" / "store.rs").write_text("pub struct MemoryStore;\n")
         cli("review", rule, "revoke")
         assert read("recall", **hints)["selected"] == []
         created = write_handoff(
