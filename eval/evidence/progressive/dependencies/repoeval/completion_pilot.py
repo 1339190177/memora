@@ -158,8 +158,15 @@ def generate(args):
     cases = read(args.captures)
     for i, case in enumerate(cases):
         arms = list(case["contexts"])
+        prior_outputs = {}
         for arm in arms[i % len(arms):] + arms[:i % len(arms)]:
             evidence, covered, needed = case["contexts"][arm]
+            if getattr(args, "reuse_identical", False) and evidence in prior_outputs:
+                previous = prior_outputs[evidence]
+                reused = dict(previous, provider=arm, callee_lines=covered, callee_total=needed,
+                              reused_from=previous["provider"])
+                print(json.dumps(reused, ensure_ascii=False), flush=True)
+                continue
             if args.fim:
                 comments = "".join(f"# {line}\n" for line in evidence.splitlines())
                 fim = f"<|fim_prefix|>{comments}{case['before']}<|fim_suffix|>{case['after']}<|fim_middle|>"
@@ -171,7 +178,7 @@ def generate(args):
                 )
                 with urllib.request.urlopen(request, timeout=90) as response:
                     result = json.load(response)
-                generated = result["content"]
+                generated = case.get("known_prefix", "") + result["content"]
                 choice = {"finish_reason": "length" if result.get("stopped_limit") or result.get("stop_type") == "limit" else "stop"}
             else:
                 request = urllib.request.Request(
@@ -189,11 +196,12 @@ def generate(args):
                 syntax = True
             except SyntaxError:
                 exact_ast = syntax = False
-            print(json.dumps(dict(id=case["id"], provider=arm, syntax=syntax, exact_ast=exact_ast,
-                                  evidence_bytes=len(evidence.encode()), callee_lines=covered,
-                                  callee_total=needed, model=result.get("model"), usage=result.get("usage"),
-                                  finish_reason=choice["finish_reason"], generated=generated),
-                             ensure_ascii=False), flush=True)
+            output = dict(id=case["id"], provider=arm, syntax=syntax, exact_ast=exact_ast,
+                          evidence_bytes=len(evidence.encode()), callee_lines=covered,
+                          callee_total=needed, model=result.get("model"), usage=result.get("usage"),
+                          finish_reason=choice["finish_reason"], generated=generated)
+            prior_outputs[evidence] = output
+            print(json.dumps(output, ensure_ascii=False), flush=True)
 
 
 def main():

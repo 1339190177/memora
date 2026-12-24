@@ -153,3 +153,5 @@ To reproduce the holdout, check out HashiCorp HCL at `6b5068090eef06b1f127f61529
 [Masked RepoEval usage comparison](completion-usage.md) measures generation on 32 statements across eight Python snapshots.
 
 [Rank-preserving completion replay](completion-preserve.md) measures whether completing calls already cut off in the Memora excerpt improves generation.
+
+[Receiver declarations for completion](crosscodeeval-receivers.md) tests the original visible prefix on 40 Python repositories and compares evidence placement at 2 KB and 4 KB.
