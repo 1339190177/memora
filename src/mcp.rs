@@ -1772,7 +1772,7 @@ impl Server {
     #[tool(
         name = "memory.recall",
         annotations(read_only_hint = true),
-        description = "Before changing behavior, describe the goal and constraints to recall current approved project decisions. Optionally provide relative files and exact symbols separately. Use memory.search for known words and memory.explain for a selected ID. Default results withhold approved memories whose source anchors are stale; inspect applicability, withheld, explain, or verify for the reason. Unanchored memories are unchecked. An empty result is not proof that no rule exists. No transcripts are returned. Budget is in UTF-8 bytes."
+        description = "Before changing behavior, describe the goal and constraints to recall current approved project decisions. Optionally provide relative files and exact symbols separately. Use memory.search for known words and memory.explain for a selected ID. An empty result is not proof that no rule exists. No transcripts are returned. Budget is in UTF-8 bytes."
     )]
     fn recall(&self, Parameters(p): Parameters<Recall>) -> Reply {
         let mut request = crate::ContextRequest::new(p.task, p.budget.unwrap_or(4096).min(32768));
@@ -1840,9 +1840,25 @@ impl Server {
                 .filter(|e| e.live)
                 .map(|e| e.agent)
                 .collect();
+            let applicability = e.applicability.as_ref().map(|item| {
+                let mut value = serde_json::to_value(item).unwrap_or(serde_json::Value::Null);
+                if let Some(checked) = value.get_mut("checked").and_then(|v| v.as_array_mut()) {
+                    for locus in checked {
+                        if let Some(path) = locus.get_mut("path")
+                            && path
+                                .as_str()
+                                .is_some_and(|p| p.contains('/') || p.contains('\\'))
+                        {
+                            *path = serde_json::json!("redacted");
+                        }
+                    }
+                }
+                value
+            });
             Ok(serde_json::json!({
                 "memory": e.memory,
                 "agents": agents,
+                "applicability": applicability,
                 "lifecycle": e.lifecycle.as_ref().map(|snapshot| serde_json::json!({
                     "health": snapshot.health,
                     "vitality": snapshot.vitality,

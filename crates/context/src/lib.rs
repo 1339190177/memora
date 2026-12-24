@@ -150,11 +150,22 @@ impl<'a> ContextEngine<'a> {
 
     /// Compute the real projection first. A trial cannot take a slot from it.
     pub fn simulate(&self, q: &ContextRequest, trial: &[i64], now: i64) -> Result<Inspection> {
+        self.simulate_excluding(q, trial, now, &[])
+    }
+
+    pub fn simulate_excluding(
+        &self,
+        q: &ContextRequest,
+        trial: &[i64],
+        now: i64,
+        exclude: &[i64],
+    ) -> Result<Inspection> {
         let mut scoring = Scoring::load(self, q, now, true)?;
-        let (actual, mut results) = self.active(q, now, &mut scoring, &[])?;
+        let (actual, mut results) = self.active(q, now, &mut scoring, exclude)?;
         let mixed: Vec<_> = retrieval::blend(self.db, self.project, q, now, true, &scoring.scores)?
             .into_iter()
             .map(|r| r.memory)
+            .filter(|memory| !exclude.contains(&memory.id))
             .collect();
         scoring.prepare_passages(&mixed, q);
         #[cfg(feature = "local-model")]

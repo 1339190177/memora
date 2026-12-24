@@ -182,3 +182,89 @@ fn drift_states_are_distinguished() -> Result<()> {
     assert_eq!(deleted.kind, DriftKind::SymbolDeleted);
     Ok(())
 }
+
+#[test]
+fn legacy_raw_body_hash_stays_current_until_the_symbol_changes() -> Result<()> {
+    let (tmp, db, project) = repo("fn keep() {\n    1;\n}\n")?;
+    let mut stored = locus(&project, &db, "keep")?;
+    let src = fs::read_to_string(tmp.path().join("lib.rs"))?;
+    stored.body_hash = memora_code::legacy_body_hashes(std::path::Path::new("lib.rs"), &src)?
+        .into_iter()
+        .find(|(name, _, _)| name == "keep")
+        .map(|(_, _, hash)| hash)
+        .expect("legacy hash");
+    assert!(
+        !stored.body_hash.starts_with("ast1:"),
+        "{}",
+        stored.body_hash
+    );
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::Current
+    );
+
+    fs::write(tmp.path().join("lib.rs"), "fn keep() {\n    2;\n}\n")?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::BodyChanged
+    );
+    Ok(())
+}
+
+#[test]
+fn python_block_move_changes_the_normalized_hash() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    fs::write(
+        root.join("app.py"),
+        "def keep(x):\n    return 2\n    if x:\n        pass\n",
+    )?;
+    git(&root, &["init", "-q"]);
+    git(&root, &["config", "user.email", "dev@example.com"]);
+    git(&root, &["config", "user.name", "dev"]);
+    git(&root, &["add", "app.py"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    let db = Connection::open_in_memory()?;
+    let project = root.to_str().unwrap().to_owned();
+    CodeIndex::new(&db, &project).refresh()?;
+    let stored = locus(&project, &db, "keep")?;
+    fs::write(
+        root.join("app.py"),
+        "def keep(x):\n    if x:\n        return 2\n",
+    )?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::BodyChanged
+    );
+    Ok(())
+}
+
+#[test]
+fn deleting_the_last_symbol_is_stale_not_unverifiable() -> Result<()> {
+    let (tmp, db, project) = repo("fn keep() {\n    1;\n}\n")?;
+    let stored = locus(&project, &db, "keep")?;
+    fs::write(tmp.path().join("lib.rs"), "// gone\n")?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::SymbolDeleted
+    );
+    Ok(())
+}
+
+#[test]
+fn signature_only_anchor_still_uses_file_digest() -> Result<()> {
+    let (tmp, db, project) = repo("fn keep() {\n    1;\n}\n")?;
+    let mut stored = locus(&project, &db, "keep")?;
+    stored.body_hash.clear();
+    fs::write(tmp.path().join("lib.rs"), "fn keep() {\n    2;\n}\n")?;
+    CodeIndex::new(&db, &project).refresh()?;
+    assert_eq!(
+        detect_drift(&db, &project, &stored)?.kind,
+        DriftKind::BodyChanged
+    );
+    Ok(())
+}

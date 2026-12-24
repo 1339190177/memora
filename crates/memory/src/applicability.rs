@@ -53,6 +53,8 @@ pub struct MemoryApplicability {
     pub checked: Vec<CheckedLocus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unchecked: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<String>,
 }
 
 impl MemoryApplicability {
@@ -64,6 +66,7 @@ impl MemoryApplicability {
             reason: "no code locus was checked".into(),
             checked: Vec::new(),
             unchecked: vec!["memory has no code anchors".into()],
+            stale: Vec::new(),
         }
     }
 }

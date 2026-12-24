@@ -182,20 +182,22 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
         current_stable_id: None,
     };
     let live_bytes = read_worktree_bytes(project, &locus.path);
-    if live_bytes.is_some()
-        && let (Some(live), Ok(Some(indexed))) = (
-            live_bytes.as_ref().map(|bytes| file_digest_bytes(bytes)),
-            indexed_digest(db, project, &locus.path),
-        )
-        && !digest_matches(&indexed, &live)
+    if let Some(bytes) = live_bytes.as_ref()
         && table_ready(db)
     {
-        let _ = CodeIndex::new(db, project).refresh();
+        let live = file_digest_bytes(bytes);
+        let indexed = indexed_digest(db, project, &locus.path).ok().flatten();
+        if indexed
+            .as_ref()
+            .is_none_or(|digest| !digest_matches(digest, &live))
+        {
+            let _ = CodeIndex::new(db, project).refresh();
+        }
     }
     let live_bytes = read_worktree_bytes(project, &locus.path);
     if live_bytes.is_none() {
         let symbols = load_symbols(db, project)?;
-        if let Some(found) = find_moved_or_renamed(&symbols, locus)
+        if let Some(found) = find_moved_or_renamed(&symbols, locus, project)
             && read_worktree_bytes(project, &found.path).is_some()
             && (found.path != locus.path || !names_match(found, locus))
         {
@@ -226,16 +228,16 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
     }
 
     if let Some(current) = find_by_stable(&symbols, &locus.stable_id) {
-        return Ok(classify_match(hint, locus, current, &live_digest));
+        return Ok(classify_match(hint, locus, current, &live_digest, project));
     }
 
     let same_path: Vec<_> = symbols.iter().filter(|s| s.path == locus.path).collect();
     if let Some(current) = same_path.iter().find(|s| names_match(s, locus)) {
-        return Ok(classify_match(hint, locus, current, &live_digest));
+        return Ok(classify_match(hint, locus, current, &live_digest, project));
     }
 
     if !locus.symbol_name.is_empty()
-        && let Some(renamed) = unique_rename(&same_path, locus)
+        && let Some(renamed) = unique_rename(&same_path, locus, project)
     {
         hint.kind = DriftKind::SymbolRenamed;
         hint.current_path = Some(renamed.path.clone());
@@ -244,7 +246,7 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
         return Ok(hint);
     }
 
-    if let Some(moved) = unique_move(&symbols, locus) {
+    if let Some(moved) = unique_move(&symbols, locus, project) {
         hint.kind = DriftKind::SymbolMoved;
         hint.current_path = Some(moved.path.clone());
         hint.current_name = Some(moved.qualified.clone());
@@ -254,7 +256,12 @@ pub fn detect(db: &Connection, project: &str, locus: &LocusRef) -> Result<DriftH
 
     if !locus.symbol_name.is_empty() || !locus.stable_id.is_empty() {
         if symbols.is_empty() {
-            hint.kind = if !locus.file_digest.is_empty()
+            hint.kind = if table_ready(db) {
+                // The index is available and this project currently has no
+                // symbols, so a symbol-anchored memory is stale rather than
+                // merely unverifiable.
+                DriftKind::SymbolDeleted
+            } else if !locus.file_digest.is_empty()
                 && digest_matches(&locus.file_digest, &live_digest)
             {
                 DriftKind::Current
@@ -275,6 +282,7 @@ fn classify_match(
     locus: &LocusRef,
     current: &LiveSymbol,
     live_digest: &str,
+    project: &str,
 ) -> DriftHint {
     hint.current_path = Some(current.path.clone());
     hint.current_name = Some(current.qualified.clone());
@@ -291,15 +299,14 @@ fn classify_match(
         hint.kind = DriftKind::SignatureChanged;
         return hint;
     }
-    if !locus.body_hash.is_empty() && current.body_hash != locus.body_hash {
+    if !locus.body_hash.is_empty() && !body_hash_matches(locus, current, project) {
         hint.kind = DriftKind::BodyChanged;
         return hint;
     }
-    // When a stored signature or normalized body hash is present, ignore the
-    // file digest so comments, whitespace, and unrelated symbols in the same
-    // file do not look like a body change. Knowledge nodes and older loci
-    // without those hashes still fall back to the file digest.
-    let checked_symbol_body = !locus.body_hash.is_empty() || !locus.signature.is_empty();
+    // Only a stored body hash can skip the file digest. Signature-only
+    // anchors still need the digest so a body-only edit is not treated as
+    // current. Knowledge nodes without hashes also fall back to the digest.
+    let checked_symbol_body = !locus.body_hash.is_empty();
     if !checked_symbol_body
         && !locus.file_digest.is_empty()
         && !digest_matches(&locus.file_digest, live_digest)
@@ -311,14 +318,40 @@ fn classify_match(
     hint
 }
 
-fn unique_rename<'a>(same_path: &[&'a LiveSymbol], locus: &LocusRef) -> Option<&'a LiveSymbol> {
+fn body_hash_matches(locus: &LocusRef, current: &LiveSymbol, project: &str) -> bool {
+    if locus.body_hash == current.body_hash {
+        return true;
+    }
+    if crate::lang::is_versioned_body_hash(&locus.body_hash) {
+        return false;
+    }
+    live_legacy_hash(current, project).is_some_and(|legacy| legacy == locus.body_hash)
+}
+
+fn live_legacy_hash(current: &LiveSymbol, project: &str) -> Option<String> {
+    // The live index stores the versioned hash. Recompute the legacy digest
+    // from the current file so older memory_locus rows stay comparable.
+    let path = Path::new(project).join(&current.path);
+    let src = std::fs::read_to_string(&path).ok()?;
+    let hashes = crate::parse::legacy_body_hashes(Path::new(&current.path), &src).ok()?;
+    hashes.into_iter().find_map(|(name, qualified, hash)| {
+        (name == current.name || qualified == current.qualified || name == current.qualified)
+            .then_some(hash)
+    })
+}
+
+fn unique_rename<'a>(
+    same_path: &[&'a LiveSymbol],
+    locus: &LocusRef,
+    project: &str,
+) -> Option<&'a LiveSymbol> {
     if locus.body_hash.is_empty() {
         return None;
     }
     let matches: Vec<_> = same_path
         .iter()
         .copied()
-        .filter(|s| s.body_hash == locus.body_hash && !names_match(s, locus))
+        .filter(|s| body_hash_matches(locus, s, project) && !names_match(s, locus))
         .collect();
     if matches.len() == 1 {
         Some(matches[0])
@@ -327,12 +360,16 @@ fn unique_rename<'a>(same_path: &[&'a LiveSymbol], locus: &LocusRef) -> Option<&
     }
 }
 
-fn unique_move<'a>(symbols: &'a [LiveSymbol], locus: &LocusRef) -> Option<&'a LiveSymbol> {
+fn unique_move<'a>(
+    symbols: &'a [LiveSymbol],
+    locus: &LocusRef,
+    project: &str,
+) -> Option<&'a LiveSymbol> {
     let matches: Vec<_> = symbols
         .iter()
         .filter(|s| {
             s.path != locus.path
-                && ((!locus.body_hash.is_empty() && s.body_hash == locus.body_hash)
+                && ((!locus.body_hash.is_empty() && body_hash_matches(locus, s, project))
                     || (!locus.stable_id.is_empty() && s.stable_id == locus.stable_id)
                     || (locus.body_hash.is_empty()
                         && names_match(s, locus)
@@ -353,10 +390,11 @@ fn unique_move<'a>(symbols: &'a [LiveSymbol], locus: &LocusRef) -> Option<&'a Li
 fn find_moved_or_renamed<'a>(
     symbols: &'a [LiveSymbol],
     locus: &LocusRef,
+    project: &str,
 ) -> Option<&'a LiveSymbol> {
-    unique_move(symbols, locus).or_else(|| {
+    unique_move(symbols, locus, project).or_else(|| {
         let same_path: Vec<_> = symbols.iter().filter(|s| s.path == locus.path).collect();
-        unique_rename(&same_path, locus)
+        unique_rename(&same_path, locus, project)
     })
 }
 

@@ -291,23 +291,8 @@ pub fn ranking_signals(
     ))
 }
 
-fn default_drift(db: &Connection, memory_id: i64) -> Result<String> {
-    let anchored: bool = db
-        .prepare(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_locus')",
-        )?
-        .query_row([], |row| row.get(0))?;
-    if !anchored {
-        return Ok("unchecked".into());
-    }
-    let has_locus: bool = db
-        .prepare("SELECT EXISTS(SELECT 1 FROM memory_locus WHERE memory_id=?)")?
-        .query_row([memory_id], |row| row.get(0))?;
-    Ok(if has_locus {
-        "current".into()
-    } else {
-        "unchecked".into()
-    })
+fn default_drift(_db: &Connection, _memory_id: i64) -> Result<String> {
+    Ok("unchecked".into())
 }
 
 /// Lifecycle explanation for a confirmed memory, including demotion reasons.

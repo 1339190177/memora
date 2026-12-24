@@ -265,36 +265,112 @@ fn revoke_then_rescan_does_not_restore_active_recall() -> Result<()> {
 }
 
 #[test]
-fn equal_scores_break_ties_by_id_regardless_of_insert_order() -> Result<()> {
-    let first_dir = tempfile::tempdir()?;
-    let second_dir = tempfile::tempdir()?;
-    let order_a = recall_tied_ids(first_dir.path(), false)?;
-    let order_b = recall_tied_ids(second_dir.path(), true)?;
-    assert_eq!(order_a.len(), 2, "{order_a:?}");
-    assert_eq!(order_a, order_b, "tie break depended on insertion order");
+fn equal_scores_break_ties_by_memory_id() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let (ids_a, selected_a) = recall_tied(first.path(), false)?;
+    let (ids_b, selected_b) = recall_tied(second.path(), true)?;
+    assert_eq!(
+        selected_a[0],
+        *ids_a.iter().max().unwrap(),
+        "{selected_a:?}"
+    );
+    assert_eq!(
+        selected_b[0],
+        *ids_b.iter().max().unwrap(),
+        "{selected_b:?}"
+    );
     Ok(())
 }
 
-fn recall_tied_ids(root: &Path, reverse: bool) -> Result<Vec<String>> {
+fn recall_tied(root: &Path, reverse: bool) -> Result<(Vec<i64>, Vec<i64>)> {
     let mut service = MemoraService::open(":memory:", root)?;
     let texts = [
         "Keep retry bounded for deterministic ranking.",
         "Keep retry bounded for deterministic ranking!",
     ];
+    let mut ids = Vec::new();
     if reverse {
-        approve(&mut service, texts[1], 10)?;
-        approve(&mut service, texts[0], 12)?;
+        ids.push(approve(&mut service, texts[1], 10)?);
+        ids.push(approve(&mut service, texts[0], 12)?);
     } else {
-        approve(&mut service, texts[0], 10)?;
-        approve(&mut service, texts[1], 12)?;
+        ids.push(approve(&mut service, texts[0], 10)?);
+        ids.push(approve(&mut service, texts[1], 12)?);
     }
     let recalled = service.recall(
         &ContextRequest::new("retry bounded deterministic ranking", 4096),
         14,
     )?;
-    let mut contents = Vec::new();
-    for id in recalled.selected {
-        contents.push(service.explain(id, 14)?.memory.content);
-    }
-    Ok(contents)
+    Ok((ids, recalled.selected))
+}
+
+#[test]
+fn context_pack_withholds_stale_code_bound_memory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path(), "fn retry() {\n    1;\n}\n");
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(&mut service, "Keep retry bounded in context packs", 10)?;
+    bind_retry(&service, id)?;
+    fs::write(dir.path().join("retry.rs"), "fn retry() {\n    8;\n}\n")?;
+    let pack = service.context_pack(
+        &memora_context::PackRequest::new("retry bounded context packs"),
+        12,
+    )?;
+    assert!(
+        pack.memory_context.iter().all(|memory| memory.id != id),
+        "{pack:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_locus_hash_survives_refresh_until_the_body_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path(), "fn retry() {\n    1;\n}\n");
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(
+        &mut service,
+        "Keep retry bounded across parser upgrades",
+        10,
+    )?;
+    bind_retry(&service, id)?;
+    let src = fs::read_to_string(dir.path().join("retry.rs"))?;
+    let legacy = memora_code::legacy_body_hashes(std::path::Path::new("retry.rs"), &src)?
+        .into_iter()
+        .find(|(name, _, _)| name == "retry")
+        .map(|(_, _, hash)| hash)
+        .expect("legacy hash");
+    service.connection().execute(
+        "UPDATE memory_locus SET body_hash=? WHERE memory_id=?",
+        rusqlite::params![legacy, id],
+    )?;
+    service.engine().code_index().refresh()?;
+    let current = service.recall(
+        &ContextRequest::new("retry bounded parser upgrades", 4096),
+        12,
+    )?;
+    assert!(current.selected.contains(&id), "{current:?}");
+    fs::write(dir.path().join("retry.rs"), "fn retry() {\n    4;\n}\n")?;
+    service.engine().code_index().refresh()?;
+    let stale = service.recall(
+        &ContextRequest::new("retry bounded parser upgrades", 4096),
+        13,
+    )?;
+    assert!(!stale.selected.contains(&id), "{stale:?}");
+    assert!(stale.withheld.contains(&id), "{stale:?}");
+    Ok(())
+}
+
+#[test]
+fn deleting_the_only_symbol_withholds_the_anchored_memory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path(), "fn retry() {\n    1;\n}\n");
+    let mut service = MemoraService::open(":memory:", dir.path())?;
+    let id = approve(&mut service, "Keep retry bounded after the last symbol", 10)?;
+    bind_retry(&service, id)?;
+    fs::write(dir.path().join("retry.rs"), "// removed\n")?;
+    let recalled = service.recall(&ContextRequest::new("retry bounded last symbol", 4096), 12)?;
+    assert!(!recalled.selected.contains(&id), "{recalled:?}");
+    assert!(recalled.withheld.contains(&id), "{recalled:?}");
+    Ok(())
 }

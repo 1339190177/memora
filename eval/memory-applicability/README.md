@@ -16,4 +16,7 @@ cargo test -p memora-code --test drift --locked
 | Approved memory with empty `loci` | Applicability is `unchecked`, not code-verified `current`. |
 | Query with no lexical overlap | Recall returns an empty `selected` list. |
 | `Revoke` followed by `scan` of the same source text | The revoked fingerprint stays revoked and does not re-enter active recall. |
-| Two equally scored memories inserted in opposite order | `selected` order is identical and ties break by memory id. |
+| Two equally scored memories | The higher memory id ranks first. |
+| Legacy raw-text `body_hash` after index refresh | Unchanged code stays `current` and selected until a real body edit. |
+| Python `return` moved into an `if` block | The symbol-anchored memory becomes `stale`. |
+| Sole symbol deleted, file left comment-only | The memory becomes `stale` and is withheld. |

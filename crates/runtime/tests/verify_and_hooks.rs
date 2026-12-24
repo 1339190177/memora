@@ -40,7 +40,44 @@ fn verify_covers_four_states_integrity_and_audit() -> Result<()> {
             .all(|reason| !reason.contains('/')),
         "{redacted:?}"
     );
+    assert!(
+        redacted.memories.iter().all(|memory| {
+            memory.applicability.as_ref().is_none_or(|item| {
+                item.checked.iter().all(|locus| !locus.path.contains('/'))
+                    && item.unchecked.iter().all(|reason| !reason.contains('/'))
+                    && item.stale.iter().all(|reason| !reason.contains('/'))
+            })
+        }),
+        "{redacted:?}"
+    );
     assert!(report.verified >= 1, "{report:?}");
+    let anchored = service.propose(
+        "local",
+        proposal(Kind::Decision, "src/lib.rs keeps retry_payment bounded"),
+        5,
+    )?;
+    service.review(anchored, Review::Approve, "local", 5)?;
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(root.join("src/lib.rs"), "fn retry_payment() {}\n")?;
+    service.bind_locus(
+        anchored,
+        &memora_memory::CodeLocus {
+            path: "src/lib.rs".into(),
+            symbol_name: "retry_payment".into(),
+            ..Default::default()
+        },
+    )?;
+    let redacted_paths = service.verify_redacted("mcp", 5)?;
+    assert!(
+        redacted_paths.memories.iter().all(|memory| {
+            memory.applicability.as_ref().is_none_or(|item| {
+                item.checked
+                    .iter()
+                    .all(|locus| !locus.path.contains('/') && !locus.path.contains('\\'))
+            })
+        }),
+        "{redacted_paths:?}"
+    );
     assert!(report.integrity.ok, "{:?}", report.integrity);
     let audit = service.explain(proposal_id, 5)?.audit;
     assert!(

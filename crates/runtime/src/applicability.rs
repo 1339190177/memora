@@ -13,6 +13,7 @@ pub fn evaluate(service: &MemoraService, id: i64, now: i64) -> Result<MemoryAppl
     }
     let mut checked = Vec::new();
     let mut unchecked = Vec::new();
+    let mut stale = Vec::new();
     let mut saw_stale = false;
     let mut saw_uncertain = false;
     let mut saw_current = false;
@@ -35,7 +36,7 @@ pub fn evaluate(service: &MemoraService, id: i64, now: i64) -> Result<MemoryAppl
             }
             other => {
                 saw_stale = true;
-                unchecked.push(format!(
+                stale.push(format!(
                     "{} is {other}",
                     locus_label(&locus.path, &locus.symbol_name)
                 ));
@@ -70,7 +71,31 @@ pub fn evaluate(service: &MemoraService, id: i64, now: i64) -> Result<MemoryAppl
         reason,
         checked,
         unchecked,
+        stale,
     })
+}
+
+#[cfg(feature = "workbench")]
+pub fn stale_ids_at(db: &rusqlite::Connection, project: &str, ids: &[i64]) -> Result<Vec<i64>> {
+    let mut stale = Vec::new();
+    for id in ids {
+        let loci = load_loci(db, *id)?;
+        if loci.is_empty() {
+            continue;
+        }
+        let mut saw_stale = false;
+        for locus in loci {
+            let hint = crate::drift::detect_locus_at(db, project, &locus)?;
+            if !matches!(hint.kind.as_str(), "current" | "unverifiable") {
+                saw_stale = true;
+                break;
+            }
+        }
+        if saw_stale {
+            stale.push(*id);
+        }
+    }
+    Ok(stale)
 }
 
 pub fn stale_ids(service: &MemoraService, ids: &[i64], now: i64) -> Result<Vec<i64>> {
@@ -91,6 +116,33 @@ fn review_state_name(state: State) -> String {
         .ok()
         .and_then(|value| value.as_str().map(ToOwned::to_owned))
         .unwrap_or_else(|| format!("{state:?}").to_ascii_lowercase())
+}
+
+#[cfg(feature = "workbench")]
+fn load_loci(db: &rusqlite::Connection, memory_id: i64) -> Result<Vec<memora_memory::CodeLocus>> {
+    let exists: bool = db
+        .prepare(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_locus')",
+        )?
+        .query_row([], |row| row.get(0))?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let mut stmt = db.prepare(
+        "SELECT path,stable_id,symbol_name,body_hash,file_digest,signature
+         FROM memory_locus WHERE memory_id=? ORDER BY path,stable_id,symbol_name",
+    )?;
+    let rows = stmt.query_map([memory_id], |r| {
+        Ok(memora_memory::CodeLocus {
+            path: r.get(0)?,
+            stable_id: r.get(1)?,
+            symbol_name: r.get(2)?,
+            body_hash: r.get(3)?,
+            file_digest: r.get(4)?,
+            signature: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn locus_label(path: &str, symbol: &str) -> String {

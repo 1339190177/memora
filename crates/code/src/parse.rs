@@ -984,6 +984,53 @@ fn fingerprint(node: Node, src: &str, name: &str) -> (String, String) {
     )
 }
 
+pub fn legacy_body_hash(node: Node, src: &str, name: &str) -> String {
+    let name_node = node.child_by_field_name("name").or_else(|| {
+        (node.kind() == "field_definition")
+            .then(|| node.child_by_field_name("property"))
+            .flatten()
+    });
+    lang::legacy_raw_body_hash(node, src, name, name_node)
+}
+
+/// Recompute pre-`ast1` body hashes for symbols in `src`. Used when a stored
+/// memory locus still carries a legacy raw-text digest.
+pub fn legacy_body_hashes(path: &Path, src: &str) -> Result<Vec<(String, String, String)>> {
+    let (symbols, _, _) = extract_path(path, src)?;
+    let language = grammar(path).context("unsupported tracked source")?;
+    let mut parser = Parser::new();
+    parser.set_language(&language)?;
+    let tree = parser.parse(src, None).context("parse failed")?;
+    let mut out = Vec::new();
+    for symbol in symbols {
+        if let Some(node) = node_covering(tree.root_node(), symbol.start, symbol.end) {
+            out.push((
+                symbol.name.clone(),
+                symbol.qualified.clone(),
+                legacy_body_hash(node, src, &symbol.name),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn node_covering(root: Node, start_line: usize, end_line: usize) -> Option<Node> {
+    let mut best = None;
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let start = node.start_position().row + 1;
+        let end = node.end_position().row + 1;
+        if start == start_line && end == end_line {
+            best = Some(node);
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    best
+}
+
 fn body_node(node: Node) -> Option<Node> {
     if let Some(body) = node.child_by_field_name("body") {
         return Some(body);

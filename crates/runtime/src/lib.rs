@@ -412,6 +412,17 @@ impl MemoraService {
     pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
         lifecycle::refresh(&self.store, now)?;
         let mut pack = self.engine().context_pack(request, now)?;
+        let stale = applicability::stale_ids(
+            self,
+            &pack
+                .memory_context
+                .iter()
+                .map(|memory| memory.id)
+                .collect::<Vec<_>>(),
+            now,
+        )?;
+        pack.memory_context
+            .retain(|memory| !stale.contains(&memory.id));
         self.attach_pack_drift(&mut pack, now)?;
         rebudget_pack(&mut pack)?;
         let head = hook::head_commit(self.project());
@@ -481,6 +492,24 @@ impl MemoraService {
                 .iter()
                 .map(|reason| redact_reason(reason))
                 .collect();
+            if let Some(applicability) = &mut memory.applicability {
+                applicability.reason = redact_reason(&applicability.reason);
+                applicability.unchecked = applicability
+                    .unchecked
+                    .iter()
+                    .map(|reason| redact_reason(reason))
+                    .collect();
+                applicability.stale = applicability
+                    .stale
+                    .iter()
+                    .map(|reason| redact_reason(reason))
+                    .collect();
+                for locus in &mut applicability.checked {
+                    if locus.path.contains('/') || locus.path.contains('\\') {
+                        locus.path = "redacted".into();
+                    }
+                }
+            }
         }
         Ok(report)
     }

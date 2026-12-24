@@ -498,6 +498,8 @@ pub fn docs_before<'a>(node: Node, src: &'a str) -> &'a str {
     src[start.start_byte()..node.start_byte()].trim()
 }
 
+pub const BODY_HASH_PREFIX: &str = "ast1:";
+
 pub fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (String, String) {
     let signature = declaration(node, src);
     (
@@ -510,12 +512,56 @@ pub fn fingerprint(node: Node, name_node: Node, src: &str, name: &str) -> (Strin
 /// String and character literals keep their original contents so a real body
 /// edit still changes the digest. The declaration name and recursive call
 /// targets are masked so a rename with the same body stays comparable.
+/// Block nodes emit structural markers so Python indentation changes alter
+/// the digest. The `ast1:` prefix versions this format against legacy raw-text
+/// hashes stored in older databases.
 pub fn symbol_body_hash(node: Node, src: &str, name: &str, name_node: Option<Node>) -> String {
     let mut tokens = Vec::new();
-    collect_body_tokens(node, src, name, name_node, &mut tokens);
-    blake3::hash(tokens.join(" ").as_bytes())
-        .to_hex()
-        .to_string()
+    collect_body_tokens(node, src, name, name_node, None, &mut tokens);
+    format!(
+        "{BODY_HASH_PREFIX}{}",
+        blake3::hash(tokens.join(" ").as_bytes()).to_hex()
+    )
+}
+
+/// Pre-`ast1` raw-text body hash used by databases written before the
+/// normalized AST digest. Drift detection recomputes this when a stored
+/// anchor lacks the new prefix.
+pub fn legacy_raw_body_hash(node: Node, src: &str, name: &str, name_node: Option<Node>) -> String {
+    let start = node.start_byte();
+    let mut ranges = Vec::new();
+    if let Some(declared) = name_node
+        && text(declared, src) == name
+    {
+        ranges.push((declared.start_byte(), declared.end_byte()));
+    }
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if let Some(target) = call_target_ident(current)
+            && text(target, src) == name
+        {
+            ranges.push((target.start_byte(), target.end_byte()));
+        }
+        let mut cursor = current.walk();
+        for child in current.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    let mut masked = text(node, src).to_owned();
+    for (from, to) in ranges.into_iter().rev() {
+        let rel_from = from.saturating_sub(start);
+        let rel_to = to.saturating_sub(start);
+        if rel_to <= masked.len() && masked.get(rel_from..rel_to) == Some(name) {
+            masked.replace_range(rel_from..rel_to, "\u{1e}");
+        }
+    }
+    blake3::hash(masked.as_bytes()).to_hex().to_string()
+}
+
+pub fn is_versioned_body_hash(hash: &str) -> bool {
+    hash.starts_with(BODY_HASH_PREFIX)
 }
 
 fn is_comment_kind(kind: &str) -> bool {
@@ -544,11 +590,28 @@ fn is_literal_kind(kind: &str) -> bool {
         )
 }
 
+fn is_block_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "block"
+            | "suite"
+            | "compound_statement"
+            | "statement_block"
+            | "declaration_list"
+            | "class_body"
+            | "enum_body"
+            | "interface_body"
+            | "function_body"
+            | "block_statement"
+    )
+}
+
 fn collect_body_tokens(
     node: Node,
     src: &str,
     name: &str,
     name_node: Option<Node>,
+    mask_target: Option<Node>,
     out: &mut Vec<String>,
 ) {
     if is_comment_kind(node.kind()) {
@@ -568,29 +631,31 @@ fn collect_body_tokens(
         }
         let mask_decl =
             name_node.is_some_and(|declared| declared.id() == node.id()) && token == name;
-        if mask_decl {
+        let mask_call = mask_target.is_some_and(|target| target.id() == node.id()) && token == name;
+        if mask_decl || mask_call {
             out.push("\u{1e}".into());
         } else {
             out.push(token.to_owned());
         }
         return;
     }
-    if let Some(target) = call_target_ident(node)
+    let next_mask = if let Some(target) = call_target_ident(node)
         && text(target, src) == name
     {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.id() == target.id() {
-                out.push("\u{1e}".into());
-            } else {
-                collect_body_tokens(child, src, name, name_node, out);
-            }
-        }
-        return;
+        Some(target)
+    } else {
+        mask_target
+    };
+    let block = is_block_kind(node.kind());
+    if block {
+        out.push("{".into());
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_body_tokens(child, src, name, name_node, out);
+        collect_body_tokens(child, src, name, name_node, next_mask, out);
+    }
+    if block {
+        out.push("}".into());
     }
 }
 

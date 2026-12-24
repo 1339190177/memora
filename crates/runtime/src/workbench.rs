@@ -490,7 +490,18 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
             ensure!(budget <= 32768, "budget exceeds MCP limit");
             let request = ContextRequest::new(task, budget);
             crate::lifecycle::refresh(store, now)?;
-            let inspection = ContextEngine::for_store(store).simulate(&request, &trial, now)?;
+            let engine = ContextEngine::for_store(store);
+            let ranked = engine.inspect(&request, now)?;
+            let stale = crate::applicability::stale_ids_at(
+                store.connection(),
+                store.project(),
+                &ranked
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.id)
+                    .collect::<Vec<_>>(),
+            )?;
+            let inspection = engine.simulate_excluding(&request, &trial, now, &stale)?;
             use memora_context::RetrievalMode;
             let metric = match inspection.actual.mode {
                 RetrievalMode::Lexical => "词项检索",
@@ -1008,9 +1019,9 @@ mod tests {
             )?
         );
         assert_eq!(result["actual"]["selected"], json!([ids[0]]));
-        assert_eq!(result["preview"]["selected"], json!([ids[0], ids[1]]));
+        assert_eq!(result["preview"]["selected"], json!([ids[1], ids[0]]));
         let small = handle(&mut db, experiment(1), 3)?;
-        assert_eq!(small["preview"]["over_budget"], json!([ids[0], ids[1]]));
+        assert_eq!(small["preview"]["over_budget"], json!([ids[1], ids[0]]));
         assert_eq!(db.explain(ids[1], 3)?.memory.state, State::Pending);
         Ok(())
     }
