@@ -18,8 +18,9 @@ pub use memora_model::{
 /// Memory rows are keyed by the full embedding space, not just the backend
 /// family: swapping GGUF weights on the same port (or verified/unverified
 /// flipping) must not mix vector spaces, matching the code-side namespace
-/// isolation. Rows written under the old family-only key simply stop
-/// matching and are rebuilt on the next explicit embed.
+/// isolation. Rows written under the old family-only key (`llama.cpp` /
+/// `onnxruntime`) simply stop matching and are rebuilt on the next explicit
+/// embed.
 pub fn space_backend_key(space: &EmbeddingSpace) -> String {
     let weights: String = space.weights[..8]
         .iter()

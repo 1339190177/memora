@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { chmodSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -571,3 +572,81 @@ test("token rotation removes the previous plaintext snapshot", async (t) => {
   t.after(() => second.close())
   assert.equal(readdirSync(cacheDir).length, 1)
 })
+
+function snapshotDigest(value) {
+  return createHash("sha256").update(value).digest("hex")
+}
+
+function legacySnapshotName(root, alias, repository, cacheKey) {
+  return snapshotDigest(JSON.stringify([root, alias, repository, cacheKey])) + ".json"
+}
+
+test("upgrade refresh and revocation remove legacy plaintext snapshots", async (t) => {
+  const { root } = fixture(t)
+  const cacheDir = mkdtempSync(join(tmpdir(), "memora legacy "))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const realRoot = realpathSync(root)
+  const cacheKey = "account:a"
+  const legacy = legacySnapshotName(realRoot, "feed", undefined, cacheKey)
+  writeFileSync(join(cacheDir, legacy), JSON.stringify({ leftover: true }))
+  const first = await WorkspaceContext.open({
+    root, cacheDir, sources: { feed: cachedFeed({ cacheKey }) },
+  })
+  await first.close()
+  assert.equal(readdirSync(cacheDir).includes(legacy), false)
+  assert.equal(readdirSync(cacheDir).length, 1)
+
+  let allowed = true
+  const feed = cachedFeed({
+    cacheKey,
+    authorize: async () => allowed,
+  })
+  const ctx = await WorkspaceContext.open({ root, cacheDir, sources: { feed } })
+  t.after(() => ctx.close())
+  writeFileSync(join(cacheDir, legacy), JSON.stringify({ leftover: true }))
+  const hit = (await ctx.search({ query: "refundFee", sources: ["feed"] })).hits[0]
+  allowed = false
+  await assert.rejects(ctx.read(hit), { code: "ACCESS_DENIED" })
+  assert.equal(readdirSync(cacheDir).includes(legacy), false)
+  assert.deepEqual(readdirSync(cacheDir), [])
+})
+
+test("sibling cleanup keeps in-flight snapshot temp files", async (t) => {
+  const { root } = fixture(t)
+  const cacheDir = mkdtempSync(join(tmpdir(), "memora inflight "))
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const first = await WorkspaceContext.open({
+    root, cacheDir, sources: { feed: cachedFeed() },
+  })
+  await first.close()
+  const [snapshot] = readdirSync(cacheDir)
+  const inflight = snapshot + "." + randomUUID()
+  writeFileSync(join(cacheDir, inflight), "partial")
+  const second = await WorkspaceContext.open({
+    root, cacheDir, sources: { feed: cachedFeed() },
+  })
+  t.after(() => second.close())
+  const files = readdirSync(cacheDir)
+  assert.equal(files.includes(snapshot), true)
+  assert.equal(files.includes(inflight), true)
+})
+
+test("cache listing failures other than ENOENT are propagated", async (t) => {
+  if (process.platform === "win32") return
+  const { root } = fixture(t)
+  const cacheDir = mkdtempSync(join(tmpdir(), "memora listing "))
+  t.after(() => {
+    chmodSync(cacheDir, 0o700)
+    rmSync(cacheDir, { recursive: true, force: true })
+  })
+  let allowed = true
+  const feed = cachedFeed({ authorize: async () => allowed })
+  const ctx = await WorkspaceContext.open({ root, cacheDir, sources: { feed } })
+  t.after(() => ctx.close())
+  const hit = (await ctx.search({ query: "refundFee", sources: ["feed"] })).hits[0]
+  assert.equal(readdirSync(cacheDir).length, 1)
+  chmodSync(cacheDir, 0o300)
+  allowed = false
+  await assert.rejects(ctx.read(hit), { code: "EACCES" })
+})
+

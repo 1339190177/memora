@@ -316,10 +316,21 @@ impl TaskContext {
         reserved: usize,
         use_scope: bool,
     ) -> Result<Range<usize>> {
-        // Reserved evidence may already fill the budget; degrade to a
+        // Reserved evidence may already fill the token budget; degrade to a
         // zero token allowance for function prioritisation instead of
-        // failing the whole task response.
-        let remaining = self.remaining()?.unwrap_or(0);
+        // failing the whole task response. An oversized byte envelope is
+        // still an error: remaining() is also None when used_bytes exceeds
+        // limit_bytes, and subtracting those values would underflow.
+        let remaining = match self.remaining()? {
+            Some(tokens) => tokens,
+            None => {
+                ensure!(
+                    self.used_bytes <= self.limit_bytes,
+                    "task context exceeds budget"
+                );
+                0
+            }
+        };
         let tokens = self.limit_tokens.map(|_| remaining);
         let charge = |block| {
             let mut cost = (0, 0);
@@ -330,7 +341,7 @@ impl TaskContext {
             }
             Ok(cost)
         };
-        let bytes = self.limit_bytes - self.used_bytes;
+        let bytes = self.limit_bytes.saturating_sub(self.used_bytes);
         if use_scope {
             plan.prioritize_scoped_functions(bytes, tokens, charge)?;
         } else {

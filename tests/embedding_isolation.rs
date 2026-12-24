@@ -150,6 +150,18 @@ fn namespace(db: &rusqlite::Connection, project: &str) -> Result<Vec<u8>> {
     )?)
 }
 
+fn space_key(port: u16) -> Result<String> {
+    Ok(embedding::space_backend_key(
+        &model::resolve_embedding_space(&model::client(2), port)?,
+    ))
+}
+
+fn unit(first: f32) -> Result<embedding::Unit> {
+    let mut values = vec![0.; embedding::DIM];
+    values[0] = first;
+    embedding::Unit::new(values)
+}
+
 #[test]
 fn same_alias_different_backend_uses_a_different_namespace() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -286,18 +298,12 @@ fn memory_embeddings_do_not_cross_backends_and_switch_back_reuses_rows() -> Resu
     store.review(id, memora::Review::Approve, "test", 2)?;
     let llama = llama_server();
     let onnx = onnx_server();
-    let mut llama_vec = vec![0.; embedding::DIM];
-    llama_vec[0] = 1.;
-    let llama_unit = embedding::Unit::new(llama_vec)?;
+    let llama_key = space_key(llama)?;
+    let onnx_key = space_key(onnx)?;
+    assert_ne!(llama_key, onnx_key);
     store.connection().execute(
         "INSERT INTO embedding(memory_id,model,backend,digest,vector) VALUES(?,?,?,?,?)",
-        params![
-            id,
-            embedding::MODEL,
-            embedding::LEGACY_LLAMA_BACKEND,
-            "digest",
-            llama_unit.bytes()
-        ],
+        params![id, embedding::MODEL, llama_key, "digest", unit(1.)?.bytes()],
     )?;
     let mut settings = model::Settings {
         embedding: onnx,
@@ -307,17 +313,9 @@ fn memory_embeddings_do_not_cross_backends_and_switch_back_reuses_rows() -> Resu
     let onnx_matches =
         embedding::matches(store.connection(), store.project(), "backend", 3, false)?;
     assert!(onnx_matches.scores.is_empty());
-    let mut onnx_vec = vec![0.; embedding::DIM];
-    onnx_vec[0] = -1.;
     store.connection().execute(
         "INSERT INTO embedding(memory_id,model,backend,digest,vector) VALUES(?,?,?,?,?)",
-        params![
-            id,
-            embedding::MODEL,
-            model::ONNX_BACKEND,
-            "digest",
-            embedding::Unit::new(onnx_vec)?.bytes()
-        ],
+        params![id, embedding::MODEL, onnx_key, "digest", unit(-1.)?.bytes()],
     )?;
     let onnx_matches =
         embedding::matches(store.connection(), store.project(), "backend", 3, false)?;
@@ -327,6 +325,91 @@ fn memory_embeddings_do_not_cross_backends_and_switch_back_reuses_rows() -> Resu
     let llama_matches =
         embedding::matches(store.connection(), store.project(), "backend", 3, false)?;
     assert_eq!(llama_matches.scores[&id], 1.);
+    Ok(())
+}
+
+#[test]
+fn legacy_family_key_rows_do_not_match_the_current_embedding_space() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let mut store = memora::MemoryStore::open(":memory:", &root)?;
+    let id = store.propose(
+        "test",
+        memora::Proposal {
+            kind: memora::Kind::Episodic,
+            content: "legacy family keys stay unread until re-embed".into(),
+            topic: None,
+            replaces: None,
+            valid_until: None,
+        },
+        1,
+    )?;
+    store.review(id, memora::Review::Approve, "test", 2)?;
+    let llama = llama_server();
+    store.connection().execute(
+        "INSERT INTO embedding(memory_id,model,backend,digest,vector) VALUES(?,?,?,?,?)",
+        params![
+            id,
+            embedding::MODEL,
+            embedding::LEGACY_LLAMA_BACKEND,
+            "digest",
+            unit(1.)?.bytes()
+        ],
+    )?;
+    let settings = model::Settings {
+        embedding: llama,
+        ..model::Settings::default()
+    };
+    settings.save(store.connection())?;
+    let matches = embedding::matches(store.connection(), store.project(), "backend", 3, false)?;
+    assert!(matches.scores.is_empty());
+    Ok(())
+}
+
+#[test]
+fn distinct_embedding_spaces_do_not_share_memory_rows() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let mut store = memora::MemoryStore::open(":memory:", &root)?;
+    let id = store.propose(
+        "test",
+        memora::Proposal {
+            kind: memora::Kind::Episodic,
+            content: "space keys isolate unverified llama weights".into(),
+            topic: None,
+            replaces: None,
+            valid_until: None,
+        },
+        1,
+    )?;
+    store.review(id, memora::Review::Approve, "test", 2)?;
+    let llama = llama_server();
+    let live = space_key(llama)?;
+    let other = embedding::space_backend_key(&model::EmbeddingSpace {
+        backend: model::BackendIdentity {
+            token: model::UNVERIFIED_LLAMA_BACKEND.into(),
+        },
+        weights: [9; 32],
+        legacy_llama: false,
+    });
+    assert_ne!(live, other);
+    store.connection().execute(
+        "INSERT INTO embedding(memory_id,model,backend,digest,vector) VALUES(?,?,?,?,?)",
+        params![id, embedding::MODEL, other, "digest", unit(1.)?.bytes()],
+    )?;
+    let settings = model::Settings {
+        embedding: llama,
+        ..model::Settings::default()
+    };
+    settings.save(store.connection())?;
+    let matches = embedding::matches(store.connection(), store.project(), "backend", 3, false)?;
+    assert!(matches.scores.is_empty());
+    store.connection().execute(
+        "INSERT INTO embedding(memory_id,model,backend,digest,vector) VALUES(?,?,?,?,?)",
+        params![id, embedding::MODEL, live, "digest", unit(1.)?.bytes()],
+    )?;
+    let matches = embedding::matches(store.connection(), store.project(), "backend", 3, false)?;
+    assert_eq!(matches.scores[&id], 1.);
     Ok(())
 }
 

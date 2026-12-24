@@ -1847,3 +1847,33 @@ fn task_pairs_a_go_package_call_but_does_not_expand_a_shadowed_call() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn oversized_workspace_envelope_returns_budget_error() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    fixture(&root)?;
+    let db = MemoraService::open(root.join("index.sqlite"), &root)?;
+    let mut nav = NavigationSession::default();
+    let err = db
+        .task_context(
+            TaskRequest {
+                query: "retry_payment",
+                intent: "what",
+                budget: 1024,
+                sessions: false,
+                semantic: false,
+                workspace: &"w".repeat(2048),
+            },
+            &mut nav,
+            50,
+        )
+        .expect_err("oversized envelope must fail the byte budget");
+    assert!(
+        err.to_string().contains("task context exceeds budget"),
+        "{err}"
+    );
+    let pack = task(&db, &mut nav, "retry_payment", 1024, false)?;
+    assert!(pack.used_bytes <= 1024);
+    Ok(())
+}

@@ -215,12 +215,15 @@ fn looks_like_llama_props(props: &Props) -> bool {
 fn unknown_token(catalog: &CatalogBody, props: Option<&Props>) -> String {
     let mut hash = blake3::Hasher::new();
     hash.update(b"memora-external-embedding-v1:");
-    // Canonicalise before hashing: catalog order or casing changes on the
-    // same server must not mint a new identity (and force a full re-embed).
+    // Canonicalise catalog order before hashing so a reshuffled listing on
+    // the same server does not mint a new identity. Keep original casing:
+    // two external servers can advertise the same model with differently
+    // cased owners and still produce incompatible embeddings, and catalog
+    // text alone is not a verified weight identity.
     let mut models = catalog
         .data
         .iter()
-        .map(|m| (m.owned_by.to_ascii_lowercase(), m.id.to_ascii_lowercase()))
+        .map(|m| (m.owned_by.clone(), m.id.clone()))
         .collect::<Vec<_>>();
     models.sort();
     models.dedup();
@@ -465,6 +468,50 @@ mod tests {
             identify_backend(&client(2), onnx).unwrap().token,
             ONNX_BACKEND
         );
+    }
+
+    #[test]
+    fn unknown_backend_token_is_order_stable_but_keeps_catalog_casing() {
+        let ordered = serve(|path| {
+            match path {
+            "/v1/models" => (
+                200,
+                r#"{"data":[{"id":"embed-a","owned_by":"Provider"},{"id":"embed-b","owned_by":"Provider"}]}"#
+                    .into(),
+            ),
+            _ => (404, "{}".into()),
+        }
+        });
+        let reversed = serve(|path| {
+            match path {
+            "/v1/models" => (
+                200,
+                r#"{"data":[{"id":"embed-b","owned_by":"Provider"},{"id":"embed-a","owned_by":"Provider"}]}"#
+                    .into(),
+            ),
+            _ => (404, "{}".into()),
+        }
+        });
+        let lowered = serve(|path| {
+            match path {
+            "/v1/models" => (
+                200,
+                r#"{"data":[{"id":"embed-a","owned_by":"provider"},{"id":"embed-b","owned_by":"provider"}]}"#
+                    .into(),
+            ),
+            _ => (404, "{}".into()),
+        }
+        });
+        let client = client(2);
+        let ordered_id = identify_backend(&client, ordered).unwrap();
+        let reversed_id = identify_backend(&client, reversed).unwrap();
+        let lowered_id = identify_backend(&client, lowered).unwrap();
+        assert!(ordered_id.token.starts_with("external:"));
+        assert_eq!(ordered_id.token, reversed_id.token);
+        assert_ne!(ordered_id.token, lowered_id.token);
+        let ordered_space = resolve_embedding_space(&client, ordered).unwrap();
+        let lowered_space = resolve_embedding_space(&client, lowered).unwrap();
+        assert_ne!(ordered_space.weights, lowered_space.weights);
     }
 
     #[test]

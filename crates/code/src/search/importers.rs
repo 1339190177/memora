@@ -174,6 +174,11 @@ impl CodeIndex<'_> {
                 if definitions.next()?.is_some() {
                     continue;
                 }
+                // Aliases of one definition share a single link slot so a
+                // wider chunk window cannot crowd out a later distinct import.
+                if links.iter().any(|(seen, _, _)| *seen == def) {
+                    continue;
+                }
                 let related = [local, original].iter().any(|s| {
                     super::terms(s)
                         .split_whitespace()

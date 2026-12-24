@@ -106,12 +106,13 @@ impl TaskPlan {
             .plan
             .items
             .iter()
+            .chain(self.plan.trace_items.iter())
             .map(|e| e.file)
             .collect::<HashSet<_>>()
             .len();
         (
             candidate_files,
-            self.plan.items.len(),
+            self.plan.items.len() + self.plan.trace_items.len(),
             self.files.len(),
             self.order.len(),
         )
@@ -501,6 +502,22 @@ mod tests {
             functions: vec![],
             anchored_call: None,
         };
+        let counts = task.source_counts();
+        assert_eq!(counts.1, 0);
+        task.plan.trace_items.push(Evidence {
+            file: 0,
+            start: 1,
+            end: 2,
+            symbol: "trace".into(),
+            role: Role::Read,
+            origin: Origin::Supplement,
+            confidence: 1.,
+            score: 1.,
+            cost: 1,
+        });
+        let traced = task.source_counts();
+        assert_eq!(traced.0, 1);
+        assert_eq!(traced.1, 1);
         let handle = task.page(0..1)?.entries[0].ranges[0].handle.clone();
         assert_eq!(task.pack_tail(0..1, 8, None)?, 0..1);
         assert_eq!(task.pack_tail(0..1, 32, Some(1))?, 0..1);
