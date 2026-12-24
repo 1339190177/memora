@@ -278,11 +278,33 @@ impl TaskContext {
                 .is_some(),
             "task context exceeds budget"
         );
+        let evidence_before_backfill = self.evidence.len();
         for i in order {
             for item in groups[i].drain(..) {
                 self.backfill(item)?;
             }
         }
+        let selection =
+            if use_scope && std::env::var("MEMORA_EVAL_DIRECT_DEPENDENCY").as_deref() == Ok("1") {
+                let retained = reserved + self.evidence.len() - evidence_before_backfill;
+                let mut checked = false;
+                let plan_lines = plan.lines();
+                let chosen = plan.prefer_direct_dependency(selection, |page, lines| {
+                    checked = true;
+                    Ok(self
+                        .try_source_page(page, plan_lines - lines, retained)?
+                        .is_some())
+                })?;
+                if checked {
+                    ensure!(
+                        self.try_source(plan, chosen.clone(), retained)?.is_some(),
+                        "task context exceeds budget"
+                    );
+                }
+                chosen
+            } else {
+                selection
+            };
         ensure!(self.fits()?, "task context exceeds budget");
         Ok(selection)
     }
@@ -408,14 +430,26 @@ impl TaskContext {
         selection: Range<usize>,
         reserved: usize,
     ) -> Result<Option<usize>> {
+        self.try_source_page(
+            plan.page(selection.clone())?,
+            plan.lines() - selection.len(),
+            reserved,
+        )
+    }
+
+    fn try_source_page(
+        &mut self,
+        page: Compact,
+        omitted_lines: usize,
+        reserved: usize,
+    ) -> Result<Option<usize>> {
         // Measure in final wire order. BPE cost can change at JSON boundaries.
         if self.intent == "what" {
             self.evidence.rotate_right(reserved);
         }
         self.evidence.truncate(reserved);
-        self.omitted_lines = plan.lines() - selection.len();
-        self.evidence
-            .extend(Self::source_records(plan.page(selection)?));
+        self.omitted_lines = omitted_lines;
+        self.evidence.extend(Self::source_records(page));
         if self.intent == "what" {
             self.evidence.rotate_left(reserved);
         }

@@ -6,7 +6,7 @@ pub(super) struct Definition {
     pub(super) file: usize,
     // Call identity uses the full declaration even when the budget
     // selects just a requested branch within it.
-    declaration: (usize, usize),
+    pub(super) declaration: (usize, usize),
     consensus: bool,
     scoped: bool,
     start: usize,
@@ -541,6 +541,7 @@ mod tests {
                 semantic: false,
                 offline: false,
             },
+            direct_calls: None,
             functions: [(4, 6), (1, 3), (2, 3), (7, 9)]
                 .into_iter()
                 .map(|(start, end)| Definition {
