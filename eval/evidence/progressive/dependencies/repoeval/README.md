@@ -148,4 +148,6 @@ To reproduce the holdout, check out HashiCorp HCL at `6b5068090eef06b1f127f61529
 
 [Masked RepoEval completion pilot](completion-pilot.md) compares generation given Memora, Auggie and control evidence.
 
+[CrossCodeEval whole-statement transfer study](crosscodeeval-completion.md) compares Memora, Auggie, usage prioritization, and one-hop retrieval on 16 additional Python repositories.
+
 [Masked RepoEval usage comparison](completion-usage.md) measures generation on 32 statements across eight Python snapshots.
