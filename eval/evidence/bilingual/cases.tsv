@@ -1,0 +1,19 @@
+id	repo	path	symbol	start	end	en	zh
+ps1	pathspec	pathspec/patterns/gitwildmatch.py	pattern_to_regex	46	243	Where are Git wildmatch patterns converted into regular expressions?	Git 通配模式在哪里被转成正则表达式？
+ps2	pathspec	pathspec/gitignore.py	from_lines	74	104	Which constructor builds a Git ignore specification from lines with a default pattern factory?	哪个构造方法能从多行内容生成 Git 忽略规则并使用默认模式工厂？
+ps3	pathspec	pathspec/util.py	normalize_file	414	451	Where are file paths converted to slash-separated paths and stripped of a leading current-directory marker?	在哪里把文件路径改成斜杠分隔并去掉开头的当前目录标记？
+ps4	pathspec	pathspec/pathspec.py	match_tree_entries	322	355	Where can a compiled specification yield matching entries from a directory walk?	编译好的规则在哪里遍历目录并返回匹配的目录项？
+ps5	pathspec	pathspec/pathspec.py	check_file	100	119	Which specification method returns the matched pattern index for a single file?	规则对象的哪个方法返回单个文件匹配到的模式下标？
+ps6	pathspec	pathspec/util.py	_iter_tree_entries_next	226	304	Where does recursive directory traversal detect links looping back to an ancestor?	递归遍历目录时在哪里检测链接回到祖先目录的循环？
+pd1	platformdirs	platformdirs/windows.py	user_data_dir	28	36	Where does Windows choose between roaming and local application data?	Windows 在哪里根据漫游设置选择本地或漫游应用数据目录？
+pd2	platformdirs	platformdirs/unix.py	user_runtime_dir	165	182	How does Unix determine the per-user runtime directory when XDG_RUNTIME_DIR is unset?	Unix 在没有设置 XDG_RUNTIME_DIR 时如何确定用户运行时目录？
+pd3	platformdirs	platformdirs/macos.py	user_cache_dir	65	67	Where is the per-user cache path under Library/Caches computed for macOS?	macOS 在哪里计算 Library/Caches 下的用户缓存路径？
+pd4	platformdirs	platformdirs/windows.py	_pick_get_win_folder	252	265	Where is the Windows backend chosen between the registry, environment and ctypes implementations?	Windows 在哪里从注册表、环境变量和 ctypes 实现中选择目录查询后端？
+pd5	platformdirs	platformdirs/api.py	_optionally_create_directory	90	92	Where does the shared base implementation create a directory when the caller opts in?	共享基类在哪里根据调用者的选项创建目录？
+pd6	platformdirs	platformdirs/__init__.py	_set_platform_dir_class	30	42	Where does the package select the directory implementation for the current operating system?	这个包在哪里根据当前操作系统选择目录实现？
+mi1	more-itertools	more_itertools/recipes.py	unique_everseen	483	525	Where is stable deduplication implemented for an iterable, optionally using a key?	在哪里对可迭代对象去重并保持首次出现的顺序，还能指定键函数？
+mi2	more-itertools	more_itertools/recipes.py	roundrobin	416	431	Which implementation takes one item from each iterator in turn until they all run out?	哪个实现轮流从每个迭代器取一项，直到全部耗尽？
+mi3	more-itertools	more_itertools/more.py	collapse	1223	1280	Where is recursive flattening implemented with an optional maximum nesting depth?	在哪里实现递归展开嵌套序列，并允许限制展开深度？
+mi4	more-itertools	more_itertools/recipes.py	partition	434	459	Which recipe splits one input into two lazy outputs according to a predicate?	哪个方法按谓词把一个输入拆成两个惰性输出？
+mi5	more-itertools	more_itertools/more.py	peek	343	357	Which method of the peekable iterator inspects the next element without consuming it?	peekable 迭代器的哪个方法查看下一项而不消耗它？
+mi6	more-itertools	more_itertools/recipes.py	sliding_window	829	851	Where does the recipe yield consecutive overlapping windows of a fixed width?	哪个方法逐个生成固定宽度且相互重叠的窗口？

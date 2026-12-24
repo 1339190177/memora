@@ -128,7 +128,10 @@ fn fuse(
     // Remove ineligible files before they vote or occupy a page slot.
     if let Some(query) = task {
         translated.hits.retain(|h| {
-            !query.excludes(&h.location.path) && !query.excluded_name(&h.location.name)
+            let path = &h.location.path;
+            !query.excludes(path)
+                && !query.excluded_name(&h.location.name)
+                && !(super::source::test_path(path) && query.source.excluded_test_path(path))
         });
     }
     let pin = task.is_none_or(|query| {
@@ -349,4 +352,35 @@ fn late_replies_keep_the_open_file_while_tasks_can_follow_agreement() {
     assert_eq!(files(&a, &b, true)[0], "one.rs");
     assert_eq!(files(&a, &b, false), ["both.rs", "one.rs", "other.rs"]);
     assert_eq!(files(&a, &b[2..], false)[0], "one.rs");
+}
+
+#[test]
+fn translation_cannot_reintroduce_an_excluded_test_role() -> Result<()> {
+    use super::literal;
+    let root = tempfile::tempdir()?;
+    let branch = |paths: &[&str]| -> Result<Results> {
+        let mut result = literal::search(root.path(), &["unused.rs".into()], "test", 4)?;
+        result.hits = paths
+            .iter()
+            .map(|p| literal::line_hit(p, "test", 1, "text".into()))
+            .collect();
+        Ok(result)
+    };
+    for q in [
+        "Find unit tests but not integration tests",
+        "看单元测试，不看集成测试",
+    ] {
+        let query = super::Query::parse(q);
+        let excluded = "tests/integration.py";
+        let wanted = "tests/unit.py";
+        let page = fuse(
+            branch(&[wanted])?,
+            branch(&[excluded, wanted])?,
+            2,
+            Some(&query),
+        );
+        assert_eq!(page.hits.len(), 1, "{q}");
+        assert_eq!(page.hits[0].location.path, wanted, "{q}");
+    }
+    Ok(())
 }

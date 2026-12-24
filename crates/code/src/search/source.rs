@@ -101,15 +101,9 @@ impl SourcePreference {
                 .any(|role| role.label == "artifact" && role.matches(path))
     }
 
-    /// A test marker and a test path describe the same role. Never
-    /// accumulate separate penalties for these correlated signals.
-    pub(super) fn preferred(&self, path: &str, is_test: bool) -> bool {
-        if self.files.get(path) == Some(&true) {
-            return true;
-        }
-        let directory = |choices: &[&str]| path.split('/').any(|p| choices.contains(&p));
-        let excluded = || {
-            self.excluded_test_terms.iter().any(|modifier| {
+    pub(super) fn excluded_test_path(&self, path: &str) -> bool {
+        self.files.get(path) != Some(&true)
+            && self.excluded_test_terms.iter().any(|modifier| {
                 path.split(|c: char| !c.is_alphanumeric())
                     .filter(|w| !w.is_empty())
                     .any(|w| {
@@ -121,11 +115,19 @@ impl SourcePreference {
                                     .any(|sense| modifier.ends_with(sense)))
                     })
             })
-        };
+    }
+
+    /// A test marker and a test path describe the same role. Never
+    /// accumulate separate penalties for these correlated signals.
+    pub(super) fn preferred(&self, path: &str, is_test: bool) -> bool {
+        if self.files.get(path) == Some(&true) {
+            return true;
+        }
+        let directory = |choices: &[&str]| path.split('/').any(|p| choices.contains(&p));
         !(ROLES
             .iter()
             .any(|role| !self.roles.contains(role.label) && role.matches(path))
-            || (!self.tests || excluded())
+            || (!self.tests || self.excluded_test_path(path))
                 && (is_test
                     || test_path(path)
                     || directory(&["__snapshots__", "fixtures", "testdata"])))
