@@ -8,6 +8,7 @@ pub(super) struct Definition {
     // selects just a requested branch within it.
     declaration: (usize, usize),
     consensus: bool,
+    scoped: bool,
     start: usize,
     end: usize,
 }
@@ -68,6 +69,7 @@ pub(super) fn ranked(
                     file,
                     declaration: (loc.start, loc.end),
                     consensus: false,
+                    scoped: false,
                     start,
                     end,
                 });
@@ -76,6 +78,7 @@ pub(super) fn ranked(
                 file,
                 declaration: (loc.start, loc.end),
                 consensus: index == 0 && consensus,
+                scoped: false,
                 start: loc.start,
                 end: loc.end,
             })
@@ -133,7 +136,45 @@ pub(super) fn ranked(
             ranked[next..=i].rotate_right(1);
         }
     }
+    // A type can win retrieval before any of its methods. Carry that
+    // scope into source packing so sibling implementations from other
+    // types do not claim all the definition slots first.
+    if let Some(first) = scoped_definition(plan, result, &ranked) {
+        ranked[first].scoped = true;
+    }
     ranked
+}
+
+fn scoped_definition(plan: &Plan, result: &Results, ranked: &[Definition]) -> Option<usize> {
+    let (head, rest) = result.hits.split_first()?;
+    let parent = &head.location;
+    if parent.kind != "type"
+        || head.expanded_from.is_some()
+        || (head.lexical_rank.is_none() && head.similarity.is_none())
+    {
+        return None;
+    }
+    let hash = result.checked.get(&parent.path)?.as_ref()?;
+    let file = plan
+        .files
+        .iter()
+        .position(|f| f.path == parent.path && f.hash == *hash)?;
+    let child = rest.iter().find(|hit| {
+        let loc = &hit.location;
+        hit.expanded_from.is_none()
+            && (hit.lexical_rank.is_some() || hit.similarity.is_some())
+            && loc.kind == "function"
+            && loc.path == parent.path
+            && loc.start > parent.start
+            && loc.end <= parent.end
+            && loc
+                .name
+                .rsplit_once("::")
+                .is_some_and(|(owner, _)| owner == parent.name)
+    })?;
+    ranked
+        .iter()
+        .position(|d| d.file == file && d.declaration == (child.location.start, child.location.end))
 }
 
 // Compare the largest fraction consumed of either resource, following
@@ -312,6 +353,26 @@ impl TaskPlan {
         &mut self,
         bytes: usize,
         tokens: Option<usize>,
+        charge: impl FnMut(Compact) -> Result<(usize, usize)>,
+    ) -> Result<()> {
+        self.prioritize_definitions(bytes, tokens, false, charge)
+    }
+
+    /// Carry the leading type's verified method into a source-only task.
+    pub fn prioritize_scoped_functions(
+        &mut self,
+        bytes: usize,
+        tokens: Option<usize>,
+        charge: impl FnMut(Compact) -> Result<(usize, usize)>,
+    ) -> Result<()> {
+        self.prioritize_definitions(bytes, tokens, true, charge)
+    }
+
+    fn prioritize_definitions(
+        &mut self,
+        bytes: usize,
+        tokens: Option<usize>,
+        use_scope: bool,
         mut charge: impl FnMut(Compact) -> Result<(usize, usize)>,
     ) -> Result<()> {
         if self.functions.is_empty() {
@@ -324,7 +385,24 @@ impl TaskPlan {
         let mut boundaries = vec![];
         let mut exclusive = (0, 0);
         let mut costs = std::collections::HashMap::new();
-        for (index, candidate) in self.functions.iter().enumerate() {
+        let scoped = if use_scope {
+            self.functions
+                .iter()
+                .position(|d| d.scoped)
+                .filter(|i| *i != 0)
+        } else {
+            None
+        };
+        let candidates = scoped
+            .into_iter()
+            .map(|i| (i, true))
+            .chain((0..self.functions.len()).map(|i| (i, false)));
+        let mut promoted = None;
+        for (index, scope_attempt) in candidates {
+            if promoted == Some(index) {
+                continue;
+            }
+            let candidate = &self.functions[index];
             let Definition {
                 file, start, end, ..
             } = *candidate;
@@ -333,7 +411,11 @@ impl TaskPlan {
             }
             // A lower-ranked definition must also fit an equal share of
             // the source budget among all candidates through its rank.
-            let rank = index + 1;
+            let rank = if scope_attempt {
+                1
+            } else {
+                index + 1 + usize::from(promoted.is_some_and(|i| index < i))
+            };
             let byte_cap = remaining_bytes.min(bytes / rank);
             let f = &self.plan.files[file];
             let lines = &f.lines[start - 1..end];
@@ -403,6 +485,9 @@ impl TaskPlan {
                 }
                 exclusive = proposed;
             }
+            if scope_attempt {
+                promoted = Some(index);
+            }
             remaining_tokens = after_tokens;
             remaining_bytes = after_bytes;
             for coord in block {
@@ -462,6 +547,7 @@ mod tests {
                     file: 0,
                     declaration: (start, end),
                     consensus: false,
+                    scoped: false,
                     start,
                     end,
                 })
@@ -473,6 +559,34 @@ mod tests {
             symbols: vec![],
             source_first: false,
         }
+    }
+
+    #[test]
+    fn scoped_definition_competes_under_both_source_caps() -> Result<()> {
+        for (bytes, tokens, use_scope, first) in [
+            (210, 70, false, 4),
+            (210, 70, true, 1),
+            (209, 70, true, 4),
+            (210, 69, true, 4),
+            (100, 70, true, 4),
+            (210, 30, true, 4),
+        ] {
+            let mut page = task();
+            page.functions.truncate(2);
+            page.functions[1].scoped = true;
+            page.order = [4, 5, 6, 1, 2, 3].map(|n| (0, n)).to_vec();
+            page.boundaries = vec![3, 6];
+            page.prioritize_definitions(bytes, Some(tokens), use_scope, |block| {
+                Ok(if block.entries[0].ranges[0].start == 1 {
+                    (130, 45)
+                } else {
+                    (80, 25)
+                })
+            })?;
+            assert_eq!(page.order[0], (0, first), "{bytes}/{tokens}/{use_scope}");
+            assert_eq!(page.boundaries[0], 3);
+        }
+        Ok(())
     }
 
     #[test]

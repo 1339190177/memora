@@ -261,14 +261,15 @@ impl TaskContext {
                 evidence: vec![],
             };
             if small.fits()? {
-                plan.trial_symbols(|p| small.pack_source(p, 0))?
+                plan.trial_symbols(|p| small.pack_source(p, 0, true))?
             } else {
                 vec![]
             }
         } else {
             vec![]
         };
-        let selection = self.pack_source(plan, reserved)?;
+        let use_scope = self.intent == "what" && reserved == 0 && !history_requested;
+        let selection = self.pack_source(plan, reserved, use_scope)?;
         let selection = plan.retain_symbols(&earlier, selection, |p, r| {
             Ok(self.try_source(p, r, reserved)?.is_some())
         })?;
@@ -286,7 +287,12 @@ impl TaskContext {
         Ok(selection)
     }
 
-    fn pack_source(&mut self, plan: &mut TaskPlan, reserved: usize) -> Result<Range<usize>> {
+    fn pack_source(
+        &mut self,
+        plan: &mut TaskPlan,
+        reserved: usize,
+        use_scope: bool,
+    ) -> Result<Range<usize>> {
         let remaining = self.remaining()?.context("task context exceeds budget")?;
         let tokens = self.limit_tokens.map(|_| remaining);
         let charge = |block| {
@@ -298,7 +304,12 @@ impl TaskContext {
             }
             Ok(cost)
         };
-        plan.prioritize_functions(self.limit_bytes - self.used_bytes, tokens, charge)?;
+        let bytes = self.limit_bytes - self.used_bytes;
+        if use_scope {
+            plan.prioritize_scoped_functions(bytes, tokens, charge)?;
+        } else {
+            plan.prioritize_functions(bytes, tokens, charge)?;
+        }
         // A long first line can consume the entire budget. Skip only leading
         // lines that cannot fit individually, and issue exactly the measured slice.
         let mut start = 0;
