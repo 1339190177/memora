@@ -143,3 +143,5 @@ The two languages share call sites. The held-out set uses the same positive fixt
 - [HCL and Chi paired results with Auggie](go-holdout.tsv)
 
 To reproduce the holdout, check out HashiCorp HCL at `6b5068090eef06b1f127f61529db5ba0be7ed343` and Go Chi at `9b9fb55def404397748a9fc7e044efe9db1d618e` in the `hcl` and `chi` snapshot directories. Run the live capture and scoring commands with `--cases go-holdout-cases.jsonl`. Both official snapshots carry an open-source license. Committed fixtures and score files contain coordinates, queries and metrics. Raw source excerpts remain outside this repository.
+
+[Offline stopping replay with a query-visible call coordinate](anchored-stopping.md) compares the current small and wide pages across Python and Go.
