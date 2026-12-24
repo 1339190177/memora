@@ -157,22 +157,20 @@ impl MemoraService {
     ) -> Result<memora_context::RecallTrace> {
         lifecycle::refresh(&self.store, now)?;
         let ranked = self.engine().inspect(request, now)?;
-        let stale = applicability::stale_ids(
-            self,
-            &ranked
-                .candidates
-                .iter()
-                .map(|candidate| candidate.id)
-                .collect::<Vec<_>>(),
-            now,
-        )?;
+        let candidate_ids: Vec<_> = ranked.candidates.iter().map(|c| c.id).collect();
+        let evaluations = applicability::evaluate_all(self, &candidate_ids, now)?;
+        let stale: Vec<_> = candidate_ids
+            .iter()
+            .copied()
+            .filter(|id| evaluations[id].applicability.withheld_from_default_recall())
+            .collect();
         let mut trace = if stale.is_empty() {
             ranked
         } else {
             self.engine().inspect_excluding(request, now, &stale)?
         };
         trace.context.withheld = stale;
-        self.attach_applicability(&mut trace.context, now)?;
+        self.attach_applicability(&mut trace.context, now, &evaluations)?;
         Ok(trace)
     }
 
@@ -194,15 +192,13 @@ impl MemoraService {
     pub(crate) fn deliver(&self, request: &ContextRequest, now: i64) -> Result<Context> {
         lifecycle::refresh(&self.store, now)?;
         let ranked = self.engine().inspect(request, now)?;
-        let stale = applicability::stale_ids(
-            self,
-            &ranked
-                .candidates
-                .iter()
-                .map(|candidate| candidate.id)
-                .collect::<Vec<_>>(),
-            now,
-        )?;
+        let candidate_ids: Vec<_> = ranked.candidates.iter().map(|c| c.id).collect();
+        let evaluations = applicability::evaluate_all(self, &candidate_ids, now)?;
+        let stale: Vec<_> = candidate_ids
+            .iter()
+            .copied()
+            .filter(|id| evaluations[id].applicability.withheld_from_default_recall())
+            .collect();
         let mut context = if stale.is_empty() {
             ranked.context
         } else {
@@ -211,11 +207,16 @@ impl MemoraService {
                 .context
         };
         context.withheld = stale;
-        self.attach_applicability(&mut context, now)?;
+        self.attach_applicability(&mut context, now, &evaluations)?;
         Ok(context)
     }
 
-    fn attach_applicability(&self, context: &mut Context, now: i64) -> Result<()> {
+    fn attach_applicability(
+        &self,
+        context: &mut Context,
+        now: i64,
+        cached: &std::collections::HashMap<i64, memora_memory::MemoryApplicability>,
+    ) -> Result<()> {
         let mut ids = context.selected.clone();
         ids.extend(context.withheld.iter().copied());
         ids.extend(context.over_budget.iter().copied());
@@ -223,7 +224,10 @@ impl MemoraService {
         ids.dedup();
         let mut rows = Vec::new();
         for id in ids {
-            rows.push(applicability::evaluate(self, id, now)?);
+            rows.push(match cached.get(&id) {
+                Some(row) => row.clone(),
+                None => applicability::evaluate(self, id, now)?,
+            });
         }
         context.applicability = rows;
         Ok(())

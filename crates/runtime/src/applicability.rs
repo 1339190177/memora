@@ -3,6 +3,7 @@ use crate::MemoraService;
 use crate::drift::detect_locus;
 use anyhow::Result;
 use memora_memory::{Applicability, CheckedLocus, MemoryApplicability, State};
+use std::collections::HashMap;
 
 pub fn evaluate(service: &MemoraService, id: i64, now: i64) -> Result<MemoryApplicability> {
     let memory = service.store().explain(id, now)?.memory;
@@ -151,4 +152,19 @@ fn locus_label(path: &str, symbol: &str) -> String {
     } else {
         format!("{path}#{symbol}")
     }
+}
+
+/// Evaluate each id once; callers reuse rows instead of re-running drift checks.
+pub fn evaluate_all(
+    service: &MemoraService,
+    ids: &[i64],
+    now: i64,
+) -> Result<HashMap<i64, MemoryApplicability>> {
+    let mut rows = HashMap::new();
+    for id in ids {
+        if !rows.contains_key(id) {
+            rows.insert(*id, evaluate(service, *id, now)?);
+        }
+    }
+    Ok(rows)
 }
