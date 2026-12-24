@@ -46,7 +46,7 @@ def completion_cases(args):
             masked = "".join([*source[:start], f"{indentation}pass\n", *("\n" for _ in range(start + 1, end)), *source[end:]])
             ast.parse(masked)
             if not project.exists():
-                project.parent.mkdir(exist_ok=True)
+                project.parent.mkdir(parents=True, exist_ok=True)
                 assert not git(original, "status", "--porcelain", "--ignored"), key
                 shutil.copytree(original, project, ignore=shutil.ignore_patterns(".git"))
                 git(project, "init", "--quiet")
