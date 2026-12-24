@@ -183,10 +183,24 @@ fn declaration<'a>(node: Node<'a>, name: &str, src: &str) -> Option<Binding<'a>>
 }
 
 fn binding<'a>(at: Node<'a>, name: &str, src: &str) -> Option<Binding<'a>> {
+    visible_binding(at, name, src, true)
+}
+
+pub(super) fn shadows_call(at: Node<'_>, name: &str, src: &str) -> bool {
+    visible_binding(at, name, src, false).is_some()
+}
+
+fn visible_binding<'a>(
+    at: Node<'a>,
+    name: &str,
+    src: &str,
+    package_scope: bool,
+) -> Option<Binding<'a>> {
     let mut current = at;
     let mut remaining = 512;
     while let Some(parent) = current.parent() {
         let found = match parent.kind() {
+            "source_file" if !package_scope => return None,
             "statement_list" | "source_file" => {
                 let mut previous = if parent.kind() == "source_file" {
                     parent.named_child(parent.named_child_count().saturating_sub(1))
@@ -238,10 +252,13 @@ fn binding<'a>(at: Node<'a>, name: &str, src: &str) -> Option<Binding<'a>> {
             | "for_clause" => {
                 let initializer = parent.child_by_field_name("initializer");
                 let alias = parent.child_by_field_name("alias");
-                if alias.is_some_and(|alias| {
-                    alias.end_byte() <= current.start_byte()
-                        && name_index(alias, name, src).is_some()
-                }) {
+                if matches!(current.kind(), "type_case" | "default_case")
+                    && alias.is_some_and(|alias| name_index(alias, name, src).is_some())
+                    && current.named_children(&mut current.walk()).any(|child| {
+                        child.kind() == "statement_list"
+                            && child.byte_range().contains(&at.start_byte())
+                    })
+                {
                     return Some(Binding::Other);
                 }
                 initializer

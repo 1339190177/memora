@@ -76,8 +76,10 @@ pub fn extract_with_facts<'tree>(
     let with_chunks = mode.chunks();
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut returns = mode.deep().then(Vec::<ValueFlow>::new);
-    let mut bindings = (mode == ExtractMode::Fast && !super::qualified::supports(spec.family))
-        .then(shadow::Bindings::default);
+    let mut bindings = (mode == ExtractMode::Fast
+        && spec.family != Family::Go
+        && !super::qualified::supports(spec.family))
+    .then(shadow::Bindings::default);
     let mut stack = vec![(root, String::new(), None::<usize>)];
     while let Some((node, mut owner, mut parent)) = stack.pop() {
         if let Some(bindings) = &mut bindings {

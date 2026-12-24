@@ -95,6 +95,188 @@ fn go_indexes_symbols_imports_types_and_diff() -> Result<()> {
 }
 
 #[test]
+fn go_cross_file_calls_follow_lexical_bindings_and_package_names() -> Result<()> {
+    let (tmp, db) = project(&[
+        ("go.mod", "module example.com/project\n"),
+        (
+            "helper.go",
+            "package app\nfunc helper(x int) int { return x * 2 }\n",
+        ),
+        (
+            "helper_test.go",
+            "package app\nfunc testOnly(x int) int { return x }\n",
+        ),
+        (
+            "other_test.go",
+            "package app_test\nfunc helper(x int) int { return x }\n",
+        ),
+        (
+            "use_test.go",
+            "package app\nfunc useTest(x int) int { return testOnly(x) }\n",
+        ),
+        (
+            "external_test.go",
+            "package app_test\nfunc external(x int) int { return helper(x) }\n",
+        ),
+        (
+            "dep/dep.go",
+            "package engine\nfunc Convert() int { return 2 }\n",
+        ),
+        (
+            "caller.go",
+            r#"package app
+import alias "example.com/project/dep"
+type local struct{}
+func (local) Convert() int { return 3 }
+func TopLevel(v int) int {
+    return helper(v) + alias.Convert()
+}
+func Param(v int, helper func(int) int, alias local) int {
+    return helper(v) + alias.Convert()
+}
+func Early(v int) int {
+    n := helper(v)
+    helper := func(i int) int { return i }
+    return helper(n)
+}
+func Block(v int) int {
+    { helper := func(i int) int { return i }; _ = helper(v) }
+    return helper(v)
+}
+func Guard(v int) int {
+    if helper := func(i int) int { return i }; helper(v) == 0 {
+        return helper(v)
+    }
+    return helper(v) // after the if
+}
+func Closure(v int) int {
+    helper := func(i int) int { return i }
+    return func() int { return helper(v) }()
+}
+func TypeSwitch(v int) int {
+    switch helper := any(helper(v)).(type) {
+    case func(int) int:
+        return helper(v)
+    }
+    return helper(v) // after the switch
+}
+func Range(v int) int {
+    for _, helper := range []func(int) int{func(i int) int { return i }} {
+        _ = helper(v)
+    }
+    return helper(v)
+}
+func Select(v int, stream chan func(int) int) int {
+    select {
+    case helper := <-stream:
+        return helper(v)
+    default:
+        return helper(v) // default case
+    }
+}
+func Production(v int) int { return testOnly(v) }
+"#,
+        ),
+    ])?;
+    let root = tmp.path().canonicalize()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let mut stmt = db.prepare(
+        "SELECT s.qualified,c.line,g.path,c.name FROM code_call c
+         JOIN code_symbol s ON s.id=c.caller JOIN code_symbol t ON t.id=c.target
+         JOIN code_file g ON g.id=t.file
+         WHERE t.qualified=t.name AND c.name IN ('helper','Convert','testOnly')
+         ORDER BY s.qualified,c.line,c.name",
+    )?;
+    let lines = fs::read_to_string(root.join("caller.go"))?;
+    let actual = stmt
+        .query_map([], |row| {
+            let owner: String = row.get(0)?;
+            let line: i64 = row.get(1)?;
+            let path: String = row.get(2)?;
+            let name: String = row.get(3)?;
+            Ok((owner, line, path, name))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let expected = [
+        ("Block", "return helper(v)", "helper.go", "helper"),
+        ("Early", "n := helper(v)", "helper.go", "helper"),
+        (
+            "Guard",
+            "return helper(v) // after the if",
+            "helper.go",
+            "helper",
+        ),
+        ("Range", "return helper(v)", "helper.go", "helper"),
+        (
+            "Select",
+            "return helper(v) // default case",
+            "helper.go",
+            "helper",
+        ),
+        (
+            "TopLevel",
+            "return helper(v) + alias.Convert()",
+            "dep/dep.go",
+            "Convert",
+        ),
+        (
+            "TopLevel",
+            "return helper(v) + alias.Convert()",
+            "helper.go",
+            "helper",
+        ),
+        (
+            "TypeSwitch",
+            "switch helper := any(helper(v)).(type) {",
+            "helper.go",
+            "helper",
+        ),
+        (
+            "TypeSwitch",
+            "return helper(v) // after the switch",
+            "helper.go",
+            "helper",
+        ),
+    ];
+    let mut expected: Vec<_> = expected
+        .into_iter()
+        .map(|(owner, source, path, name)| {
+            let body = lines.find(&format!("func {owner}(")).unwrap();
+            let body_line = lines[..body].lines().count();
+            let offset = lines[body..]
+                .lines()
+                .position(|line| line.trim() == source)
+                .unwrap();
+            (
+                owner.to_owned(),
+                (body_line + offset + 1) as i64,
+                path.to_owned(),
+                name.to_owned(),
+            )
+        })
+        .collect();
+    expected.extend([
+        (
+            "external".to_owned(),
+            2,
+            "other_test.go".to_owned(),
+            "helper".to_owned(),
+        ),
+        (
+            "useTest".to_owned(),
+            2,
+            "helper_test.go".to_owned(),
+            "testOnly".to_owned(),
+        ),
+    ]);
+    assert_eq!(actual, expected);
+    let full = index.impact("helper", Some("helper.go"), 1)?;
+    assert!(full.callers.iter().all(|link| link.symbol.name != "Param"));
+    Ok(())
+}
+
+#[test]
 fn go_field_relations_follow_lexical_types_and_packages() -> Result<()> {
     use memora_code::IndexProfile::{Fast, Full, SyntaxOnly};
     use serde_json::Value;

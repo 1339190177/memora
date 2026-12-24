@@ -110,7 +110,13 @@ fn call(node: Node, src: &str) -> Option<Site> {
     if node.kind() != "call_expression" {
         return None;
     }
-    walk::call_named(node, src, "function")
+    let site = walk::call_named(node, src, "function")?;
+    let binding = if site.receiver.is_empty() {
+        &site.name
+    } else {
+        site.receiver.split('.').next()?
+    };
+    (!fields::shadows_call(node, binding, src)).then_some(site)
 }
 
 fn imports(root: Node, src: &str) -> Vec<Import> {

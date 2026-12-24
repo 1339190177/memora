@@ -1,4 +1,4 @@
-//! Resolve top-level Go calls only in the caller's directory or an
+//! Resolve top-level Go calls only in the caller's named package or an
 //! explicitly imported package in its tracked module. No go command,
 //! external dependencies, build-tag selection or dynamic dispatch.
 use crate::resolve::{Lookup, Target};
@@ -28,7 +28,13 @@ pub(crate) struct Packages {
     imports: HashMap<i64, HashMap<String, Option<String>>>,
     file_packages: HashMap<i64, FilePackage>,
     importable_packages: HashMap<PathBuf, Option<String>>,
-    definitions: HashMap<PathBuf, HashMap<String, Option<i64>>>,
+    definitions: HashMap<PathBuf, HashMap<String, PackageDefinitions>>,
+}
+
+#[derive(Default)]
+struct PackageDefinitions {
+    production: HashMap<String, Option<i64>>,
+    tests: HashMap<String, Option<i64>>,
 }
 
 struct FilePackage {
@@ -76,17 +82,29 @@ impl Packages {
                 },
             );
         }
-        let mut stmt = db.prepare("SELECT f.path,s.name,f.id FROM code_file f CROSS JOIN code_symbol s ON s.file=f.id
+        let mut stmt = db.prepare("SELECT s.name,f.id FROM code_file f CROSS JOIN code_symbol s ON s.file=f.id
              WHERE f.project=? AND f.path GLOB '*.go' AND s.qualified=s.name AND s.kind IN ('function','type')")?;
         let mut rows = stmt.query([project])?;
         while let Some(r) = rows.next()? {
-            let path = Path::new(r.get_ref(0)?.as_str()?);
-            go.definitions
-                .entry(path.parent().unwrap().into())
+            let id = r.get(1)?;
+            let Some(package) = go.file_packages.get(&id) else {
+                continue;
+            };
+            let definitions = go
+                .definitions
+                .entry(package.directory.clone())
                 .or_default()
-                .entry(r.get(1)?)
+                .entry(package.name.clone())
+                .or_default();
+            let group = if package.test {
+                &mut definitions.tests
+            } else {
+                &mut definitions.production
+            };
+            group
+                .entry(r.get(0)?)
                 .and_modify(|id| *id = None)
-                .or_insert(Some(r.get(2)?));
+                .or_insert(Some(id));
         }
         Ok(go)
     }
@@ -123,21 +141,29 @@ impl Packages {
     }
 
     fn resolve(&self, file: i64, path: &Path, receiver: &str, name: &str) -> Option<Target> {
-        let (package, manifest) = if receiver.is_empty() {
-            (path.parent()?.to_owned(), None)
+        let (directory, package, include_tests, manifest) = if receiver.is_empty() {
+            let package = self.file_packages.get(&file)?;
+            (
+                package.directory.clone(),
+                package.name.as_str(),
+                package.test,
+                None,
+            )
         } else {
             if !name.starts_with(char::is_uppercase) {
                 return None;
             }
             let (dir, manifest) = self.imported_directory(file, path, receiver)?;
-            (dir, Some(manifest))
+            let package = self.importable_packages.get(&dir)?.as_deref()?;
+            (dir, package, false, Some(manifest))
         };
-        let target = self
-            .definitions
-            .get(&package)?
-            .get(name)
-            .copied()
-            .flatten()?;
+        let definitions = self.definitions.get(&directory)?.get(package)?;
+        let production = definitions.production.get(name);
+        let tests = include_tests.then(|| definitions.tests.get(name)).flatten();
+        let target = match (production, tests) {
+            (Some(Some(id)), None) | (None, Some(Some(id))) => *id,
+            _ => return None,
+        };
         Some(Target {
             file: target,
             name: name.into(),
