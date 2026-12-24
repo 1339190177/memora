@@ -1,0 +1,11 @@
+repo	fold	id	arm	evidence_bytes	related_usage_count	available_usage_count	definition_count	whole_exact	first_exact	first_calls_exact	finish_reason
+alibaba_FederatedScope	held-out-repository	alibaba_FederatedScope/13	oracle_definition	2502	0	0	1	1	1	1	stop
+alibaba_FederatedScope	held-out-repository	alibaba_FederatedScope/60	oracle_definition	1035	0	3	1	0	0	0	length
+google_vizier	pilot-repository	google_vizier/45	oracle_definition	1239	0	152	1	0	0	0	length
+google_vizier	pilot-repository	google_vizier/148	oracle_definition	183	1	187	1	0	0	1	length
+google_vizier	pilot-repository	google_vizier/35	oracle_definition	1861	0	86	1	0	0	1	length
+huggingface_evaluate	held-out-repository	huggingface_evaluate/58	oracle_definition	2076	0	11	1	0	0	1	length
+nerfstudio-project_nerfstudio	pilot-repository	nerfstudio-project_nerfstudio/123	oracle_definition	3722	0	2	1	1	1	1	stop
+opendilab_ACE	pilot-repository	opendilab_ACE/168	oracle_definition	886	0	207	1	0	0	0	length
+opendilab_ACE	pilot-repository	opendilab_ACE/165	oracle_definition	2256	0	6	1	0	1	1	length
+opendilab_ACE	pilot-repository	opendilab_ACE/31	oracle_definition	3865	0	1	1	0	0	1	length
