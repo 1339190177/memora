@@ -222,7 +222,7 @@ def checked_snapshot(original, project, rows):
         neighborhood = "".join([*lines[max(0, start - 7):start - 1], f"{indent}<HOLE>\n",
                                 *lines[end:end + 6]])
         request = f"Find relevant repository code to fill the missing Python statement in {path}.\n{neighborhood}"
-        cases.append(dict(row, gold=gold, before=before, after=after, request=request))
+        cases.append(dict(row, gold=gold, before=before, after=after, indent=indent, request=request))
         if path in masked:
             raise ValueError(f"Multiple cases in {path}")
         masked[path] = mask(source, start, end)
