@@ -1,0 +1,217 @@
+key	repo	lang	variant	file_rank	symbol_rank	excerpt_has_entry	excerpt_complete	ms_median
+ps1-zh	pathspec	zh	original	1	9			21.634
+ps1-zh	pathspec	zh	english	2	7			20.757
+ps1-zh	pathspec	zh	main	1	6			40.069
+ps1-zh	pathspec	zh	experiment	1	6			44.267
+ps1-zh	pathspec	zh	fix-only	1	6			71.099
+ps1-zh	pathspec	zh	auggie	1		1	0	1582.8153750000026
+ps1-en	pathspec	en	original	2	7			18.225
+ps1-en	pathspec	en	english	2	7			18.538
+ps1-en	pathspec	en	main	2	7			19.355
+ps1-en	pathspec	en	experiment	2	7			18.139
+ps1-en	pathspec	en	fix-only	2	7			35.325
+ps1-en	pathspec	en	auggie	1		1	1	1559.105250000002
+ps2-zh	pathspec	zh	original	2	11			19.3
+ps2-zh	pathspec	zh	english	1	1			22.856
+ps2-zh	pathspec	zh	main	2	6			35.395
+ps2-zh	pathspec	zh	experiment	2	6			34.394
+ps2-zh	pathspec	zh	fix-only	2	6			67.217
+ps2-zh	pathspec	zh	auggie	1		1	1	1675.7269999999985
+ps2-en	pathspec	en	original	1	1			22.504
+ps2-en	pathspec	en	english	1	1			23.167
+ps2-en	pathspec	en	main	1	1			20.697
+ps2-en	pathspec	en	experiment	1	1			20.831
+ps2-en	pathspec	en	fix-only	1	1			58.803
+ps2-en	pathspec	en	auggie	1		1	1	1602.239333
+ps3-zh	pathspec	zh	original	0	0			8.65
+ps3-zh	pathspec	zh	english	1	1			19.683
+ps3-zh	pathspec	zh	main	1	1			27.762
+ps3-zh	pathspec	zh	experiment	1	1			27.637
+ps3-zh	pathspec	zh	fix-only	1	1			36.801
+ps3-zh	pathspec	zh	auggie	1		1	1	1608.3695419999983
+ps3-en	pathspec	en	original	1	1			21.357
+ps3-en	pathspec	en	english	1	1			22.79
+ps3-en	pathspec	en	main	1	1			20.896
+ps3-en	pathspec	en	experiment	1	1			26.309
+ps3-en	pathspec	en	fix-only	1	1			27.481
+ps3-en	pathspec	en	auggie	1		1	1	1637.7093340000001
+ps4-zh	pathspec	zh	original	0	0			7.638
+ps4-zh	pathspec	zh	english	1	1			26.649
+ps4-zh	pathspec	zh	main	2	0			30.704
+ps4-zh	pathspec	zh	experiment	2	0			28.859
+ps4-zh	pathspec	zh	fix-only	2	0			42.421
+ps4-zh	pathspec	zh	auggie	2		1	1	1477.520792
+ps4-en	pathspec	en	original	1	1			30.77
+ps4-en	pathspec	en	english	1	1			28.077
+ps4-en	pathspec	en	main	1	1			30.306
+ps4-en	pathspec	en	experiment	1	1			28.204
+ps4-en	pathspec	en	fix-only	1	1			60.807
+ps4-en	pathspec	en	auggie	1		1	1	1600.4150840000016
+ps5-zh	pathspec	zh	original	0	0			8.499
+ps5-zh	pathspec	zh	english	5	0			27.202
+ps5-zh	pathspec	zh	main	4	4			26.559
+ps5-zh	pathspec	zh	experiment	4	4			30.289
+ps5-zh	pathspec	zh	fix-only	4	4			37.49
+ps5-zh	pathspec	zh	auggie	1		1	1	1640.5621249999988
+ps5-en	pathspec	en	original	5	0			26.427
+ps5-en	pathspec	en	english	5	0			28.527
+ps5-en	pathspec	en	main	5	0			23.69
+ps5-en	pathspec	en	experiment	5	0			26.019
+ps5-en	pathspec	en	fix-only	5	0			29.883
+ps5-en	pathspec	en	auggie	1		1	1	1515.1167080000043
+ps6-zh	pathspec	zh	original	0	0			7.899
+ps6-zh	pathspec	zh	english	1	1			21.066
+ps6-zh	pathspec	zh	main	1	1			32.888
+ps6-zh	pathspec	zh	experiment	1	1			33.031
+ps6-zh	pathspec	zh	fix-only	1	1			45.074
+ps6-zh	pathspec	zh	auggie	1		1	1	1395.8198329999973
+ps6-en	pathspec	en	original	1	1			22.926
+ps6-en	pathspec	en	english	1	1			22.934
+ps6-en	pathspec	en	main	1	1			25.64
+ps6-en	pathspec	en	experiment	1	1			25.23
+ps6-en	pathspec	en	fix-only	1	1			31.878
+ps6-en	pathspec	en	auggie	1		1	1	1352.818333000002
+pd1-zh	platformdirs	zh	original	1	0			19.951
+pd1-zh	platformdirs	zh	english	1	1			33.392
+pd1-zh	platformdirs	zh	main	1	8			51.495
+pd1-zh	platformdirs	zh	experiment	1	9			48.676
+pd1-zh	platformdirs	zh	fix-only	1	8			54.047
+pd1-zh	platformdirs	zh	auggie	1		1	1	1754.6910419999974
+pd1-en	platformdirs	en	original	1	1			33.189
+pd1-en	platformdirs	en	english	1	1			34.453
+pd1-en	platformdirs	en	main	1	1			33.418
+pd1-en	platformdirs	en	experiment	1	1			35.098
+pd1-en	platformdirs	en	fix-only	1	1			33.835
+pd1-en	platformdirs	en	auggie	1		1	1	1356.5076659999988
+pd2-zh	platformdirs	zh	original	1	11			25.572
+pd2-zh	platformdirs	zh	english	1	1			33.886
+pd2-zh	platformdirs	zh	main	1	11			49.337
+pd2-zh	platformdirs	zh	experiment	1	11			53.409
+pd2-zh	platformdirs	zh	fix-only	1	11			52.446
+pd2-zh	platformdirs	zh	auggie	1		1	1	1458.733708000004
+pd2-en	platformdirs	en	original	1	1			31.755
+pd2-en	platformdirs	en	english	1	1			31.977
+pd2-en	platformdirs	en	main	1	1			31.086
+pd2-en	platformdirs	en	experiment	1	1			27.703
+pd2-en	platformdirs	en	fix-only	1	1			31.179
+pd2-en	platformdirs	en	auggie	1		1	1	1575.8754159999953
+pd3-zh	platformdirs	zh	original	1	7			29.402
+pd3-zh	platformdirs	zh	english	1	7			28.709
+pd3-zh	platformdirs	zh	main	1	10			59.959
+pd3-zh	platformdirs	zh	experiment	1	10			60.08
+pd3-zh	platformdirs	zh	fix-only	1	10			62.093
+pd3-zh	platformdirs	zh	auggie	1		1	1	1582.0920419999993
+pd3-en	platformdirs	en	original	1	7			30.363
+pd3-en	platformdirs	en	english	1	7			31.798
+pd3-en	platformdirs	en	main	1	7			29.05
+pd3-en	platformdirs	en	experiment	1	7			33.098
+pd3-en	platformdirs	en	fix-only	1	7			29.248
+pd3-en	platformdirs	en	auggie	1		1	1	1364.1289159999985
+pd4-zh	platformdirs	zh	original	1	4			23.693
+pd4-zh	platformdirs	zh	english	1	6			31.592
+pd4-zh	platformdirs	zh	main	1	8			48.232
+pd4-zh	platformdirs	zh	experiment	1	8			53.299
+pd4-zh	platformdirs	zh	fix-only	1	8			52.883
+pd4-zh	platformdirs	zh	auggie	1		1	1	1523.7539170000005
+pd4-en	platformdirs	en	original	1	6			32.848
+pd4-en	platformdirs	en	english	1	6			31.368
+pd4-en	platformdirs	en	main	1	6			30.166
+pd4-en	platformdirs	en	experiment	1	6			31.592
+pd4-en	platformdirs	en	fix-only	1	6			28.97
+pd4-en	platformdirs	en	auggie	1		1	1	1466.1432919999982
+pd5-zh	platformdirs	zh	original	0	0			9.658
+pd5-zh	platformdirs	zh	english	1	7			33.295
+pd5-zh	platformdirs	zh	main	1	1			44.614
+pd5-zh	platformdirs	zh	experiment	1	1			42.351
+pd5-zh	platformdirs	zh	fix-only	1	1			40.371
+pd5-zh	platformdirs	zh	auggie	1		1	1	1425.357415999997
+pd5-en	platformdirs	en	original	1	7			31.805
+pd5-en	platformdirs	en	english	1	7			31.632
+pd5-en	platformdirs	en	main	1	7			30.596
+pd5-en	platformdirs	en	experiment	1	7			32.535
+pd5-en	platformdirs	en	fix-only	1	7			29.271
+pd5-en	platformdirs	en	auggie	1		1	1	1386.2478329999988
+pd6-zh	platformdirs	zh	original	0	0			9.397
+pd6-zh	platformdirs	zh	english	4	4			35.013
+pd6-zh	platformdirs	zh	main	6	6			45.788
+pd6-zh	platformdirs	zh	experiment	6	6			42.75
+pd6-zh	platformdirs	zh	fix-only	6	6			42.869
+pd6-zh	platformdirs	zh	auggie	2		1	1	1736.6047080000017
+pd6-en	platformdirs	en	original	4	4			33.381
+pd6-en	platformdirs	en	english	4	4			33.561
+pd6-en	platformdirs	en	main	4	4			32.869
+pd6-en	platformdirs	en	experiment	4	4			34.108
+pd6-en	platformdirs	en	fix-only	4	4			34.235
+pd6-en	platformdirs	en	auggie	1		1	1	1340.298415999996
+mi1-zh	more-itertools	zh	original	0	0			9.32
+mi1-zh	more-itertools	zh	english	2	2			84.737
+mi1-zh	more-itertools	zh	main	2	2			93.186
+mi1-zh	more-itertools	zh	experiment	2	2			95.765
+mi1-zh	more-itertools	zh	fix-only	2	2			104.325
+mi1-zh	more-itertools	zh	auggie	1		1	1	1620.721833999994
+mi1-en	more-itertools	en	original	2	2			86.149
+mi1-en	more-itertools	en	english	2	2			88.126
+mi1-en	more-itertools	en	main	2	2			82.962
+mi1-en	more-itertools	en	experiment	2	2			82.055
+mi1-en	more-itertools	en	fix-only	2	2			82.939
+mi1-en	more-itertools	en	auggie	0		0	0	1564.4980000000005
+mi2-zh	more-itertools	zh	original	0	0			9.35
+mi2-zh	more-itertools	zh	english	2	0			75.113
+mi2-zh	more-itertools	zh	main	2	4			58.093
+mi2-zh	more-itertools	zh	experiment	2	4			62.525
+mi2-zh	more-itertools	zh	fix-only	2	4			84.214
+mi2-zh	more-itertools	zh	auggie	2		1	1	1557.5324170000044
+mi2-en	more-itertools	en	original	2	0			80.394
+mi2-en	more-itertools	en	english	2	0			78.442
+mi2-en	more-itertools	en	main	2	0			80.809
+mi2-en	more-itertools	en	experiment	2	0			76.98
+mi2-en	more-itertools	en	fix-only	2	0			125.648
+mi2-en	more-itertools	en	auggie	2		1	1	1617.431415999988
+mi3-zh	more-itertools	zh	original	0	0			9.201
+mi3-zh	more-itertools	zh	english	2	5			46.794
+mi3-zh	more-itertools	zh	main	2	0			85.321
+mi3-zh	more-itertools	zh	experiment	2	0			84.581
+mi3-zh	more-itertools	zh	fix-only	2	0			125.42
+mi3-zh	more-itertools	zh	auggie	1		1	1	1565.7830000000104
+mi3-en	more-itertools	en	original	2	5			54.241
+mi3-en	more-itertools	en	english	2	5			47.294
+mi3-en	more-itertools	en	main	2	5			50.301
+mi3-en	more-itertools	en	experiment	2	5			51.648
+mi3-en	more-itertools	en	fix-only	2	5			70.515
+mi3-en	more-itertools	en	auggie	1		1	1	1710.9921670000006
+mi4-zh	more-itertools	zh	original	0	0			8.945
+mi4-zh	more-itertools	zh	english	1	0			71.952
+mi4-zh	more-itertools	zh	main	2	0			57.991
+mi4-zh	more-itertools	zh	experiment	2	0			55.657
+mi4-zh	more-itertools	zh	fix-only	2	0			84.213
+mi4-zh	more-itertools	zh	auggie	1		1	1	1553.3638339999952
+mi4-en	more-itertools	en	original	1	0			68.115
+mi4-en	more-itertools	en	english	1	0			72.188
+mi4-en	more-itertools	en	main	1	0			68.573
+mi4-en	more-itertools	en	experiment	1	0			73.922
+mi4-en	more-itertools	en	fix-only	1	0			97.062
+mi4-en	more-itertools	en	auggie	1		1	1	1458.6956250000044
+mi5-zh	more-itertools	zh	original	1	4			40.373
+mi5-zh	more-itertools	zh	english	2	11			83.4
+mi5-zh	more-itertools	zh	main	1	7			106.473
+mi5-zh	more-itertools	zh	experiment	1	7			98.743
+mi5-zh	more-itertools	zh	fix-only	1	7			99.577
+mi5-zh	more-itertools	zh	auggie	1		1	1	1533.789167000009
+mi5-en	more-itertools	en	original	2	11			87.942
+mi5-en	more-itertools	en	english	2	11			82.411
+mi5-en	more-itertools	en	main	2	11			77.212
+mi5-en	more-itertools	en	experiment	2	11			84.195
+mi5-en	more-itertools	en	fix-only	2	11			106.556
+mi5-en	more-itertools	en	auggie	1		1	1	1471.5213329999983
+mi6-zh	more-itertools	zh	original	0	0			8.534
+mi6-zh	more-itertools	zh	english	1	1			74.632
+mi6-zh	more-itertools	zh	main	1	1			80.579
+mi6-zh	more-itertools	zh	experiment	1	1			87.103
+mi6-zh	more-itertools	zh	fix-only	1	1			86.806
+mi6-zh	more-itertools	zh	auggie	2		1	0	1594.0250419999984
+mi6-en	more-itertools	en	original	1	1			79.947
+mi6-en	more-itertools	en	english	1	1			85.63
+mi6-en	more-itertools	en	main	1	1			79.336
+mi6-en	more-itertools	en	experiment	1	1			81.563
+mi6-en	more-itertools	en	fix-only	1	1			78.579
+mi6-en	more-itertools	en	auggie	1		1	1	1893.3724999999981

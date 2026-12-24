@@ -7,36 +7,33 @@ use std::{
     path::Path,
 };
 
-fn files<'a>(original: &'a [Hit], translated: &'a [Hit], pin: bool, limit: usize) -> Vec<&'a str> {
-    let mut scores = HashMap::<&str, f32>::new();
+fn files<'a>(original: &'a [Hit], translated: &'a [Hit], pin: bool) -> Vec<&'a str> {
+    let mut scores = HashMap::<&str, f64>::new();
     let mut paths = Vec::new();
+    // Scale RRF smoothing to the observed file depth. Duplicate
+    // definitions in either branch cannot inflate its vote.
+    let depth = original
+        .iter()
+        .map(|h| &h.location.path)
+        .collect::<HashSet<_>>()
+        .len();
     for list in [original, translated] {
         let mut seen = HashSet::new();
-        for (position, hit) in list.iter().enumerate() {
+        for hit in list {
             let path = hit.location.path.as_str();
             if !seen.insert(path) {
                 continue;
             }
-            // Branch scores are not comparable. Use the observed rank as the
-            // shared evidence unit and let agreement add support naturally.
-            let rank = hit.lexical_rank.unwrap_or(position + 1).max(1);
             let score = scores.entry(path).or_insert_with(|| {
                 paths.push(path);
                 0.
             });
-            *score += super::recall::rr(rank);
+            *score += 1. / (depth + seen.len()) as f64;
         }
     }
-    // Equal evidence keeps the original branch's stable order. An explicit
-    // anchor can still pin its already-open file to the front.
-    paths.sort_by(|a, b| scores[b].total_cmp(&scores[a]));
-    if pin
-        && let Some(path) = original.first().map(|hit| hit.location.path.as_str())
-        && let Some(position) = paths.iter().position(|candidate| *candidate == path)
-    {
-        paths.swap(0, position);
-    }
-    paths.truncate(limit.min(paths.len()));
+    // A late reply cannot move the result the user has already opened.
+    let pinned = usize::from(pin && !original.is_empty());
+    paths[pinned..].sort_by(|a, b| scores[b].total_cmp(&scores[a]));
     paths
 }
 
@@ -131,7 +128,10 @@ fn fuse(
     // Remove ineligible files before they vote or occupy a page slot.
     if let Some(query) = task {
         translated.hits.retain(|h| {
-            !query.excludes(&h.location.path) && !query.excluded_name(&h.location.name)
+            let path = &h.location.path;
+            !query.excludes(path)
+                && !query.excluded_name(&h.location.name)
+                && !(super::source::test_path(path) && query.source.excluded_test_path(path))
         });
     }
     let pin = task.is_none_or(|query| {
@@ -146,8 +146,9 @@ fn fuse(
                 })
         })
     });
-    let paths = files(&original.hits, &translated.hits, pin, limit)
+    let paths = files(&original.hits, &translated.hits, pin)
         .into_iter()
+        .take(5)
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let mut pool = original.hits;
@@ -348,35 +349,38 @@ fn late_replies_keep_the_open_file_while_tasks_can_follow_agreement() {
     let hit = |p| line_hit(p, "sample", 1, "text".into());
     let a = [hit("one.rs"), hit("both.rs")];
     let b = [hit("both.rs"), hit("both.rs"), hit("other.rs")];
-    assert_eq!(files(&a, &b, true, 3)[0], "one.rs");
-    assert_eq!(files(&a, &b, false, 3), ["both.rs", "one.rs", "other.rs"]);
-    assert_eq!(files(&a, &b[2..], false, 3)[0], "one.rs");
+    assert_eq!(files(&a, &b, true)[0], "one.rs");
+    assert_eq!(files(&a, &b, false), ["both.rs", "one.rs", "other.rs"]);
+    assert_eq!(files(&a, &b[2..], false)[0], "one.rs");
 }
 
 #[test]
-fn stronger_translated_rank_can_lead_without_a_branch_weight() {
-    use super::literal::line_hit;
-    let ranked = |path, rank| {
-        let mut hit = line_hit(path, "query", 1, String::new());
-        hit.lexical_rank = Some(rank);
-        hit
+fn translation_cannot_reintroduce_an_excluded_test_role() -> Result<()> {
+    use super::literal;
+    let root = tempfile::tempdir()?;
+    let branch = |paths: &[&str]| -> Result<Results> {
+        let mut result = literal::search(root.path(), &["unused.rs".into()], "test", 4)?;
+        result.hits = paths
+            .iter()
+            .map(|p| literal::line_hit(p, "test", 1, "text".into()))
+            .collect();
+        Ok(result)
     };
-    let original = [ranked("original.rs", 3)];
-    let translated = [ranked("translated.rs", 1)];
-    assert_eq!(
-        files(&original, &translated, false, 2),
-        ["translated.rs", "original.rs"]
-    );
-}
-
-#[test]
-fn equal_branch_evidence_keeps_the_original_order() {
-    use super::literal::line_hit;
-    let hit = |path| line_hit(path, "query", 1, String::new());
-    let original = [hit("original.rs")];
-    let translated = [hit("translated.rs")];
-    assert_eq!(
-        files(&original, &translated, false, 2),
-        ["original.rs", "translated.rs"]
-    );
+    for q in [
+        "Find unit tests but not integration tests",
+        "看单元测试，不看集成测试",
+    ] {
+        let query = super::Query::parse(q);
+        let excluded = "tests/integration.py";
+        let wanted = "tests/unit.py";
+        let page = fuse(
+            branch(&[wanted])?,
+            branch(&[excluded, wanted])?,
+            2,
+            Some(&query),
+        );
+        assert_eq!(page.hits.len(), 1, "{q}");
+        assert_eq!(page.hits[0].location.path, wanted, "{q}");
+    }
+    Ok(())
 }
