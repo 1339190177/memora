@@ -149,3 +149,5 @@ To reproduce the holdout, check out HashiCorp HCL at `6b5068090eef06b1f127f61529
 [Masked RepoEval completion pilot](completion-pilot.md) compares generation given Memora, Auggie and control evidence.
 
 [Masked RepoEval usage comparison](completion-usage.md) measures generation on 32 statements across eight Python snapshots.
+
+[Rank-preserving completion replay](completion-preserve.md) measures whether completing calls already cut off in the Memora excerpt improves generation.
