@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "description": "Local Memora code retrieval and task context for TypeScript",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/phodal/memora.git",

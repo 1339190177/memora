@@ -6,7 +6,7 @@
     "name": "Phodal Huang"
   },
   "repository": "https://github.com/phodal/memora",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {

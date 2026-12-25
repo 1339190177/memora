@@ -2,7 +2,7 @@
 name = "memora-harness"
 version = "0.0.2"
 edition = "2024"
-license = "MIT"
+license-file.workspace = true
 publish = false
 
 [dependencies]

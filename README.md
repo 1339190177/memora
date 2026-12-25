@@ -9,6 +9,8 @@
 <p align="center">
   <a href="https://github.com/phodal/memora/actions/workflows/ci.yml"><img src="https://github.com/phodal/memora/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   ·
+  <a href="https://github.com/the-shop/mitnc/blob/v1.1/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" alt="License: MITNC-1.1"></a>
+  ·
   <a href="https://github.com/phodal/memora/releases">Releases</a>
   ·
   <a href="README.zh-CN.md">简体中文</a>
@@ -434,4 +436,4 @@ Windows CI compiles the workspace and smoke-tests the release CLI.
 
 ## License
 
-The code uses the [MIT license](LICENSE). The [generated query tables](crates/code/data/QUERY-GRAMMAR.md) use CC BY-SA 4.0. The bundled LICENSE includes attribution for the embedded data.
+Memora is licensed under the [MIT + No Capture License (MITNC-1.1)](LICENSE), a Source-Available license. The [generated query tables](crates/code/data/QUERY-GRAMMAR.md) use CC BY-SA 4.0. The bundled LICENSE includes attribution for the embedded data.

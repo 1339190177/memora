@@ -18,12 +18,15 @@ members = [
 exclude = ["desktop", "experiment/liquid-glass"]
 resolver = "3"
 
+[workspace.package]
+license-file = "LICENSE"
+
 [package]
 name = "memora"
 version = "0.0.3"
 description = "Local-first context engine for coding agents. Explore code, tests and Git history, and recall approved project decisions through the CLI or MCP."
 edition = "2024"
-license = "MIT"
+license-file.workspace = true
 publish = false
 
 [features]

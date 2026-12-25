@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "description": "Trace callers, tests and change impact in a Git checkout with Memora's local code index and source excerpts.",
   "author": { "name": "Phodal Huang" },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "rules": ["./rules/repository-analysis.mdc"],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json"

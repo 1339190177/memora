@@ -41,5 +41,5 @@ version=0.0.2
 )
 ```
 
-Expect only package metadata, README, MIT license, launcher and six executables.
+Expect only package metadata, README, MITNC-1.1 license, launcher and six executables.
 Never publish a checkout, local build directory, memory database or model cache.
