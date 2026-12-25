@@ -2,7 +2,7 @@
 name = "liquid-glass"
 version = "0.0.1"
 edition = "2024"
-license = "MIT"
+license-file = "../../LICENSE"
 publish = false
 description = "A first Liquid Glass pass: shared blur pyramid, superellipse SDF, Snell refraction."
 

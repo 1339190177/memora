@@ -3,6 +3,7 @@
 # Memora
 
 [![CI](https://github.com/phodal/memora/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/phodal/memora/actions/workflows/ci.yml)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
 [English](README.md) · **简体中文**
 
@@ -417,4 +418,4 @@ Windows CI 会编译整个 workspace，并冒烟测试 release CLI。
 
 ## 许可证
 
-Memora 代码采用 [MIT 许可证](LICENSE)，[生成的查询表](crates/code/data/QUERY-GRAMMAR.md)采用 CC BY-SA 4.0。发行包的 LICENSE 包含内嵌数据的署名。
+Memora 代码采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（Source-Available 许可证），[生成的查询表](crates/code/data/QUERY-GRAMMAR.md)采用 CC BY-SA 4.0。发行包的 LICENSE 包含内嵌数据的署名。
