@@ -198,19 +198,28 @@ class CodeBank:
         return [(usage.path, line, source[line - 1]) for line in range(usage.start, usage.end + 1)]
 
 
-def tracked_paths(project):
-    entries = git(project, "ls-tree", "-r", "--name-only", "-z", "HEAD").decode().split("\0")
-    return set(filter(None, entries))
+def tracked_entries(project):
+    entries = {}
+    for entry in git(project, "ls-tree", "-r", "-z", "HEAD").split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b"\t", 1)
+        mode, _, object_id = metadata.decode().split()
+        entries[raw_path.decode()] = (mode, object_id)
+    return entries
 
 
 def checked_snapshot(original, project, rows):
     state = git(original, "rev-parse", "HEAD^{tree}").decode().strip()
     if {row["tree"] for row in rows} != {state} or git(original, "status", "--porcelain", "--ignored"):
         raise ValueError(f"Snapshot differs from the frozen tree at {original}")
+    original_entries = tracked_entries(original)
     masked = {}
     cases = []
     for row in rows:
         path, start, end = row["path"], row["start"], row["end"]
+        if path not in original_entries or not original_entries[path][0].startswith("100"):
+            raise ValueError(f"Expected a tracked regular source file at {path}")
         source = (original / path).read_text()
         lines = source.splitlines(keepends=True)
         gold = "".join(lines[start - 1:end]).rstrip()
@@ -228,11 +237,17 @@ def checked_snapshot(original, project, rows):
         masked[path] = mask(source, start, end)
     if not project.exists():
         project.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(original, project, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(original, project, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         for path, content in masked.items():
             (project / path).write_text(content)
         git(project, "init", "--quiet")
         git(project, "-c", "core.autocrlf=false", "add", "--force", ".")
+        for path, (mode, object_id) in original_entries.items():
+            if mode == "160000":
+                submodule = project / path
+                if submodule.exists() and (not submodule.is_dir() or any(submodule.iterdir())):
+                    raise ValueError(f"Expected an uninitialized submodule at {submodule}")
+                git(project, "update-index", "--add", "--cacheinfo", f"{mode},{object_id},{path}")
         git(project, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
             "-c", "user.name=RepoEval", "-c", "user.email=repoeval@example.invalid",
             "commit", "--quiet", "-m", "Mask all benchmark completions")
@@ -240,13 +255,20 @@ def checked_snapshot(original, project, rows):
         or git(project, "status", "--porcelain")
         or any((project / path).read_text() != body for path, body in masked.items())):
         raise ValueError(f"Masked checkout does not match expected content at {project}")
-    original_paths = tracked_paths(original)
-    if original_paths != tracked_paths(project):
+    prepared_entries = tracked_entries(project)
+    if original_entries.keys() != prepared_entries.keys():
         raise ValueError(f"Tracked paths differ in {project}")
-    for path in original_paths - masked.keys():
+    for path in original_entries.keys() - masked.keys():
         source, target = original / path, project / path
-        if source.read_bytes() != target.read_bytes():
+        if original_entries[path] != prepared_entries[path]:
+            raise ValueError(f"Unexpected Git entry change in {target}")
+        mode, _ = original_entries[path]
+        if mode.startswith("100") and source.read_bytes() != target.read_bytes():
             raise ValueError(f"Unexpected source change in {target}")
+        if mode == "120000" and source.readlink() != target.readlink():
+            raise ValueError(f"Unexpected symlink change in {target}")
+        if mode == "160000" and target.exists() and (not target.is_dir() or any(target.iterdir())):
+            raise ValueError(f"Expected an uninitialized submodule at {target}")
     return cases
 
 
@@ -493,6 +515,7 @@ def main():
     decoder.add_argument("--captures", type=Path, required=True)
     decoder.add_argument("--url", required=True)
     decoder.add_argument("--fim", action="store_true")
+    decoder.add_argument("--reuse-identical", action="store_true")
     definitions = commands.add_parser("definition-control")
     definitions.add_argument("--captures", type=Path, required=True)
     definitions.add_argument("--snapshots", type=Path, required=True)
