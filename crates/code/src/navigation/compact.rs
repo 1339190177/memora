@@ -166,7 +166,7 @@ impl Plan {
         self.files.push(File {
             path: path.to_owned(),
             hash,
-            lines: src.lines().map(str::to_owned).collect(),
+            lines: redact_source(&src).lines().map(str::to_owned).collect(),
         });
         Ok(Some(i))
     }
