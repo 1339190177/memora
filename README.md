@@ -86,6 +86,14 @@ memora --db "$db" recall "changing recall"
 
 [Walk through the calculations](docs/guide.md#context-engine) · [Download the interactive replay](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-engine.html) · [Compare task intents](docs/guide.md#compare-intent-and-budget)
 
+### Vector recall and reranking
+
+**How does a definition ranked 34th finish first?** Follow `Context::trial` through two BM25 lists, Qwen3 vector recall, score calibration and a final BGE comparison.
+
+[![65 lexical and 352 vector matches yield 355 distinct symbols. Context::trial ranks fourth by score, third on the shortlist and first after reranking.](docs/assets/memora-fusion.svg)](docs/assets/memora-fusion.svg)
+
+[Inspect all eight candidates offline](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-fusion.html) · [Check the formulas and reproduce the run](docs/guide.md#vector-recall-and-reranking) · [See how bilingual results merge](docs/guide.md#bilingual-file-fusion)
+
 ## Architecture
 
 [Hosts](src/lib.rs) open a project through `MemoraService::open`. The [code index](crates/code) works independently of [project memory](crates/memory), so a Git checkout is enough to start. The [runtime](crates/runtime/src/task.rs) ranks evidence for the task and fits the entire JSON response into the budget.

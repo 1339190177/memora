@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="922" viewBox="0 0 1120 922" role="img" aria-labelledby="title desc">
+  <title id="title">How Context::trial moves from definition rank 34 to the first result</title>
+  <desc id="desc">Qwen3 scores 436 chunks. After taking the maximum per symbol, 352 survive. These overlap with 62 of 65 BM25 results. Field calibration, dense rank, similarity, file and graph evidence yield 2.109 for Context::trial. It ranks fourth by score and third after shortlisting. BGE sorts eight query and snippet pairs, putting trial first.</desc>
+  <style>
+    text{font:21px Arial,Helvetica,sans-serif;fill:#1a334e}
+    .h{font-size:25px;font-weight:bold}.big{font-size:26px;font-weight:bold}
+    .cap{font-size:18px;fill:#48627e}.m{font:19px Menlo,Consolas,monospace}
+    .mid{text-anchor:middle}.end{text-anchor:end}
+    .g{fill:#00766b}.b{fill:#2459ad}.p{fill:#7344a1}.o{fill:#a04423}
+    .panel{fill:white;stroke:#ccddeb;stroke-width:1.5}
+    .line{fill:none;stroke:#95aac3;stroke-width:2.5;stroke-linecap:round}
+  </style>
+  <rect width="1120" height="922" rx="22" fill="#eff5fb"/>
+  <rect x="26" y="24" width="1068" height="64" rx="12" fill="#172d4a"/>
+  <text x="50" y="63" class="m" style="fill:white">Can pending rules leak into agent recall?</text>
+  <text x="1070" y="63" class="end" style="fill:#b8f2eb">crates/context · 66e9543</text>
+
+  <rect class="panel" x="26" y="104" width="1068" height="254" rx="15"/>
+  <text x="52" y="145" class="h">1   Merge independent lists by symbol ID</text>
+  <path class="line" d="M426 194H495Q510 194 510 209V280Q510 295 525 295H552M426 295H552m-10 -8 10 8 -10 8"/>
+  <rect x="50" y="164" width="410" height="77" rx="10" fill="#e9f1ff"/>
+  <rect x="50" y="258" width="410" height="77" rx="10" fill="#def6ef"/>
+  <text x="68" y="195" class="b">BM25 · 65 symbols</text>
+  <text x="68" y="223" class="cap">Rank definitions and passages separately</text>
+  <text x="68" y="289" class="g">Qwen3 · 436 chunks → 381 symbols</text>
+  <text x="68" y="317" class="cap">Max cosine per symbol → 352 pass</text>
+  <text x="815" y="201" class="mid big">65 + 352 − 62 = 355</text>
+  <text x="815" y="231" class="mid cap">Each symbol keeps its rank in each list</text>
+  <g class="mid">
+    <rect x="564" y="258" width="155" height="77" rx="10" fill="#e9f1ff"/>
+    <rect x="726" y="258" width="155" height="77" rx="10" fill="#f1eafa"/>
+    <rect x="888" y="258" width="180" height="77" rx="10" fill="#def6ef"/>
+    <text x="642" y="291" class="big b">3</text><text x="642" y="319" class="cap">BM25 only</text>
+    <text x="804" y="291" class="big p">62</text><text x="804" y="319" class="cap">Both</text>
+    <text x="978" y="291" class="big g">290</text><text x="978" y="319" class="cap">Vector only</text>
+  </g>
+
+  <rect class="panel" x="26" y="374" width="1068" height="288" rx="15"/>
+  <text x="52" y="416" class="h">2   Score Context::trial</text>
+  <text x="1067" y="416" class="m end">R(r) = 10 / (9 + r)</text>
+  <text x="52" y="459" class="b">Definition #34 + passage #39</text>
+  <text x="407" y="459" class="m">0.8 R(34) + 0.2 R(39) = 0.228</text>
+  <text x="1066" y="459" class="end cap">Field support 0.416</text>
+  <text x="52" y="495" class="g">Vector #5 · cosine 0.517</text>
+  <text x="407" y="495" class="m">1.5 R(5) = 1.071</text>
+  <text x="1066" y="495" class="end cap">Top ten span 0.499–0.581</text>
+  <text x="52" y="531" class="p">Relative similarity</text>
+  <text x="407" y="531" class="m">z = (0.517 − 0.4994) / 0.082</text>
+  <text x="1066" y="531" class="end cap">z + z² = 0.261</text>
+  <rect x="52" y="554" width="200" height="19" fill="#3066b8"/>
+  <rect x="252" y="554" width="516" height="19" fill="#008477"/>
+  <rect x="768" y="554" width="126" height="19" fill="#885aba"/>
+  <rect x="894" y="554" width="60" height="19" fill="#df9941"/>
+  <rect x="954" y="554" width="113" height="19" fill="#516b88"/>
+  <text x="52" y="604" class="b">max(text, fields)</text>
+  <text x="292" y="604" class="g">Dense rank</text>
+  <text x="494" y="604" class="p">Similarity</text>
+  <text x="698" y="604" class="o">File</text>
+  <text x="850" y="604">Graph</text>
+  <text x="1066" y="604" class="end">Total</text>
+  <text x="52" y="636" class="big b">0.416</text>
+  <text x="292" y="636" class="big g">+ 1.071</text>
+  <text x="494" y="636" class="big p">+ 0.261</text>
+  <text x="698" y="636" class="big o">+ 0.125</text>
+  <text x="850" y="636" class="big">+ 0.235</text>
+  <text x="1066" y="636" class="end big">≈ 2.109</text>
+
+  <rect class="panel" x="26" y="678" width="1068" height="220" rx="15"/>
+  <text x="52" y="720" class="h">3   BGE reorders the first eight hits</text>
+  <text x="1066" y="720" class="end cap">Highest query–snippet logit wins</text>
+  <text x="52" y="764" class="cap">Symbol · first three sent to BGE</text>
+  <g class="mid">
+    <text x="542" y="764" class="cap">Score rank</text>
+    <text x="651" y="764" class="cap">Shortlist</text>
+    <text x="879" y="764" class="cap">BGE rank</text>
+    <text x="1012" y="764" class="cap">Logit</text>
+    <path class="line" d="M677 794C749 794 781 866 851 866M677 830H851"/>
+    <path d="M677 866C749 866 781 794 851 794" fill="none" stroke="white" stroke-width="10"/>
+    <path d="M677 866C749 866 781 794 851 794" fill="none" stroke="#008477" stroke-width="5" stroke-linecap="round"/>
+    <text x="542" y="801">1</text><text x="651" y="801">1</text>
+    <text x="542" y="837">3</text><text x="651" y="837">2</text>
+    <text x="542" y="873" class="g big">4</text><text x="651" y="873" class="g big">3</text>
+    <text x="879" y="801" class="g big">1</text><text x="1012" y="801" class="g big">−7.451</text>
+    <text x="879" y="837">2</text><text x="1012" y="837">−8.648</text>
+    <text x="879" y="873">3</text><text x="1012" y="873">−8.910</text>
+  </g>
+  <text x="52" y="801" class="m">pending_unreviewed_count</text>
+  <text x="52" y="837" class="m">stale_vitality_demotes_confirmed_recall</text>
+  <text x="52" y="873" class="g big">Context::trial</text>
+</svg>

@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memora · Vector recall and reranking</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #f1f6fb; color: #172d4a; font: 16px/1.48 system-ui,sans-serif; font-variant-numeric: tabular-nums }
+  main { max-width: 1030px; padding: 32px 22px; margin: auto }
+  h1,h2,h3,p { margin: 0 }
+  h1 { font-size: clamp(26px,4vw,38px); letter-spacing: -.04em; margin: 8px 0 16px }
+  h2 { font-size: 21px; letter-spacing: -.02em }
+  h3 { font-size: 16px }
+  a { color: #2459ad; text-underline-offset: 3px }
+  header,.flex { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px }
+  header strong { color: #00766b; letter-spacing: .06em }
+  header,small,.note { color: #48627e; font-size: 14px }
+  section { padding: 22px; border: 1px solid #d2e0ee; border-radius: 16px; margin: 15px 0; background: white }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0 }
+  .pair > div { min-width: 0; border-radius: 10px; padding: 16px; background: #f3f7fb }
+  .query { padding: 16px 20px; background: #172d4a; border-radius: 12px; color: white }
+  .query strong { display: block; font-weight: 500; font-size: 18px }
+  .query label { color: #94e6da; font-size: 13px }
+  button,select { font: inherit; color: inherit; cursor: pointer }
+  select { border: 1px solid #ccdaeb; background: white; color: #172d4a; border-radius: 8px; padding: 7px; font-size: 14px; max-width: 100% }
+  :focus-visible { outline: 3px solid #d87710; outline-offset: 2px }
+  .counts { display: grid; grid-template-columns: repeat(3,1fr); text-align: center; margin: 12px 0; gap: 6px }
+  .counts span { padding: 10px 2px; border-radius: 8px; font-size: 13px; background: #e2ecff; color: #2459ad }
+  .counts span:nth-child(2) { background: #eee7fb; color: #7344a1 }
+  .counts span:last-child { background: #d7f5ed; color: #00766b }
+  .counts b { display: block; font-size: 24px }
+  .hist { display: flex; height: 66px; align-items: end; position: relative; margin: 12px 0 0; gap: 1px; border-bottom: 1px solid #8ea7be }
+  .hist i { flex: 1; background: #008477; border-radius: 2px 2px 0 0 }
+  .hist i:nth-child(-n+12) { background: #a7bacc }
+  .hist b { position: absolute; height: 100%; border-left: 2px dashed #172d4a; left: 30% }
+  .hist b:last-child { border-color: #b75310 }
+  .axis { position: relative; font-size: 13px; margin-bottom: 8px }
+  .axis span { position: absolute; transform: translateX(-50%); left: 30% }
+  .axis span:last-child { right: 0; transform: none; left: auto }
+  .grid { display: grid; grid-template-columns: minmax(0,1fr) repeat(6,8.3%) 10%; align-items: center; text-align: center; width: 100%; padding: 9px 10px; font-size: 14px }
+  .grid > :first-child { text-align: left; overflow-wrap: anywhere }
+  .grid small { margin-top: 3px; display: block; font-size: 12px }
+  #head { color: #48627e; font-size: 13px; margin-top: 8px }
+  button.grid { border: 0; background: white; border-top: 1px solid #dfebf4 }
+  button.grid:hover { background: #eff5fb }
+  button.grid[aria-pressed=true] { background: #dff7f0; box-shadow: inset 4px 0 #008477 }
+  .blue { color: #2459ad }
+  .teal { color: #00766b }
+  .orange { color: #a04423 }
+  .hint { margin: 10px 0 0 }
+  .detail { overflow-wrap: anywhere }
+  code { font: 14px/1.6 ui-monospace,Menlo,monospace }
+  .detail code { display: block; margin-top: 7px }
+  .bar { display: flex; border-radius: 6px; overflow: hidden; height: 24px; margin: 14px 0 }
+  .keys { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 14px }
+  .keys span::before { display: inline-block; content: ""; width: 10px; height: 10px; background: var(--color); border-radius: 3px; margin-right: 6px }
+  .result { background: #172d4a; color: white; padding: 14px; border-radius: 10px; margin-top: 15px }
+  .result strong { color: #94e6da }
+  .file { display: grid; grid-template-columns: 148px 1fr 60px; gap: 8px; align-items: center; font-size: 14px; margin: 10px 0 }
+  .file div { display: flex; background: #edf3f9; border-radius: 5px; overflow: hidden }
+  .file span { font-size: 13px; line-height: 26px; color: white; text-align: center }
+  .file strong { text-align: right }
+  @media(max-width:540px) {
+    .file { grid-template-columns: 1fr 52px; gap: 4px }
+    .file b { grid-column: 1/-1 }
+  }
+  @media(max-width:760px) {
+    main { padding: 18px 10px }
+    section,.pair > div,.query { padding: 13px }
+    .pair { grid-template-columns: 1fr; gap: 8px }
+    .grid { grid-template-columns: .8fr .9fr 1.1fr 1fr 1.4fr .9fr 1.3fr; padding: 8px 3px; font-size: 13px }
+    .grid > :first-child { grid-column: 1/-1; margin: 0 4px 5px; font-weight: 600 }
+    .grid small,#head > :first-child { display: none }
+    #head { position: sticky; top: 0; background: #f3f7fb; font-size: clamp(10px,3.2vw,12px) }
+    .grid > :nth-child(5) { border-left: 1px solid #b8cce2 }
+  }
+</style>
+<main>
+  <header><strong>MEMORA / CONTEXT ENGINE</strong><span>crates/context · <a href="https://github.com/phodal/memora/tree/66e9543073abf7622c363147dbb01d81e57071d7/crates/context">66e9543</a> · <a href="https://github.com/phodal/memora/blob/main/docs/guide.md#vector-recall-and-reranking">Formulas &amp; setup</a></span></header>
+  <h1>How does a symbol reach first place?</h1>
+  <div class="flex query">
+    <div><label for="example">Recorded query · what · 4,096 tokens</label><strong id="question"></strong></div>
+    <select id="example"><option>01 · Pending rules</option><option>02 · Preview phrase</option></select>
+  </div>
+  <noscript>Enable JavaScript for local calculations. All measurements are embedded in this file.</noscript>
+  <section>
+    <h2>1 &nbsp; Merge the candidate lists</h2>
+    <div class="pair">
+      <div>
+        <h3>Qwen3 · 436 chunks → 381 symbol maxima</h3>
+        <div id="hist" class="hist" aria-hidden="true"></div>
+        <div class="axis">0<span>0.30</span><span>1.00 cosine</span></div>
+        <p id="threshold" class="note"></p>
+      </div>
+      <div>
+        <h3 id="union"></h3>
+        <div id="counts" class="counts"></div>
+        <p class="note" id="merge"></p>
+      </div>
+    </div>
+    <p id="pool" class="note"></p>
+  </section>
+  <section>
+    <div class="flex">
+      <h2>2 &nbsp; Compare the eight hits sent to BGE</h2>
+      <select id="order" aria-label="Order candidates by"><option>Shortlist order</option><option>BGE order</option><option>Vector order</option><option>Score order</option></select>
+    </div>
+    <p class="hint note">Select a symbol to inspect its score below. Columns show ranks, except for the BGE logit. A dash means no vote.</p>
+    <div id="head" class="grid"><span>Symbol</span><span>Def.</span><span>Body</span><span>Vector</span><span>Score</span><span>Shortlist</span><span>BGE</span><span>Logit</span></div>
+    <div id="rows"></div>
+    <p class="hint note">BGE scores each query with the path, symbol and up to 768 snippet characters. A stable sort puts larger logits first. The other 26 hits keep their positions at this step.</p>
+  </section>
+  <section class="detail" aria-live="polite">
+    <h2>3 &nbsp; <span id="symbol"></span></h2>
+    <p id="source" class="note"></p>
+    <div id="bar" class="bar" aria-hidden="true"></div>
+    <div id="keys" class="keys"></div>
+    <div class="pair" id="math"></div>
+    <p id="movement" class="result"></p>
+  </section>
+  <section>
+    <div class="flex">
+      <h2>Another query · Fuse two languages by file</h2>
+      <select id="branch" aria-label="File votes to include">
+        <option>Both branches</option><option>Original only</option><option>English only</option>
+      </select>
+    </div>
+    <p lang="zh-CN" class="hint">预览待审核的记忆会改变实际召回的上下文吗</p>
+    <p class="note hint">This run enabled the dictionary alongside Qwen3. Before BGE, each branch casts one vote per distinct path. Switch branches to isolate their contributions with the same denominator.</p>
+    <div class="keys hint"><span style="--color:#3066b8">Original · 8 files</span><span style="--color:#008477">English · 10 files</span></div>
+    <div id="files" aria-live="polite"></div>
+    <p class="note hint">The two branches each return 15 hits in lib.rs. Only their first occurrences vote. The merged search promotes one hit per leading file, then fills the remaining slots from interleaved hits, removing duplicates.</p>
+  </section>
+  <p class="note">Three recorded searches with Qwen3-Embedding-0.6B and bge-reranker-v2-m3, both Q8_0. Controls inspect the same measurements offline. Ranks refer to different pools. The planner can still reorder and trim evidence.</p>
+</main>
+<script>
+'use strict';
+// Captured in shortlist order. Ranks are definition, passage, phrase, local cosine,
+// global cosine and gloss. Pool holds the five file maxima in voting order.
+const traces = [{"query": "Can pending rules leak into agent recall?", "first": "context.rs:84–111", "floor": 0.49940559, "spread": 0.0819734, "mean": 0.38352259, "sigma": 0.06252316, "bins": [0, 0, 0, 0, 0, 0, 1, 0, 0, 4, 3, 21, 47, 53, 38, 57, 55, 44, 31, 18, 5, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "counts": [3, 62, 290], "pooled": 194, "raw": 356, "rows": [
+    {"name": "pending_unreviewed_count", "file": "pack.rs", "line": 689, "ranks": [2, 2, null, null, 3, null], "chunks": [0.53404027], "fields": [1.0, 0.27669802, 0.0, 0.0], "pool": [0.80000001, 0.2, 0.0, 1.25, 0.0], "preferred": true, "link": 0.15688808, "total": 3.09700584, "rank": 1, "logit": -8.90962124, "after": 3},
+    {"name": "stale_vitality_demotes_confirmed_recall", "file": "retrieval.rs", "line": 380, "ranks": [10, 8, null, null, 1, null], "chunks": [0.57051164, 0.581379], "fields": [0.2404281, 0.21296902, 0.05863526, 0.0], "pool": [0.47058827, 0.11764707, 0.0, 1.5, 0.0], "preferred": false, "link": 0.0, "total": 2.6495769, "rank": 3, "logit": -8.64762211, "after": 2},
+    {"name": "Context::trial", "file": "context.rs", "line": 85, "ranks": [34, 39, null, null, 5, null], "chunks": [0.51703], "fields": [0.0, 0.15247035, 0.0, 0.81819713], "pool": [0.40000001, 0.0952381, 0.0, 1.07142854, 0.0], "preferred": true, "link": 0.23460282, "total": 2.10873294, "rank": 4, "logit": -7.45127964, "after": 1},
+    {"name": "ContextEngine::active_with_filter", "file": "lib.rs", "line": 261, "ranks": [47, 33, null, null, 6, null], "chunks": [0.470173, 0.45865113, 0.51490241], "fields": [0.1045957, 0.16067842, 0.07555265, 0.0], "pool": [0.44444448, 0.10526317, 0.0, 1.0, 0.0], "preferred": true, "link": 0.36000857, "total": 1.89924705, "rank": 6, "logit": -10.81221294, "after": 6},
+    {"name": "SessionHit::agent", "file": "session.rs", "line": 41, "ranks": [5, 4, null, null, 105, null], "chunks": [0.42230263], "fields": [0.0, 0.0, 0.0, 0.0], "pool": [0.66666669, 0.15384616, 0.0, 0.19230771, 0.0], "preferred": true, "link": 0.0, "total": 0.93787938, "rank": 23, "logit": -10.85059261, "after": 7},
+    {"name": "ContextEngine::code_decision", "file": "code/decision.rs", "line": 60, "ranks": [65, 58, null, null, 32, null], "chunks": [0.35789931, 0.47072321, 0.46392605, 0.37858689], "fields": [0.0, 0.01651294, 0.02693697, 0.0], "pool": [0.16326532, 0.03773585, 0.0, 0.53571427, 0.0], "preferred": true, "link": 0.0, "total": 0.5627498, "rank": 50, "logit": -9.8831892, "after": 5},
+    {"name": "only_skip_for_the_matching_test_and_callee", "file": "code/rank.rs", "line": 335, "ranks": [46, 47, null, null, 30, null], "chunks": [0.47304484], "fields": [0.0, 0.08053282, 0.10812476, 0.0], "pool": [0.14545456, 0.03571429, 0.0, 0.38461542, 0.0], "preferred": false, "link": 0.0, "total": 0.39880532, "rank": 67, "logit": -9.64957619, "after": 4},
+    {"name": "Rerank::offline", "file": "rerank.rs", "line": 116, "ranks": [null, null, null, null, 33, null], "chunks": [0.47023827], "fields": [0.0, 0.0, 0.0, 0.0], "pool": [0.12903225, 0.03225806, 0.0, 0.35714287, 0.0], "preferred": true, "link": 0.0, "total": 0.39861751, "rank": 68, "logit": -11.03473663, "after": 8}
+  ]},
+  {"query": "Can previewing a pending rule change the actual context?", "first": "lib.rs:84–87", "floor": 0.49354935, "spread": 0.17244649, "mean": 0.38112049, "sigma": 0.06005747, "bins": [0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 8, 16, 42, 47, 55, 61, 53, 56, 19, 12, 3, 2, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "counts": [29, 352, 0], "pooled": 245, "raw": 381, "rows": [
+    {"name": "ContextEngine::simulate_with_filter", "file": "lib.rs", "line": 192, "ranks": [2, 2, 1, 1, 2, null], "chunks": [0.39469984, 0.56531507, 0.48933536], "fields": [3e-08, 1.0, 0.2271872, 0.0], "pool": [0.80000001, 0.2, 1.0, 1.5, 0.0], "preferred": true, "link": 0.85407352, "total": 4.99615431, "rank": 1, "logit": -2.45002294, "after": 1},
+    {"name": "Context", "file": "context.rs", "line": 16, "ranks": [null, 281, null, null, 25, null], "chunks": [0.46062332], "fields": [0.0, 0.0, 0.0, 0.0], "pool": [0.42105266, 0.09090909, 0.0, 0.88235295, 0.0], "preferred": true, "link": 2.20000005, "total": 2.75961828, "rank": 3, "logit": -7.59010839, "after": 5},
+    {"name": "Coverage::pending_unreviewed_count", "file": "pack.rs", "line": 161, "ranks": [5, 5, null, null, 3, null], "chunks": [0.54533988], "fields": [0.0, 0.0, 0.0, 0.0], "pool": [0.5714286, 0.14285715, 0.0, 1.25, 0.0], "preferred": true, "link": 0.0, "total": 2.51195383, "rank": 4, "logit": -7.28417587, "after": 3},
+    {"name": "dense_scores_cannot_override_review", "file": "retrieval.rs", "line": 424, "ranks": [9, 10, null, null, 4, null], "chunks": [0.49844009, 0.5434469], "fields": [0.0, 0.25327861, 0.35684064, 0.0], "pool": [0.44444448, 0.10526317, 0.0, 1.15384614, 0.0], "preferred": false, "link": 0.0, "total": 1.44574225, "rank": 9, "logit": -7.06112432, "after": 2},
+    {"name": "references", "file": "code.rs", "line": 173, "ranks": [14, 14, null, null, 12, null], "chunks": [0.40222463, 0.48916453], "fields": [0.0, 0.06199025, 0.0, 0.0], "pool": [0.34782609, 0.08695652, 0.0, 0.71428573, 0.0], "preferred": true, "link": 0.0, "total": 1.24099386, "rank": 12, "logit": -7.31727839, "after": 4},
+    {"name": "Prediction::snapshot", "file": "code/decision.rs", "line": 15, "ranks": [114, 116, null, null, 9, null], "chunks": [0.49496949], "fields": [0.0, 0.0, 0.0, 0.0], "pool": [0.06557377, 0.01612903, 0.0, 0.9375, 0.0], "preferred": true, "link": 0.0, "total": 1.00421333, "rank": 19, "logit": -10.03627682, "after": 8},
+    {"name": "measure_fixed_point", "file": "evidence.rs", "line": 35, "ranks": [7, 7, null, null, 343, null], "chunks": [0.30936465], "fields": [0.0, 0.15705812, 0.0, 1.0], "pool": [0.5, 0.125, 0.0, 0.31914896, 0.0], "preferred": true, "link": 0.0, "total": 0.74314553, "rank": 35, "logit": -9.1970005, "after": 7},
+    {"name": "INSTRUCTION", "file": "code/rank.rs", "line": 20, "ranks": [12, 15, null, null, 207, null], "chunks": [0.37558824], "fields": [0.0, 0.0, 0.0, 0.0], "pool": [0.38095239, 0.08333334, 0.0, 0.375, 0.0], "preferred": true, "link": 0.0, "total": 0.60087299, "rank": 57, "logit": -8.20816135, "after": 6}]}];
+const el = id => document.getElementById(id);
+const fmt = n => n.toFixed(3);
+const sum = a => a.reduce((s, x) => s + x, 0);
+const rr = r => r ? 10 / (9 + r) : 0;
+let trace, selected;
+
+function showQuery() {
+  trace = traces[el('example').selectedIndex];
+  selected = trace.rows.find(r => r.after === 1);
+  const [text, both, dense] = trace.counts;
+  const union = sum(trace.counts);
+  const cutoff = trace.mean + 2 * trace.sigma;
+  const peak = Math.max(...trace.bins);
+  el('question').textContent = trace.query;
+  el('hist').innerHTML = trace.bins.map(n => '<i style="height:' + (100*n/peak) + '%"></i>').join('') +
+    '<b></b><b style="left:' + (100*cutoff) + '%"></b>';
+  el('threshold').innerHTML = 'Keep cosine ≥ 0.30 or a positive outlier above <span class="orange">μ + 2σ = ' +
+    fmt(cutoff) + '</span>. Here the outliers already pass 0.30. <b>' + (dense+both) + ' pass, ' + (381-dense-both) + ' drop.</b>';
+  el('union').textContent = (text+both) + ' BM25 + ' + (dense+both) + ' vector − ' + both + ' shared = ' + union;
+  el('counts').innerHTML = ['BM25 only','Both','Vector only'].map((label,i) =>
+    '<span><b>' + trace.counts[i] + '</b>' + label + '</span>').join('');
+  el('merge').textContent = 'Each ID keeps separate definition, passage and dense ranks. ' +
+    (trace.rows[0].ranks[2] ? 'One phrase match also earns a local vector vote.' : 'No phrase or gloss votes fired here.');
+  el('pool').textContent = trace.pooled + ' symbols contribute to file maxima. Graph expansion adds ' +
+    (trace.raw-union) + (trace.raw-union === 1 ? ' new symbol to the ' : ' new symbols to the ') + union + ' candidates. Verification and diversification turn the ' +
+    trace.raw + ' scored candidates into 34 hits.';
+  showRows();
+  inspect();
+}
+
+function showRows() {
+  const key = r => [trace.rows.indexOf(r), r.after, r.ranks[4], r.rank][el('order').selectedIndex];
+  const rows = trace.rows.slice().sort((a,b) => key(a) - key(b));
+  el('rows').replaceChildren(...rows.map(r => {
+    const button = document.createElement('button');
+    button.className = 'grid';
+    button.setAttribute('aria-pressed', r === selected);
+    const at = trace.rows.indexOf(r) + 1;
+    button.innerHTML = '<span>' + r.name + '<small>' + r.file + ' · ' + r.line + '</small></span>' +
+      [r.ranks[0],r.ranks[1],r.ranks[4],r.rank,at].map(n => '<span>' + (n || '–') + '</span>').join('') +
+      '<b class="teal">' + r.after + '</b><span>' + fmt(r.logit) + '</span>';
+    button.onclick = () => {
+      selected = r;
+      for (const b of el('rows').children) b.setAttribute('aria-pressed', b === button);
+      inspect();
+      document.querySelector('.detail').scrollIntoView({block:'nearest'});
+    };
+    return button;
+  }));
+}
+
+// Both captures have full coverage, unit phrase weight and no exact-name or other boosts.
+function calculate(t,r) {
+  const [def,body,phrase,local,dense,gloss] = r.ranks;
+  const s = Math.max(...r.chunks);
+  const votes = [.8*rr(def), .2*rr(body), .55*rr(phrase) + .45*rr(local), 1.5*rr(dense), rr(gloss)];
+  const L = votes[0] + votes[1];
+  const F = Math.hypot(...r.fields)/2;
+  const a = Math.min(1,t.spread/.05);
+  const text = L + F - a*Math.min(L,F);
+  const z = Math.max(0,s-t.floor)/Math.max(.05,t.spread);
+  const file = .08*sum(r.pool);
+  const support = sum(votes)**2 / sum(votes.map(x => x*x));
+  const role = r.preferred ? 1 : support/(support+1);
+  const parts = [text,votes[2],votes[3],z+z*z,votes[4],file];
+  const total = sum(parts)*role + r.link;
+  return {s,votes,L,F,text,z,file,role,parts,total};
+}
+
+function inspect() {
+  const r = selected;
+  const {s,votes,L,F,text,z,file,role,parts,total} = calculate(trace,r);
+  const names = ['Text','Phrase','Dense rank','Similarity','Gloss','File','Graph'];
+  const colors = ['#3066b8','#a53d78','#008477','#885aba','#477a32','#df9941','#516b88'];
+  const values = [...parts.map(x => x*role),r.link];
+  const at = trace.rows.indexOf(r) + 1;
+  el('symbol').textContent = r.name + ' · ' + fmt(total);
+  el('source').innerHTML = '<a href="https://github.com/phodal/memora/blob/66e9543073abf7622c363147dbb01d81e57071d7/crates/context/src/' +
+    r.file + '#L' + r.line + '">' + r.file + ':' + r.line + '</a> · Contributions after role weighting, rounded for display';
+  el('bar').innerHTML = values.map((x,i) => '<i style="flex:' + x + ';background:' + colors[i] + '"></i>').join('');
+  el('keys').innerHTML = values.map((x,i) => x ? '<span style="--color:' + colors[i] + '">' + names[i] + ' <b>' + fmt(x) + '</b></span>' : '').join('');
+  const box = (title,info,lines) => '<div><h3>' + title + '</h3><p class="note">' + info + '</p><code>' + lines.join('<br>') + '</code></div>';
+  el('math').innerHTML =
+    box('Rank votes', 'R(r) = 10 / (9 + r). Missing ranks contribute zero.', [
+      'Definition + body = ' + fmt(votes[0]) + ' + ' + fmt(votes[1]) + ' = ' + fmt(L),
+      'Phrase + local vector = ' + (votes[2] ? '0.55 R(1) + 0.45 R(1) = 1' : '0'),
+      'Dense = 1.5 R(' + r.ranks[4] + ') = ' + fmt(votes[3]) + ' · Gloss = 0']) +
+    box('Text overlap', 'Signature, implementation, calls and documentation each vote once. Both runs have full coverage and spread above 0.05.', [
+      'Fields = [' + r.fields.map(fmt).join(', ') + ']',
+      'F = ‖fields‖₂ / 2 = ' + fmt(F),
+      'max(' + fmt(L) + ', ' + fmt(F) + ') = ' + fmt(text)]) +
+    box('Cosine above the tenth hit', 'Only the upper tail earns this extra vote. The dense rank vote still counts below the floor.', [
+      's = max(' + r.chunks.map(fmt).join(', ') + ') = ' + fmt(s),
+      'z = max(0, s − ' + trace.floor.toFixed(5) + ') / ' + trace.spread.toFixed(5) + ' = ' + fmt(z),
+      'z + z² = ' + fmt(z+z*z)]) +
+    box('File, role and graph', 'Take the maximum in each channel across the file. ' +
+      (r.preferred ? 'The source role matches.' : 'The test role discounts the subtotal by effective vote diversity.'), [
+      'File maxima = [' + r.pool.map(fmt).join(', ') + ']',
+      'Bonus = 0.08 × ' + fmt(sum(r.pool)) + ' = ' + fmt(file),
+      '(' + fmt(sum(parts)-file) + ' + ' + fmt(file) + ') × ' + fmt(role) + ' + ' + fmt(r.link) + ' ≈ ' + fmt(total)]);
+  el('movement').innerHTML = 'Score #' + r.rank + ' → shortlist #' + at + ' → <strong>BGE #' + r.after +
+    '</strong> (logit ' + fmt(r.logit) + '). The CLI returns this range first · <strong>' + trace.first + '</strong>.';
+}
+
+// File ranks after deduplicating paths within each branch of the Chinese trace.
+const paths = [
+  ['lib.rs',1,1], ['pack.rs',2,2], ['retrieval.rs',3,5], ['context.rs',4,3],
+  ['session.rs',5,8], ['rerank.rs',6,6], ['code/decision.rs',7,7], ['code.rs',8,10],
+  ['code/rank.rs',null,4], ['passages.rs',null,9]
+];
+function showFiles() {
+  const mode = el('branch').selectedIndex;
+  const vote = rank => rank ? 1/(8+rank) : 0;
+  const scores = paths.map(([path,a,b]) => {
+    const x = mode === 2 ? 0 : vote(a);
+    const y = mode === 1 ? 0 : vote(b);
+    return {path,a,b,x,y,total:x+y};
+  });
+  const segment = (rank,value,color) => value ?
+    '<span style="background:' + color + ';width:' + 450*value + '%">1/' + (8+rank) + '</span>' : '';
+  el('files').innerHTML = scores.sort((a,b) => b.total-a.total).slice(0,5).map((r,i) =>
+    '<div class="file"><b>' + (i+1) + ' · ' + r.path + '</b><div>' +
+    segment(r.a,r.x,'#3066b8') + segment(r.b,r.y,'#008477') +
+    '</div><strong>' + r.total.toFixed(4) + '</strong></div>').join('');
+}
+el('branch').onchange = showFiles;
+showFiles();
+
+el('order').onchange = showRows;
+el('example').onchange = showQuery;
+showQuery();
+</script>
+</html>
