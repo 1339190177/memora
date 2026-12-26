@@ -467,3 +467,113 @@ fn issue_evidence_respects_explicit_paths_exact_names_and_live_visibility() -> R
     assert!(!hits(&index, issue)?.iter().any(|h| h.0 == "queue.py"));
     Ok(())
 }
+
+#[test]
+fn live_verification_rejects_edits_and_symlink_swaps_after_a_cached_read() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("lib.rs"),
+        "fn cachedTarget() { let payload = \"cachedNeedleTerm\"; }\n",
+    )?;
+    fs::write(
+        root.join("peer.rs"),
+        "fn cachedTarget() { let payload = \"cachedNeedleTerm\"; }\n",
+    )?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    assert_eq!(hits(&index, "cachedNeedleTerm")?[0].1, "cachedTarget");
+    let deps = index.dependencies("lib.rs")?;
+    assert!(deps.stale.is_empty());
+
+    fs::write(
+        root.join("lib.rs"),
+        "fn editedTarget() { let payload = \"editedNeedleTerm\"; }\n",
+    )?;
+    let stale = index.search("cachedTarget", 12, false, &[])?;
+    assert!(
+        stale.hits.iter().all(|hit| hit.location.path != "lib.rs"),
+        "{:?}",
+        stale
+            .hits
+            .iter()
+            .map(|hit| &hit.location.path)
+            .collect::<Vec<_>>()
+    );
+    assert!(stale.stale.iter().any(|path| path == "lib.rs"));
+    assert_eq!(index.dependencies("lib.rs")?.stale, vec!["lib.rs"]);
+
+    fs::write(
+        root.join("lib.rs"),
+        "fn cachedTarget() { let payload = \"cachedNeedleTerm\"; }\n",
+    )?;
+    assert_eq!(hits(&index, "cachedNeedleTerm")?[0].1, "cachedTarget");
+    #[cfg(unix)]
+    {
+        fs::remove_file(root.join("lib.rs"))?;
+        std::os::unix::fs::symlink(root.join("peer.rs"), root.join("lib.rs"))?;
+        let swapped = index.search("cachedTarget", 12, false, &[])?;
+        assert!(
+            swapped.hits.iter().all(|hit| hit.location.path != "lib.rs"),
+            "symlink replacement must not reuse a confined digest"
+        );
+        assert!(swapped.stale.iter().any(|path| path == "lib.rs"));
+    }
+    Ok(())
+}
+
+#[test]
+fn quoted_substring_search_finds_every_file_that_shares_a_blob() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let source = "fn holder() { let payload = \"sharedQuotedNeedle99\"; }\n";
+    fs::write(root.join("a.rs"), source)?;
+    fs::write(root.join("b.rs"), source)?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let blobs: i64 = db.query_row(
+        "SELECT count(DISTINCT r.blob) FROM code_file f JOIN code_blob_ref r ON r.file=f.id WHERE f.project=?",
+        [root.to_str().unwrap()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(blobs, 1);
+    let found = hits(&index, "\"sharedQuotedNeedle99\"")?;
+    let paths: Vec<_> = found.iter().map(|hit| hit.0.as_str()).collect();
+    assert!(paths.contains(&"a.rs"), "{paths:?}");
+    assert!(paths.contains(&"b.rs"), "{paths:?}");
+    Ok(())
+}
+
+#[test]
+fn implementation_search_keeps_test_neighbors_for_graph_ranking() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("api.rs"),
+        "use crate::storage;\nfn entry() { store(); }\n",
+    )?;
+    fs::write(root.join("storage.rs"), "fn store() {}\n")?;
+    fs::write(
+        root.join("suite.rs"),
+        "#[test] fn exercise() { store(); }\n",
+    )?;
+    commit(&root);
+    let db = Connection::open_in_memory()?;
+    let index = CodeIndex::new(&db, root.to_str().unwrap());
+    index.refresh()?;
+    let found = hits(&index, "implementation of store")?;
+    assert!(
+        found
+            .iter()
+            .any(|hit| hit.0 == "storage.rs" && hit.1 == "store"),
+        "{found:?}"
+    );
+    Ok(())
+}
