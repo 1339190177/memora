@@ -93,11 +93,12 @@ flowchart LR
 
 ## Context Engine
 
-[Open the algorithm replay locally](context-engine.html) or [download the standalone HTML](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-engine.html). Start with **What · 4,096**. The five views follow one query from symbol lookup to the last two lines selected.
-
-For semantic search, jump to [vector recall and reranking](#vector-recall-and-reranking).
+[Lexical replay](context-engine.html) · [Download HTML](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-engine.html) · [Vector recall and reranking](#vector-recall-and-reranking)
 
 ### Reproduce the example
+
+<details>
+<summary>What · 4,096 tokens · lexical CLI commands</summary>
 
 The [README diagram](../README.md#context-engine) uses a lexical query at [3d19c5d](https://github.com/phodal/memora/tree/3d19c5deb31643c9bfaaff225a8739ff140549ce), with one manually approved rule in an empty database. Run from a Memora checkout on macOS or Linux with a CLI built from the same revision.
 
@@ -109,7 +110,9 @@ memora --db "$db" task-context "ContextEngine::simulate recall preview tests" \
   --lexical --intent what --budget-tokens 4096
 ```
 
-The command returns the final evidence. The replay also includes intermediate measurements from a separate build with diagnostic logging. All nine responses matched the original captures after excluding session-specific handles. Counts depend on the checkout, history and approved rules. These runs used no model or imported sessions.
+Nine CLI outputs matched the diagnostic build, excluding session handles. No models or imported sessions.
+
+</details>
 
 ### 1. Rank symbols and follow calls
 
@@ -188,61 +191,85 @@ On a [fixed bilingual regression set](../eval/evidence/budget/task/README.md), M
 
 ### Vector recall and reranking
 
-[Inspect three recorded queries](context-fusion.html) · [Download the standalone replay](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-fusion.html) · [Reproduce the traces](#reproduce-the-vector-traces)
+[Interactive replay](context-fusion.html) · [Download HTML](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-fusion.html) · [Reproduce](#reproduce-the-vector-traces)
 
-**Can pending rules leak into agent recall?** The first returned range is [context.rs, lines 84–111](https://github.com/phodal/memora/blob/66e9543073abf7622c363147dbb01d81e57071d7/crates/context/src/context.rs#L84-L111). It shows how `Context::trial` clones candidates for a local simulation. Follow that symbol across the [search pipeline](../crates/code/src/search/pipeline.rs) on a checkout containing only `crates/context`.
+**Can pending rules leak into agent recall?** · [`Context::trial`](https://github.com/phodal/memora/blob/66e9543073abf7622c363147dbb01d81e57071d7/crates/context/src/context.rs#L84-L111) · `crates/context` only
 
-#### 1. Give each symbol one vector rank
+#### 1. Vector recall
 
-| Operation | Algorithm | Recorded values |
+| Qwen3 | Operation | Result |
 | --- | --- | --- |
-| Index | [Encode](../crates/code/src/vectors.rs) each safe chunk as `path name\nprefix\nbody` with Qwen3. [Normalize](../crates/model/src/unit.rs) each 1,024-dimensional vector to unit length. | 436 chunk vectors |
-| Query | [Encode the programming question](../crates/code/src/search.rs) with a retrieval instruction. Scan compatible vectors and compute cosine by dot product. | Two chunks of the top test score 0.57051 and 0.58138. |
-| Collapse | [Keep the maximum](../crates/code/src/search/dense.rs) per symbol before computing population mean and standard deviation. Lower chunk ID breaks ties. | 381 maxima, μ = 0.38352, σ = 0.06252 |
-| Accept | Keep `s ≥ 0.30` **or** `σ > 0 and s > max(0, μ + 2σ)`. The second rule can rescue a weak outlier in a low-scoring corpus. | μ + 2σ = 0.50857, so the absolute rule covers all 352 accepted symbols. |
-| Merge | Rank by decreasing similarity, breaking ties by symbol ID. In the ordinary bounded scan, take the top 1,536 plus passing symbols already in the candidate map. | 65 BM25 IDs ∪ 352 dense IDs = 355. Only 62 appear in both. |
+| [Index](../crates/code/src/vectors.rs) | `path name\nprefix\nbody` → [L2 normalization](../crates/model/src/unit.rs) | 436 × 1,024 |
+| [Scan](../crates/code/src/search.rs) | `cosine = unit(query) · unit(chunk)` | 436 scores |
+| [Group by symbol](../crates/code/src/search/dense.rs) | Max cosine, then lowest chunk ID | 381 maxima |
+| Filter | `s ≥ 0.30` or `σ > 0 and s > max(0, μ + 2σ)` | μ = 0.38352, σ = 0.06252 → 352 pass |
+| [Union by ID](../crates/code/src/search/pipeline.rs) | 65 BM25 + 352 dense − 62 shared | **355 symbols** |
 
-The definition and passage lists here cover the same 65 IDs in different orders. Three IDs survive solely on lexical evidence. Another 290 enter through vector recall. A missing or incompatible index leaves lexical retrieval available.
+<details>
+<summary>Candidate limits and missing vectors</summary>
 
-#### 2. Fuse five votes and calibrate the text score
+Ordinary scan · top 1,536 by cosine, then symbol ID, plus passing IDs already recalled. Missing or incompatible vectors leave lexical retrieval available.
 
-[Rank fusion](../crates/code/src/search/recall.rs) uses one-based `R(r) = 10 / (9 + r)`. A missing rank contributes zero. The five votes are also the inputs to file pooling.
+</details>
 
-| Channel | Default vote | `Context::trial` |
+#### 2. Five channel votes
+
+[Rank fusion](../crates/code/src/search/recall.rs) · `R(r) = 10 / (9 + r)` · ranks start at 1 · missing = 0
+
+| Channel | Default vote | Rank | Vote |
+| --- | --- | ---: | ---: |
+| Definition | `0.80 R(definition)` | 34 | 0.18605 |
+| Passage | `0.20 R(passage)` | 39 | 0.04167 |
+| Phrase | `w × (0.55 R(phrase) + 0.45 c R(local))` | – | 0 |
+| Dense | `1.50 c R(dense)` | 5 | 1.07143 |
+| [Chinese gloss](../crates/code/src/search/offline.rs) | `R(gloss)` | – | 0 |
+
+<details>
+<summary>Local rank, constraint weight and index coverage</summary>
+
+| Parameter | Calculation |
+| --- | --- |
+| Local vector rank | Replay 02 · `simulate_with_filter` ranks #1 among phrase matches and #2 globally → 1.000 phrase + 1.364 dense |
+| Constraint weight `w` | Precise match on `0 < m < n` candidates → `1 + ln(n/m) / ln(n)`, otherwise 1 |
+| Coverage `c` | Manual runs = 1. Incomplete automatic index without manual vectors = indexed briefs / total symbols |
+| [Partial fusion](../crates/code/src/search/fusion.rs) | At 50% coverage, rank 5 → 0.536 by default, 0.789 with continuous fusion using `1.50 × 10 / (9 + r/c)` |
+| Offline gloss | `MEMORA_CODE_EXPANSION=1` + indexed bilingual terms |
+
+</details>
+
+#### 3. Calibration, file votes and graph
+
+[Calibration](../crates/code/src/search/rerank.rs) · exact name, named file or reference → use `L` directly. Otherwise use the following calculation.
+
+| Signal | Formula | Replay 01 |
 | --- | --- | ---: |
-| Definition BM25 | `0.80 R(definition)` | #34 → 0.18605 |
-| Passage BM25 | `0.20 R(passage)` | #39 → 0.04167 |
-| Phrase or constraint | `w × (0.55 R(phrase) + 0.45 c R(local))` | 0 |
-| Global dense rank | `1.50 c R(dense)` | #5 → 1.07143 |
-| [Offline Chinese gloss](../crates/code/src/search/offline.rs) | `R(gloss)` from indexed bilingual terms when `MEMORA_CODE_EXPANSION=1` | 0 |
+| Lexical | `L = definition + passage` | 0.22771 |
+| Fields | `F = ‖[signature, implementation, calls, docs]‖₂ / 2` | 0.41614 |
+| Top 10 cosines | `Δ = best − floor`, `a = c × min(Δ / 0.05, 1)` | Δ = 0.08197, a = 1 |
+| Text | `L + F − a × min(L, F)` | 0.41614 |
+| Relative cosine | `z = max(0, s − floor) / max(0.05, Δ)` | 0.21500 |
+| Similarity | `c × (z + z²)` | +0.26123 |
+| Dense rank | `1.50 R(5)` | +1.07143 |
+| File support | `0.08 × sum(channel maxima)` | +0.12533 |
+| [One hop](../crates/code/src/search/expand.rs) | `max(link, route)` | +0.23460 |
+| **Total** | **#4 of 356 after graph expansion** | **2.10873** |
 
-- **Local vs global rank.** In replay 02, `simulate_with_filter` ranks second globally but first among phrase matches with a vector. The phrase vote is `0.55 + 0.45 = 1` beside the global `1.50 R(2) = 1.364`. For precise constraints matching `m` of `n` candidates, `w = 1 + ln(n/m) / ln(n)` when `0 < m < n`. Otherwise `w = 1`.
-- **Coverage.** Both manual runs use `c = 1`. An incomplete automatic index without manual vectors uses indexed briefs divided by total symbols. At half coverage, dense rank 5 contributes 0.536 by default. Eligible [continuous fusion](../crates/code/src/search/fusion.rs) instead uses `1.50 × 10 / (9 + r/c)`, giving 0.789.
+<details>
+<summary>Field normalization, file maxima and role weighting</summary>
 
-[Calibration](../crates/code/src/search/rerank.rs) uses the *distance* between the ten best cosine scores as well as rank. It runs when no candidate has an exact match, named file or reference. Otherwise the text term stays at the definition plus passage vote `L`.
+- Per field · top 64 by BM25 → `(relevance / best) × R(rank)` → `[0, 0.15247, 0, 0.81820]`.
+- No cosine → `z = 0`. Below the floor, the dense rank vote still counts.
+- File pool · 194 exact, named or ≥ 0.08 candidates → `context.rs` maxima `[0.400, 0.09524, 0, 1.07143, 0]`.
+- Nonpreferred role without named file or references → multiply the pre-graph subtotal by `h / (h + 1)`, where `h = sum(votes)² / sum(vote²)` or 1 for zero votes.
+- [File diversity](../crates/code/src/search/recall.rs) · two leading hits in `pack.rs` → defer the repeat → `trial` moves from #4 to #3.
 
-| Calculation | Replay 01 |
-| --- | --- |
-| For each field, normalize its top 64 BM25 hits by the winner and multiply by `R(rank)`. Combine signature, implementation, calls and documentation as `F = ‖fields‖₂ / 2`. | `[0, 0.15247, 0, 0.81820]` → 0.41614 |
-| Let `floor` be the lowest cosine among up to ten leaders and `Δ = best − floor`. Subtract overlapping text evidence with `a = c × min(Δ / 0.05, 1)`. | Δ = 0.08197, a = 1, so `L + F − a × min(L,F)` = max(0.22771, 0.41614) = 0.41614 |
-| Compute `z = max(0, s − floor) / max(0.05, Δ)`. A missing similarity gives zero. | (0.51703 − 0.49941) / 0.08197 ≈ 0.215. The extra vote `c × (z + z²)` is 0.26123. |
-
-The 0.05 denominator limits the effect of near ties. A symbol below the floor can still earn a dense rank vote. Here the subtotal is **0.41614 + 0.26123 + 1.07143 = 1.74880**. Phrase, gloss, identifier, literal, focus, purpose and call-site signals add zero for this symbol.
-
-#### 3. Pool by file and follow calls
-
-| Stage | Effect on `Context::trial` |
-| --- | --- |
-| File support | Exact, named or ≥ 0.08 candidates contribute to file maxima (194 here). For `context.rs`, add `0.08 × sum([0.400, 0.09524, 0, 1.07143, 0]) = 0.12533`. Repeated definitions cannot multiply a channel. |
-| Role | This source matches the requested role. For a nonpreferred role without a named file or references, multiply by `h / (h + 1)`, with `h = sum(votes)² / sum(vote²)` or 1 for zero votes. |
-| [One-hop expansion](../crates/code/src/search/expand.rs) | Add `max(link, route) = 0.23460`. The graph also introduces one new symbol. The resulting 2.10873 ranks **4th of 356**. |
-| [Diversification](../crates/code/src/search/recall.rs) and verification | Both leading scores belong to `pack.rs`. Reserving representatives from distinct files moves the second hit back. The verified list has 34 hits, with `trial` **3rd**. |
+</details>
 
 #### Bilingual file fusion
 
-A dictionary branch can merge two search results **before BGE**. With working dense retrieval the [dictionary](../crates/code/src/dictionary.rs) normally stays off. For `预览待审核的记忆会改变实际召回的上下文吗` we set `MEMORA_CODE_DICTIONARY=1` to run an additional English lexical search.
+`预览待审核的记忆会改变实际召回的上下文吗` · [Dictionary](../crates/code/src/dictionary.rs) enabled with `MEMORA_CODE_DICTIONARY=1`
 
-[Each branch votes once per distinct path](../crates/code/src/search/bilingual.rs). With eight distinct original files, a file at rank `r` gets `1 / (8 + r)` from that branch. The third and fourth files switch places. In the [interactive replay](context-fusion.html), switch between the two branches to see each vote.
+[One vote per file per branch](../crates/code/src/search/bilingual.rs) · 8 original files → `Σ 1 / (8 + rank)`
 
 | File | Original | English | Sum | Merged |
 | --- | ---: | ---: | ---: | ---: |
@@ -252,11 +279,11 @@ A dictionary branch can merge two search results **before BGE**. With working de
 | `retrieval.rs` | 3 | 5 | 0.1678 | 4 |
 | `rerank.rs` | 6 | 6 | 0.1429 | 5 |
 
-The task path can pin an explicit target. It interleaves the two hit lists, promotes one representative for each of the five leading files, deduplicates by path, symbol and start line, then truncates to the limit. The [planner’s later file vote](#2-select-files-by-reciprocal-rank-fusion) uses different lists and a different denominator.
+Pin explicit target → interleave hits → promote five file representatives → deduplicate by path, name and start line → truncate. [Planner RRF](#2-select-files-by-reciprocal-rank-fusion) runs later.
 
-#### 4. Rerank query and snippet pairs
+#### 4. BGE reranking
 
-With `MEMORA_CODE_RERANK=1`, eligible semantic tasks send up to eight hits to the local [BGE cross-encoder](../crates/model/src/rerank.rs). Each pair contains the retrieval query and `path symbol\n` followed by at most 768 snippet characters. The [stable sort](../crates/code/src/search/bilingual.rs) uses descending logits alone. Equal scores preserve input order and hits beyond eight stay in place.
+`MEMORA_CODE_RERANK=1` · 34 verified hits → [8 query–snippet pairs](../crates/model/src/rerank.rs) → [stable sort by descending logit](../crates/code/src/search/bilingual.rs) · 26 unchanged
 
 | Replay 01 | Dense rank | Score rank | Before BGE | Logit | After BGE |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -264,9 +291,20 @@ With `MEMORA_CODE_RERANK=1`, eligible semantic tasks send up to eight hits to th
 | `stale_vitality_demotes_confirmed_recall` | 1 | 3 | 2 | −8.648 | 2 |
 | `pending_unreviewed_count` | 3 | 1 | 1 | −8.910 | 3 |
 
-Lexical-only, structural and literal-only tasks skip this step. Other guards include sensitive inputs, fewer than two hits, a query over 1,024 UTF-8 bytes or an exact first name. A failed request, wrong model, invalid index set or nonfinite score preserves the input order. [Source preferences and packing](../crates/code/src/navigation/compact/task.rs) can still change what reaches the agent.
+<details>
+<summary>BGE inputs and fallback</summary>
+
+- Pair · query × (path + symbol + first 768 snippet characters).
+- Skip · lexical-only, structural, literal-only, sensitive, fewer than two hits, query over 1,024 UTF-8 bytes or exact first name.
+- Preserve order · request failure, wrong model, invalid indices or nonfinite scores.
+- Next · [source preference and packing](../crates/code/src/navigation/compact/task.rs).
+
+</details>
 
 #### Reproduce the vector traces
+
+<details>
+<summary>Models, fixture and CLI commands</summary>
 
 Use a default-feature CLI built at [66e9543](https://github.com/phodal/memora/tree/66e9543073abf7622c363147dbb01d81e57071d7). The captures used isolated loopback ports with `llama-server` b12973, eight slots and an 8,192-token context. For a fresh database use the [default ports](#local-models) if free, or save your own ports in that database’s workbench.
 
@@ -296,7 +334,14 @@ git archive 66e9543 crates/context | tar -x -C "$work/repo"
 )
 ```
 
-The CLI reports final evidence. We recorded intermediate values in a separate diagnostic build and matched paths, ranges and excerpts against the unmodified CLI for all three queries. The first English query starts at `pack.rs:367–368` with lexical or hybrid retrieval alone and `context.rs:84–111` with BGE enabled. These are observations on one fixture. Model builds and corpus changes can affect scores and order.
+| First range · query 01 | CLI result |
+| --- | --- |
+| Lexical or hybrid | `pack.rs:367–368` |
+| Hybrid + BGE | `context.rs:84–111` |
+
+All three diagnostic traces matched the unmodified CLI on paths, ranges and excerpts. Scores depend on the corpus and model build.
+
+</details>
 
 ## MCP integration
 

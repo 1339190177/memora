@@ -77,14 +77,14 @@
 </style>
 <main>
   <header><strong>MEMORA / CONTEXT ENGINE</strong><span>crates/context · <a href="https://github.com/phodal/memora/tree/66e9543073abf7622c363147dbb01d81e57071d7/crates/context">66e9543</a> · <a href="https://github.com/phodal/memora/blob/main/docs/guide.md#vector-recall-and-reranking">Formulas &amp; setup</a></span></header>
-  <h1>How does a symbol reach first place?</h1>
+  <h1>Vector recall and reranking</h1>
   <div class="flex query">
     <div><label for="example">Recorded query · what · 4,096 tokens</label><strong id="question"></strong></div>
     <select id="example"><option>01 · Pending rules</option><option>02 · Preview phrase</option></select>
   </div>
   <noscript>Enable JavaScript for local calculations. All measurements are embedded in this file.</noscript>
   <section>
-    <h2>1 &nbsp; Merge the candidate lists</h2>
+    <h2>1 &nbsp; Candidate union</h2>
     <div class="pair">
       <div>
         <h3>Qwen3 · 436 chunks → 381 symbol maxima</h3>
@@ -102,13 +102,13 @@
   </section>
   <section>
     <div class="flex">
-      <h2>2 &nbsp; Compare the eight hits sent to BGE</h2>
+      <h2>2 &nbsp; Top 8 · BGE reranking</h2>
       <select id="order" aria-label="Order candidates by"><option>Shortlist order</option><option>BGE order</option><option>Vector order</option><option>Score order</option></select>
     </div>
-    <p class="hint note">Select a symbol to inspect its score below. Columns show ranks, except for the BGE logit. A dash means no vote.</p>
+    <p class="hint note">Select a row for the math. Ranks start at 1. Dash = no vote.</p>
     <div id="head" class="grid"><span>Symbol</span><span>Def.</span><span>Body</span><span>Vector</span><span>Score</span><span>Shortlist</span><span>BGE</span><span>Logit</span></div>
     <div id="rows"></div>
-    <p class="hint note">BGE scores each query with the path, symbol and up to 768 snippet characters. A stable sort puts larger logits first. The other 26 hits keep their positions at this step.</p>
+    <p class="hint note">Query × (path + symbol + 768 chars max) → stable sort by logit ↓ · 26 unchanged</p>
   </section>
   <section class="detail" aria-live="polite">
     <h2>3 &nbsp; <span id="symbol"></span></h2>
@@ -120,18 +120,18 @@
   </section>
   <section>
     <div class="flex">
-      <h2>Another query · Fuse two languages by file</h2>
+      <h2>Bilingual file fusion</h2>
       <select id="branch" aria-label="File votes to include">
         <option>Both branches</option><option>Original only</option><option>English only</option>
       </select>
     </div>
     <p lang="zh-CN" class="hint">预览待审核的记忆会改变实际召回的上下文吗</p>
-    <p class="note hint">This run enabled the dictionary alongside Qwen3. Before BGE, each branch casts one vote per distinct path. Switch branches to isolate their contributions with the same denominator.</p>
+    <p class="note hint">Qwen3 + dictionary → one vote per file per branch → Σ 1 / (8 + rank)</p>
     <div class="keys hint"><span style="--color:#3066b8">Original · 8 files</span><span style="--color:#008477">English · 10 files</span></div>
     <div id="files" aria-live="polite"></div>
-    <p class="note hint">The two branches each return 15 hits in lib.rs. Only their first occurrences vote. The merged search promotes one hit per leading file, then fills the remaining slots from interleaved hits, removing duplicates.</p>
+    <p class="note hint">lib.rs · 15 hits per branch → 2 votes → 1/9 + 1/9 = 0.2222</p>
   </section>
-  <p class="note">Three recorded searches with Qwen3-Embedding-0.6B and bge-reranker-v2-m3, both Q8_0. Controls inspect the same measurements offline. Ranks refer to different pools. The planner can still reorder and trim evidence.</p>
+  <p class="note">3 offline traces · Qwen3-Embedding-0.6B + bge-reranker-v2-m3 · Q8_0</p>
 </main>
 <script>
 'use strict';
@@ -172,16 +172,15 @@ function showQuery() {
   el('question').textContent = trace.query;
   el('hist').innerHTML = trace.bins.map(n => '<i style="height:' + (100*n/peak) + '%"></i>').join('') +
     '<b></b><b style="left:' + (100*cutoff) + '%"></b>';
-  el('threshold').innerHTML = 'Keep cosine ≥ 0.30 or a positive outlier above <span class="orange">μ + 2σ = ' +
-    fmt(cutoff) + '</span>. Here the outliers already pass 0.30. <b>' + (dense+both) + ' pass, ' + (381-dense-both) + ' drop.</b>';
+  el('threshold').innerHTML = 's ≥ 0.30 or s &gt; <span class="orange">μ + 2σ (' + fmt(cutoff) +
+    ')</span><br><b>' + (dense+both) + ' retained · ' + (381-dense-both) + ' excluded</b>';
   el('union').textContent = (text+both) + ' BM25 + ' + (dense+both) + ' vector − ' + both + ' shared = ' + union;
   el('counts').innerHTML = ['BM25 only','Both','Vector only'].map((label,i) =>
     '<span><b>' + trace.counts[i] + '</b>' + label + '</span>').join('');
-  el('merge').textContent = 'Each ID keeps separate definition, passage and dense ranks. ' +
-    (trace.rows[0].ranks[2] ? 'One phrase match also earns a local vector vote.' : 'No phrase or gloss votes fired here.');
-  el('pool').textContent = trace.pooled + ' symbols contribute to file maxima. Graph expansion adds ' +
-    (trace.raw-union) + (trace.raw-union === 1 ? ' new symbol to the ' : ' new symbols to the ') + union + ' candidates. Verification and diversification turn the ' +
-    trace.raw + ' scored candidates into 34 hits.';
+  el('merge').textContent = 'File votes from ' + trace.pooled + ' symbols · ' +
+    (trace.rows[0].ranks[2] ? '1 phrase match' : '0 phrase matches');
+  el('pool').textContent = union + ' unique IDs + ' + (trace.raw-union) + ' from graph → ' +
+    trace.raw + ' scored → 34 verified hits → 8 pairs for BGE';
   showRows();
   inspect();
 }
@@ -234,30 +233,29 @@ function inspect() {
   const at = trace.rows.indexOf(r) + 1;
   el('symbol').textContent = r.name + ' · ' + fmt(total);
   el('source').innerHTML = '<a href="https://github.com/phodal/memora/blob/66e9543073abf7622c363147dbb01d81e57071d7/crates/context/src/' +
-    r.file + '#L' + r.line + '">' + r.file + ':' + r.line + '</a> · Contributions after role weighting, rounded for display';
+    r.file + '#L' + r.line + '">' + r.file + ':' + r.line + '</a> · Role weight × ' + fmt(role) + ' · rounded';
   el('bar').innerHTML = values.map((x,i) => '<i style="flex:' + x + ';background:' + colors[i] + '"></i>').join('');
   el('keys').innerHTML = values.map((x,i) => x ? '<span style="--color:' + colors[i] + '">' + names[i] + ' <b>' + fmt(x) + '</b></span>' : '').join('');
   const box = (title,info,lines) => '<div><h3>' + title + '</h3><p class="note">' + info + '</p><code>' + lines.join('<br>') + '</code></div>';
   el('math').innerHTML =
-    box('Rank votes', 'R(r) = 10 / (9 + r). Missing ranks contribute zero.', [
+    box('Rank votes', 'R(r) = 10 / (9 + r) · R(–) = 0', [
       'Definition + body = ' + fmt(votes[0]) + ' + ' + fmt(votes[1]) + ' = ' + fmt(L),
       'Phrase + local vector = ' + (votes[2] ? '0.55 R(1) + 0.45 R(1) = 1' : '0'),
       'Dense = 1.5 R(' + r.ranks[4] + ') = ' + fmt(votes[3]) + ' · Gloss = 0']) +
-    box('Text overlap', 'Signature, implementation, calls and documentation each vote once. Both runs have full coverage and spread above 0.05.', [
+    box('Text overlap', 'Signature · implementation · calls · docs', [
       'Fields = [' + r.fields.map(fmt).join(', ') + ']',
       'F = ‖fields‖₂ / 2 = ' + fmt(F),
       'max(' + fmt(L) + ', ' + fmt(F) + ') = ' + fmt(text)]) +
-    box('Cosine above the tenth hit', 'Only the upper tail earns this extra vote. The dense rank vote still counts below the floor.', [
+    box('Cosine above the tenth hit', 'Coverage = 1 · spread ≥ 0.05', [
       's = max(' + r.chunks.map(fmt).join(', ') + ') = ' + fmt(s),
       'z = max(0, s − ' + trace.floor.toFixed(5) + ') / ' + trace.spread.toFixed(5) + ' = ' + fmt(z),
       'z + z² = ' + fmt(z+z*z)]) +
-    box('File, role and graph', 'Take the maximum in each channel across the file. ' +
-      (r.preferred ? 'The source role matches.' : 'The test role discounts the subtotal by effective vote diversity.'), [
+    box('File, role and graph', '(Subtotal + file) × role + graph', [
       'File maxima = [' + r.pool.map(fmt).join(', ') + ']',
       'Bonus = 0.08 × ' + fmt(sum(r.pool)) + ' = ' + fmt(file),
       '(' + fmt(sum(parts)-file) + ' + ' + fmt(file) + ') × ' + fmt(role) + ' + ' + fmt(r.link) + ' ≈ ' + fmt(total)]);
   el('movement').innerHTML = 'Score #' + r.rank + ' → shortlist #' + at + ' → <strong>BGE #' + r.after +
-    '</strong> (logit ' + fmt(r.logit) + '). The CLI returns this range first · <strong>' + trace.first + '</strong>.';
+    '</strong> (logit ' + fmt(r.logit) + ') · First CLI range <strong>' + trace.first + '</strong>.';
 }
 
 // File ranks after deduplicating paths within each branch of the Chinese trace.

@@ -127,7 +127,7 @@
       <p id="explanation"></p>
       <div id="bar" aria-hidden="true"></div>
       <div class="legend" id="legend"></div>
-      <p class="note">Read left to right in response order. Width shows each item’s share of evidence bytes. The token limit covers the entire JSON response, including metadata.</p>
+      <p class="note">Width = share of evidence bytes · Budget = full JSON</p>
       <div class="stats">
         <div><strong id="bytes"></strong>Response bytes</div>
         <div><strong id="lines"></strong>Code and test lines</div>
@@ -137,13 +137,13 @@
     </div>
     <details>
       <summary>Reproduce this run</summary>
-      <p class="note">Nine local CLI runs used one checkout and one manually approved example rule. Intermediate scores and packing probes come from an instrumented build of the same revision. The command reproduces the final output only. Run from that revision with a fresh database. The command below follows your selection. Results may vary with the checkout and Git history.</p>
+      <p class="note">9 runs · one approved rule · fresh database at the linked revision. Intermediate scores require diagnostic logging.</p>
       <pre id="command"></pre>
     </details>
   </section>
   <section>
     <h2>Evidence in response order</h2>
-    <p class="note">Source and commit links open GitHub. The replay itself works offline.</p>
+    <p class="note">Offline replay · GitHub source links</p>
     <table>
       <thead><tr><th>#</th><th>Kind</th><th>Reference</th><th>Bytes</th></tr></thead>
       <tbody id="rows"></tbody>
@@ -485,13 +485,13 @@ function symbols() {
   const bonus = seed * edge / (1 + seed + edge);
   return '<h2>Why does the third BM25 match win?</h2>' +
     counters([[1,'Exact name'],[150,'After definitions'],[467,'After passages'],[489,'After graph expansion'],[32,'Search hits']]) +
-    '<p>Counts are cumulative until the shortlist. SQLite FTS5 ranks definitions and passages separately. Both lists place the helper first. The qualified name identifies the wrapper exactly.</p>' +
+    '<p>BM25 #3 + exact name vs BM25 #1 + verified call</p>' +
     formula('R(r) = 10 / (9 + r)  ·  lexical = 0.8 R(definition rank) + 0.2 R(passage rank)') +
     grid(['Symbol','Lexical','File','Extra','Score'], [
       [true, 'simulate' + rail([rr(3), file, 10], seed), '0.833', '+0.114', '+10 exact', seed.toFixed(3)],
       [false, 'simulate_with_filter' + rail([1, file, bonus], seed), '1.000', '+0.114', '+' + bonus.toFixed(3) + ' call', (helper + bonus).toFixed(3)]
     ]) +
-    '<p>Both symbols share a file. Each retrieval channel contributes its best vote once. The file bonus is 0.08 × (0.8 + 0.2 + 0.423) ≈ 0.114. These are the nonzero terms for this pair in the lexical run.</p>' +
+    '<p>Shared file bonus = 0.08 × (0.8 + 0.2 + 0.423) ≈ 0.114</p>' +
     '<details><summary>Follow the call from line 177 to line 192</summary>' +
     '<p>Memora checks Git visibility and file digests before following an edge. It propagates frozen seed scores for one hop. The helper has a direct score of 1.114, the edge has confidence 0.9, and the direction matches.</p>' +
     formula('edge = 0.9 × (1.114 + 1) ≈ 1.902<br>bonus = 10.947 × 1.902 / (1 + 10.947 + 1.902) ≈ 1.504') +
@@ -503,10 +503,10 @@ function fileVotes({intent}) {
   if (intent === 'why') {
     return '<h2>History supplies a file before block ranking</h2>' +
       counters([[32,'Search hits'],[1343,'Block candidates'],[12,'Files in plan'],[1319,'Planned lines']]) +
-      '<p>The leading change <code>9fb3b1d</code> points to <code>crates/context/src/lib.rs</code>. The planner adds this path to the query as an explicit anchor. That bypasses the competing function list, so this run skips file rank fusion.</p>' +
+      '<p><code>9fb3b1d</code> → <code>crates/context/src/lib.rs</code> → skip file fusion</p>' +
       formula('Commit coverage = Σ ln(1 + N / df(term))') +
-      '<p>N counts candidate commits. Each matching term votes once per commit across its subject, rationale, paths and changed symbols. A term found in fewer commits contributes more. A semantic match alone cannot nominate the anchor.</p>' +
-      '<p>Choose <b>What</b> or <b>Should</b> to see the two file rankings compete.</p>' +
+      '<p>N = candidate commits · df = commits matching the term</p>' +
+      '<p>What / Should → compare file votes</p>' +
       sources(['code/src/lineage/rank.rs#L22','History anchor'], ['code/src/navigation/compact/task/definitions.rs#L16','Explicit path shortcut']);
   }
   const limit = 12;
@@ -518,12 +518,12 @@ function fileVotes({intent}) {
   const rows = votes.map(({path, ranks, parts, score}, i) =>
     [i < limit, path + rail(parts, votes[0].score), ...ranks.map(x => x || '–'), score.toFixed(4)]);
   return '<h2>Which 12 files enter block selection?</h2>' +
-    '<p>Rank statements and functions separately. Each file gets one vote per list. Here 16 unique files compete for 12 slots. A missing rank contributes zero. Ties preserve the original list order.</p>' +
+    '<p>16 files → 12 slots · one vote per file per list · missing = 0</p>' +
     formula('File vote = Σ 1 / (12 + rank)  ·  tests/context.rs = 1/13 + 1/14 ≈ 0.1484') +
     grid(['Top four files','Stmt.','Func.','Vote'],rows.slice(0,4)) +
     '<details><summary>See the cutoff and four excluded files</summary>' +
     grid(['Other files','Stmt.','Func.','Vote'],rows.slice(4)) + '</details>' +
-    '<p class="note">Green rows enter the block competition. Switch to Why to see the history shortcut.</p>' +
+    '<p class="note">Green = selected · Why = history shortcut</p>' +
     sources(['code/src/navigation/compact/rank.rs#L20','Reciprocal rank fusion']);
 }
 
@@ -541,7 +541,7 @@ function blocks({intent}) {
     '</select></label></div>' +
     counters(history ? [[1343,'Block candidates'],[310,'Selected blocks'],[1319,'Planned lines']] :
       [[1207,'Block candidates'],[283,'Selected blocks'],[1238,'Planned lines']]) +
-    '<p>The planner uses maximal marginal relevance to reward complementary roles and discount repeated lines. Each round picks the highest gain, then updates the remaining costs. Compare the top four candidates below.</p>' +
+    '<p>Pick the highest gain → update overlap and cost → repeat</p>' +
     formula('Gain = base + pair + novelty + graph adjustment − 9 × overlap − 0.48 √(cost + overhead)') +
     grid(['Location and role','Base','Bonus','Cost','Gain'], rows) +
     formula('Winner ≈ ' + base.toFixed(2) + ' + ' + pair + ' + ' + novel + ' − 9 × ' + overlap.toFixed(3) +
@@ -561,17 +561,14 @@ function budget({intent, tokens}, trace) {
     return [n === prefix, (i + 1) + rail([Math.min(t, limit)], limit, !fits),
       format(n), format(t), format(b), fits ? 'Fits' : 'Over'];
   });
-  const allocation = intent === 'why'
-    ? 'Requested history competes up front. The first commit can borrow space after a trial source line. A long commit can lose lower-ranked files.'
-    : 'A matching approved rule shares the budget with code. Unrequested commits wait for unused space.' +
-      (intent === 'should' ? ' The first rule can borrow capacity after a trial source line.' : ' Source comes first on the wire.');
+  const allocation = {why:'History first', should:'Rule and code share the budget', what:'Source first'}[intent];
   return '<h2>How many ranked lines fit?</h2><p>' + allocation + '</p>' +
     counters([[reserved,'Reserved records'],[prefix,'Fitting prefix'],[kept,'After boundary check'],[limit - atBoundary,'Tokens left']]) +
-    '<p>After function prioritization, binary search tests actual JSON prefixes against both limits. Green marks the largest passing probe. The engine can retreat up to 12 lines to finish a block, then measures again.</p>' +
+    '<p>Binary search → largest fitting prefix → retreat ≤ 12 lines to a block boundary</p>' +
     grid(['Probe','Lines','Tokens','Bytes','Result'],rows.slice(-4)) +
     '<details><summary>See all ' + probes.length + ' probes</summary>' +
     grid(['Probe','Lines','Tokens','Bytes','Result'],rows) + '</details>' +
-    '<p class="note">The temporary coverage label reserves extra space until the final check. A token limit alone sets the byte ceiling to 65,536. The counter uses cl100k_base.</p>' +
+    '<p class="note">cl100k_base · 65,536-byte ceiling · reserved coverage label</p>' +
     sources(['runtime/src/task.rs#L177','Reserve records'], ['code/src/navigation/compact/task/definitions.rs#L371','Promote functions'], ['runtime/src/task.rs#L322','Search prefixes']);
 }
 
@@ -605,19 +602,19 @@ function knapsack({tokens}, trace) {
         [true, 'Winning combination' + rail(chosen.map(row => row[2]), gain), gain]
       ]) : '';
   const caution = kept === 280 && sum(3) === 2
-    ? '<p class="note">Here two unrelated test lines outscore the three-line block starting at line 230 of the preview implementation. The heuristic rewards position and nonblank lines. Review the selected code before relying on it.</p>' : '';
+    ? '<p class="note">Two unrelated test lines beat the preview block at line 230. Check relevance.</p>' : '';
   const result = ids.length ? 'The chosen blocks use ' + sum(1) + ' of 256 units and earn ' + gain + ' points.' :
     'No extra block fits. The prefix stands.';
   return '<h2>Which later blocks fit the gap?</h2>' +
     counters([[tokens - atBoundary,'Tokens left'],[tail.length,'Feasible blocks'],[sum(3),'Lines added'],[returned,'Final tokens']]) +
-    '<p>Measure the marginal cost of each of the next ' + choices + ' blocks, including changes to adjacent ranges. A 0/1 knapsack maximizes gain within 256 cost units. Each block can enter once.</p>' +
+    '<p>0/1 knapsack · next ' + choices + ' blocks · capacity 256</p>' +
     formula('Weight = max(⌈256 × Δbytes / free bytes⌉, ⌈256 × Δtokens / free tokens⌉)<br>Gain = (32 − zero-based index) × (1 + min(nonblank lines, 6))') +
     '<p>' + result + '</p>' + comparison + caution +
     (rows.length ? grid(['Block start','Lines','Δ tokens','Weight','Gain'], rows.filter(row => row[0])) : '') +
     (tail.length > ids.length ? '<details><summary>Compare all feasible blocks</summary>' +
       grid(['Block start','Lines','Δ tokens','Weight','Gain'],rows) + '</details>' : '') +
     '<p>Final check · <b>' + kept + ' + ' + sum(3) + ' = ' + (kept + sum(3)) + ' lines</b> in ' +
-      format(returned) + ' of ' + format(tokens) + ' tokens. Joining ranges can remove headers. The engine clamps cost savings to zero for selection and remeasures the serialized response.</p>' +
+      format(returned) + ' of ' + format(tokens) + ' tokens.</p>' +
     sources(['code/src/navigation/compact/packing.rs#L7','Knapsack recurrence'], ['runtime/src/task.rs#L389','Validate and backfill']);
 }
 
