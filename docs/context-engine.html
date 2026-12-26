@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memora · Context Engine replay</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: #172d4a; background: #f1f6fb; font: 16px/1.5 system-ui, sans-serif }
+  main { max-width: 980px; padding: 40px 24px; margin: auto }
+  h1, h2, p, fieldset { margin: 0 }
+  h1 { font-size: clamp(25px, 4vw, 38px); letter-spacing: -.035em; margin: 6px 0 16px }
+  h2 { font-size: 21px }
+  a { color: #2259a5; text-underline-offset: 3px }
+  small, .note { font-size: 14px; color: #506680 }
+  code, pre { font: 15px/1.5 ui-monospace, Menlo, monospace; overflow-wrap: anywhere }
+  pre { white-space: pre-wrap }
+  header, .controls, .legend, .stats { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between }
+  header strong { color: #00776c; font-size: 14px; letter-spacing: .07em }
+  section { padding: 24px; background: white; border: 1px solid #d8e3ef; border-radius: 18px; margin: 16px 0 }
+  .query { padding: 16px 20px; background: #172d4a; border-radius: 12px; color: white; display: block }
+  .query span { color: #6de4d3; margin-right: 12px }
+  fieldset { min-width: 0; padding: 0; border: 0 }
+  legend { font-size: 15px; font-weight: 600; margin-bottom: 10px }
+  .switch { display: flex; border-radius: 10px; background: #edf3f9; padding: 4px }
+  .switch label { flex: 1; text-align: center; cursor: pointer }
+  .switch span { display: block; padding: 7px 15px; font-size: 15px; font-weight: 600; border-radius: 7px }
+  input { position: absolute; width: 1px; height: 1px; opacity: 0 }
+  input:checked + span { background: #2259a5; color: white }
+  input:focus-visible + span { outline: 3px solid #d87710; outline-offset: 2px }
+  .legend { justify-content: flex-start; font-size: 14px; gap: 10px 24px }
+  .code { --color: #008477 } .test { --color: #3971cc }
+  .commit { --color: #b65c0b } .approved_memory { --color: #7947b9 }
+  .key::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; background: var(--color) }
+  #explanation { margin: 20px 0 12px; font-size: 18px; font-weight: 600 }
+  #bar { display: flex; height: 44px; border-radius: 7px; overflow: hidden; margin-bottom: 12px }
+  #bar span { background: var(--color) }
+  .stats { margin-top: 24px; padding-top: 16px; border-top: 1px solid #dbe5f0; font-size: 14px; color: #506680 }
+  .stats strong { display: block; font-size: 23px; color: #172d4a; font-variant-numeric: tabular-nums }
+  .note { margin-top: 8px }
+  table { border-collapse: collapse; width: 100%; margin-top: 14px; font-size: 14px; text-align: left }
+  td, th { padding: 10px 6px; border-bottom: 1px solid #e2eaf3; vertical-align: top }
+  td:nth-child(3) { overflow-wrap: anywhere }
+  td:last-child, th:last-child { text-align: right; font-variant-numeric: tabular-nums }
+  td:first-child, th { color: #526885 }
+  summary { cursor: pointer; font-weight: 600 }
+  details { margin-top: 18px }
+  @media(max-width: 660px) {
+    main { padding: 22px 12px }
+    section { padding: 15px }
+    fieldset { width: 100% }
+    .switch span { padding: 8px 5px }
+    .stats { display: grid; grid-template-columns: 1fr 1fr }
+    .legend { gap: 6px 12px }
+    td, th { padding: 9px 3px; font-size: 13px }
+    .key { white-space: nowrap }
+  }
+</style>
+<main>
+  <header><strong>MEMORA / CONTEXT ENGINE</strong><small>CLI replay · <a href="https://github.com/phodal/memora/tree/3d19c5deb31643c9bfaaff225a8739ff140549ce">3d19c5d</a></small></header>
+  <h1>What fits in the agent’s context?</h1>
+  <code class="query"><span>Query</span>ContextEngine::simulate recall preview tests</code>
+  <section>
+    <form class="controls">
+      <fieldset>
+        <legend>Task intent</legend>
+        <div class="switch">
+          <label><input type="radio" name="intent" value="what" checked><span>What</span></label>
+          <label><input type="radio" name="intent" value="why"><span>Why</span></label>
+          <label><input type="radio" name="intent" value="should"><span>Should</span></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Token limit</legend>
+        <div class="switch">
+          <label><input type="radio" name="tokens" value="1024"><span>1,024</span></label>
+          <label><input type="radio" name="tokens" value="4096" checked><span>4,096</span></label>
+          <label><input type="radio" name="tokens" value="8192"><span>8,192</span></label>
+        </div>
+      </fieldset>
+    </form>
+    <noscript>Enable JavaScript to switch between the nine recorded outputs.</noscript>
+    <div aria-live="polite">
+      <p id="explanation"></p>
+      <div id="bar" aria-hidden="true"></div>
+      <div class="legend" id="legend"></div>
+      <p class="note">Read left to right in response order. Width shows each item’s share of evidence bytes. The token limit covers the entire JSON response, including metadata.</p>
+      <div class="stats">
+        <div><strong id="bytes"></strong>Response bytes</div>
+        <div><strong id="lines"></strong>Code and test lines</div>
+        <div><strong id="omittedLines"></strong>Candidate lines omitted</div>
+        <div><strong id="omitted"></strong>Other records omitted</div>
+      </div>
+    </div>
+    <details>
+      <summary>Reproduce this run</summary>
+      <p class="note">These are nine local CLI captures from one checkout with one manually approved example rule. Run from that revision with a fresh database. The command below follows your selection. Results may vary with the checkout and Git history.</p>
+      <pre id="command"></pre>
+    </details>
+  </section>
+  <section>
+    <h2>Evidence in response order</h2>
+    <p class="note">Source and commit links open GitHub. The replay itself works offline.</p>
+    <table>
+      <thead><tr><th>#</th><th>Kind</th><th>Reference</th><th>Bytes</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+</main>
+<script>
+// Recorded items are [source, serialized bytes, path, first line, last line]
+// or [source, serialized bytes, SHA or memory ID, subject or rule].
+// Each run references these items by index, preserving evidence order.
+const evidence = [
+  ["approved_memory", 176, 1, "When changing recall, run cargo test --test context."],
+  ["code", 264, "crates/context/src/lib.rs", 117, 119],
+  ["code", 311, "crates/context/src/lib.rs", 176, 178],
+  ["code", 397, "crates/context/src/lib.rs", 180, 188],
+  ["code", 240, "crates/runtime/src/lib.rs", 150, 152],
+  ["code", 201, "src/lib.rs", 45, 47],
+  ["test", 1648, "tests/context.rs", 207, 246],
+  ["code", 309, "crates/context/src/lib.rs", 94, 99],
+  ["code", 415, "crates/context/src/lib.rs", 117, 122],
+  ["code", 627, "crates/context/src/lib.rs", 163, 173],
+  ["test", 2123, "tests/context.rs", 7, 52],
+  ["code", 1731, "crates/runtime/src/workbench.rs", 999, 1036],
+  ["code", 507, "crates/runtime/src/lib.rs", 123, 129],
+  ["code", 263, "crates/runtime/src/lib.rs", 231, 233],
+  ["code", 1144, "crates/runtime/src/lib.rs", 821, 844],
+  ["code", 500, "src/lib.rs", 45, 53],
+  ["code", 421, "crates/context/src/pack.rs", 689, 696],
+  ["test", 172, "crates/code/tests/languages.rs", 114, 114],
+  ["test", 936, "crates/code/tests/languages.rs", 767, 779],
+  ["test", 626, "crates/code/tests/languages.rs", 1382, 1394],
+  ["code", 1484, "crates/runtime/src/context.rs", 107, 146],
+  ["test", 237, "crates/code/tests/p1.rs", 498, 499],
+  ["code", 465, "crates/context/src/lib.rs", 127, 135],
+  ["code", 365, "crates/context/src/lib.rs", 140, 147],
+  ["code", 355, "crates/context/src/lib.rs", 152, 158],
+  ["code", 1818, "crates/context/src/lib.rs", 163, 203],
+  ["code", 328, "crates/context/src/lib.rs", 217, 221],
+  ["code", 687, "crates/context/src/lib.rs", 226, 241],
+  ["code", 211, "crates/context/src/lib.rs", 268, 268],
+  ["code", 197, "crates/context/src/lib.rs", 283, 283],
+  ["code", 193, "crates/context/src/lib.rs", 312, 312],
+  ["code", 426, "crates/context/src/lib.rs", 372, 382],
+  ["test", 197, "tests/context.rs", 279, 279],
+  ["code", 300, "crates/runtime/src/lib.rs", 183, 185],
+  ["code", 690, "crates/context/src/pack.rs", 673, 687],
+  ["code", 1126, "crates/context/src/context.rs", 84, 111],
+  ["test", 827, "tests/code_indexing.rs", 1022, 1042],
+  ["test", 710, "crates/code/tests/languages.rs", 106, 122],
+  ["test", 341, "crates/code/tests/languages.rs", 263, 269],
+  ["test", 181, "crates/code/tests/languages.rs", 351, 351],
+  ["test", 934, "crates/code/tests/languages.rs", 391, 403],
+  ["test", 315, "crates/code/tests/languages.rs", 1242, 1242],
+  ["test", 316, "crates/code/tests/languages.rs", 1293, 1293],
+  ["test", 171, "crates/code/tests/languages.rs", 3331, 3331],
+  ["test", 193, "crates/code/tests/p1.rs", 175, 175],
+  ["test", 176, "crates/code/tests/p1.rs", 195, 195],
+  ["test", 350, "crates/code/tests/p1.rs", 430, 433],
+  ["test", 220, "crates/code/tests/p1.rs", 455, 455],
+  ["test", 450, "crates/code/tests/p1.rs", 463, 467],
+  ["test", 690, "crates/code/tests/p1.rs", 489, 505],
+  ["test", 207, "crates/code/tests/relations.rs", 40, 40],
+  ["test", 164, "crates/code/tests/relations.rs", 56, 56],
+  ["test", 211, "crates/code/tests/relations.rs", 68, 68],
+  ["test", 717, "crates/code/tests/relations.rs", 1345, 1357],
+  ["test", 695, "crates/code/tests/relations.rs", 1365, 1377],
+  ["test", 216, "crates/code/tests/relations.rs", 1472, 1472],
+  ["test", 182, "crates/code/tests/relations.rs", 1483, 1483],
+  ["test", 213, "crates/code/tests/relations.rs", 1524, 1524],
+  ["commit", 3967, "9fb3b1d2b737f18103a38f6108fe5411b5e135c3", "refactor: 统一上下文检索与预算计量，拆分代码搜索、CLI 和 MCP (#242)"],
+  ["code", 233, "crates/runtime/src/lib.rs", 789, 790],
+  ["commit", 5321, "9fb3b1d2b737f18103a38f6108fe5411b5e135c3", "refactor: 统一上下文检索与预算计量，拆分代码搜索、CLI 和 MCP (#242)"],
+  ["commit", 494, "b5abfbde4101799c903897ef8967f78fc743e698", "Fix applicability review blockers and stale-delivery bypasses"],
+  ["code", 957, "crates/runtime/src/lib.rs", 150, 171],
+  ["code", 391, "crates/runtime/src/lib.rs", 182, 186],
+  ["code", 281, "crates/runtime/src/lib.rs", 420, 422],
+  ["code", 354, "crates/runtime/src/lib.rs", 433, 435],
+  ["code", 262, "crates/runtime/src/lib.rs", 461, 463],
+  ["code", 361, "crates/runtime/src/lib.rs", 787, 790],
+  ["code", 239, "crates/runtime/src/handoff_ops.rs", 352, 354],
+  ["code", 1876, "crates/context/src/lib.rs", 12, 72],
+  ["code", 294, "crates/runtime/src/workbench.rs", 482, 484],
+  ["code", 227, "crates/context/src/pack.rs", 635, 637],
+  ["test", 1907, "tests/context.rs", 7, 46],
+  ["code", 656, "src/lib.rs", 42, 53],
+  ["test", 156, "crates/code/tests/p1.rs", 499, 499],
+  ["commit", 3424, "f1172b40272d54315f43ca01e593da6cedaefff1", "Merge pull request #241 from phodal/cursor/memory-applicability-contract-880e"],
+  ["commit", 2972, "b5abfbde4101799c903897ef8967f78fc743e698", "Fix applicability review blockers and stale-delivery bypasses"],
+  ["code", 407, "crates/context/src/lib.rs", 200, 203],
+  ["code", 219, "crates/context/src/pack.rs", 395, 397],
+  ["test", 2108, "tests/context.rs", 7, 50],
+  ["test", 254, "crates/code/tests/languages.rs", 114, 115],
+  ["test", 218, "crates/code/tests/languages.rs", 396, 396],
+  ["test", 196, "crates/code/tests/p1.rs", 281, 281],
+  ["test", 265, "crates/code/tests/p1.rs", 467, 467],
+  ["code", 468, "crates/runtime/src/context.rs", 46, 51],
+  ["code", 214, "crates/runtime/src/context.rs", 174, 174],
+  ["code", 214, "crates/runtime/src/context.rs", 182, 182],
+  ["code", 210, "crates/runtime/src/context.rs", 196, 196],
+  ["code", 330, "desktop/src/studio/graph.rs", 1070, 1071],
+  ["code", 240, "crates/runtime/src/task.rs", 570, 572]
+];
+const runs = {
+  "should-1024": {"bytes": 3504, "omitted": 13, "omittedLines": 1177, "rows": [0, 1, 2, 3, 4, 5, 6]},
+  "should-4096": {"bytes": 14547, "omitted": 13, "omittedLines": 956, "rows": [0, 7, 8, 9, 2, 3, 10, 6, 11, 12, 4, 13, 14, 15, 16, 17, 18, 19, 20, 21]},
+  "should-8192": {"bytes": 28671, "omitted": 13, "omittedLines": 712, "rows": [0, 7, 8, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 10, 6, 32, 11, 12, 4, 33, 13, 14, 15, 34, 16, 35, 36, 37, 38, 39, 40, 18, 41, 42, 19, 43, 20, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57]},
+  "what-1024": {"bytes": 3502, "omitted": 13, "omittedLines": 1177, "rows": [1, 2, 3, 4, 5, 6, 0]},
+  "what-4096": {"bytes": 14545, "omitted": 13, "omittedLines": 956, "rows": [7, 8, 9, 2, 3, 10, 6, 11, 12, 4, 13, 14, 15, 16, 17, 18, 19, 20, 21, 0]},
+  "what-8192": {"bytes": 28669, "omitted": 13, "omittedLines": 712, "rows": [7, 8, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 10, 6, 32, 11, 12, 4, 33, 13, 14, 15, 34, 16, 35, 36, 37, 38, 39, 40, 18, 41, 42, 19, 43, 20, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 0]},
+  "why-1024": {"bytes": 4459, "omitted": 13, "omittedLines": 1317, "rows": [58, 59]},
+  "why-4096": {"bytes": 15726, "omitted": 11, "omittedLines": 1137, "rows": [60, 61, 0, 12, 62, 63, 13, 64, 65, 66, 67, 68, 69, 8, 2, 70, 71, 72, 73, 74]},
+  "why-8192": {"bytes": 31720, "omitted": 10, "omittedLines": 968, "rows": [60, 75, 76, 0, 12, 62, 63, 13, 64, 65, 66, 67, 14, 68, 69, 7, 8, 2, 77, 28, 29, 70, 78, 71, 79, 6, 73, 80, 81, 18, 19, 82, 83, 21, 84, 20, 85, 86, 87, 88, 89]}
+};
+
+const repo = 'https://github.com/phodal/memora';
+const revision = '3d19c5deb31643c9bfaaff225a8739ff140549ce';
+const kinds = {code: 'Code', test: 'Tests', commit: 'Commits', approved_memory: 'Rules'};
+const lead = {
+  what: 'The current implementation comes first.',
+  why: 'The first commit describes a change to context retrieval.',
+  should: 'The approved testing rule moves to the front.'
+};
+const form = document.querySelector('form');
+const el = id => document.getElementById(id);
+const format = n => n.toLocaleString('en-US');
+
+function link(href, label) {
+  const a = document.createElement('a');
+  a.href = href;
+  a.textContent = label;
+  return a;
+}
+
+function render() {
+  const {intent, tokens} = Object.fromEntries(new FormData(form));
+  const run = runs[intent + '-' + tokens];
+  const totals = {code: 0, test: 0, commit: 0, approved_memory: 0};
+  let lines = 0;
+  el('explanation').textContent = lead[intent];
+  el('bar').replaceChildren();
+  el('rows').replaceChildren();
+  run.rows.forEach((index, pos) => {
+    const [kind, bytes, ref, start, end] = evidence[index];
+    totals[kind] += bytes;
+    const segment = document.createElement('span');
+    segment.className = kind;
+    segment.style.flex = String(bytes);
+    el('bar').append(segment);
+
+    const row = el('rows').insertRow();
+    row.insertCell().textContent = pos + 1;
+    const type = row.insertCell();
+    type.className = 'key ' + kind;
+    type.textContent = kinds[kind];
+    const target = row.insertCell();
+    if (kind === 'commit') {
+      target.append(link(repo + '/commit/' + ref, ref.slice(0, 7)), ' · ' + start);
+    } else if (kind === 'approved_memory') {
+      target.textContent = '#' + ref + ' · ' + start;
+    } else {
+      lines += end - start + 1;
+      const range = start === end ? start : start + '–' + end;
+      target.append(link(repo + '/blob/' + revision + '/' + ref + '#L' + start + '-L' + end, ref + ' · ' + range));
+    }
+    row.insertCell().textContent = format(bytes);
+  });
+  el('legend').replaceChildren();
+  for (const [kind, size] of Object.entries(totals)) {
+    const label = document.createElement('span');
+    label.className = 'key ' + kind;
+    label.textContent = kinds[kind] + ' ' + format(size) + ' B';
+    el('legend').append(label);
+  }
+  el('lines').textContent = format(lines);
+  for (const field of ['bytes', 'omitted', 'omittedLines']) el(field).textContent = format(run[field]);
+  el('command').textContent = [
+    'db=$(mktemp)',
+    'memora --db "$db" store "When changing recall, run cargo test --test context." --kind procedural',
+    'memora --db "$db" review 1 approve',
+    'memora --db "$db" task-context "ContextEngine::simulate recall preview tests" --lexical --intent ' + intent + ' --budget-tokens ' + tokens
+  ].join('\n');
+}
+form.addEventListener('change', render);
+render();
+</script>
+</html>

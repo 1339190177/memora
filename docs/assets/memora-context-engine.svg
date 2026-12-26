@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="664" viewBox="0 0 1120 664" role="img" aria-labelledby="title desc">
+  <title id="title">How task intent changes the evidence an agent sees</title>
+  <desc id="desc">Three lexical task-context runs at 3d19c5d used the same query, one approved rule and a 4,096-token limit. Memora checks working-tree sources, ranks commits and retrieves applicable rules. The what response starts with source code, why with a commit and should with the rule. Each bar shows serialized evidence bytes in response order, excluding the JSON envelope.</desc>
+  <style>
+    text{font:21px Arial,Helvetica,sans-serif;fill:#203650}
+    .center{text-anchor:middle}
+    .head{font-size:24px;font-weight:bold}
+    .small{font-size:18px;fill:#455e79}
+    .mono{font:20px Menlo,Consolas,monospace}
+    .key{font:bold 22px Menlo,Consolas,monospace}
+    .code{fill:#008477}.test{fill:#3971cc}.commit{fill:#b65c0b}.memory{fill:#7947b9}
+    path{stroke-linecap:round;stroke-linejoin:round}
+  </style>
+  <rect width="1120" height="664" rx="22" fill="#f1f6fb"/>
+  <rect x="32" y="28" width="1056" height="68" rx="14" fill="#172d4a"/>
+  <path d="m59 54 9 8-9 8m14 0h11" fill="none" stroke="#60ebd5" stroke-width="3"/>
+  <text class="mono" x="100" y="69" style="fill:white">ContextEngine::simulate recall preview tests</text>
+  <text x="1060" y="69" text-anchor="end" style="fill:#c6dcff">Lexical search · 4,096 tokens</text>
+  <g stroke="#7b96b4" stroke-width="2.5" fill="none">
+    <path d="M560 96v38M202 134v-19h716v19"/>
+    <path d="M202 268v20h716v-20M560 268v36m-7-7 7 7 7-7"/>
+    <path d="M560 374v27m-7-7 7 7 7-7"/>
+  </g>
+  <g fill="white" stroke="#ccddec" stroke-width="1.5">
+    <rect x="32" y="134" width="340" height="134" rx="14"/>
+    <rect x="390" y="134" width="340" height="134" rx="14"/>
+    <rect x="748" y="134" width="340" height="134" rx="14"/>
+  </g>
+  <g class="center">
+    <text x="202" y="174" class="head code">Working tree</text>
+    <text x="202" y="210">Match symbols and text</text>
+    <text x="202" y="239">Follow calls and tests</text>
+    <text x="560" y="174" class="head commit">Git history</text>
+    <text x="560" y="210">Rank recent changes</text>
+    <text x="560" y="239">by query and file</text>
+    <text x="918" y="174" class="head memory">Project memory</text>
+    <text x="918" y="210">Check approved rules</text>
+    <text x="918" y="239">against current code</text>
+    <rect x="32" y="312" width="1056" height="62" rx="13" fill="#deebff"/>
+    <text x="186" y="351" style="font-weight:bold">Prioritize by intent</text>
+    <text x="551" y="351" style="font-weight:bold">Fit the full JSON response</text>
+    <text x="918" y="351" style="font-weight:bold">Report omissions</text>
+    <path d="M323 343h41m-7-7 7 7-7 7M738 343h41m-7-7 7 7-7 7" fill="none" stroke="#426eaa" stroke-width="2.5"/>
+  </g>
+  <rect x="32" y="409" width="1056" height="227" rx="15" fill="white" stroke="#ccddec"/>
+  <text x="62" y="446" class="small">Intent</text>
+  <text x="217" y="446" class="small">First item returned</text>
+  <text x="592" y="446" class="small">Evidence in order · share of bytes</text>
+  <path d="M62 461h988" stroke="#d4e1ed"/>
+  <g transform="translate(0 494)">
+    <text class="key" x="62">what</text>
+    <text class="mono" x="217">crates/context/src/lib.rs:94</text>
+    <text class="key" x="62" y="43">why</text>
+    <text class="mono" x="217" y="43">Git commit 9fb3b1d</text>
+    <text class="key" x="62" y="86">should</text>
+    <text class="mono" x="217" y="86">Rule #1 · run context tests</text>
+  </g>
+  <!-- Adjacent items of the same kind are merged. Each row spans 458 units. -->
+  <g>
+    <rect class="code" x="592" y="477" width="458" height="19"/>
+    <rect class="test" x="658.1" y="477" width="121.1" height="19"/>
+    <rect class="test" x="933.4" y="477" width="55.7" height="19"/>
+    <rect class="test" x="1036.7" y="477" width="7.7" height="19"/>
+    <rect class="memory" x="1044.4" y="477" width="5.6" height="19"/>
+    <rect class="code" x="592" y="520" width="458" height="19"/>
+    <rect class="commit" x="592" y="520" width="172.4" height="19"/>
+    <rect class="memory" x="764.4" y="520" width="5.2" height="19"/>
+    <rect class="test" x="969.4" y="520" width="56.5" height="19"/>
+    <rect class="test" x="1045.4" y="520" width="4.6" height="19"/>
+    <rect class="code" x="592" y="563" width="458" height="19"/>
+    <rect class="memory" x="592" y="563" width="5.6" height="19"/>
+    <rect class="test" x="663.7" y="563" width="121.1" height="19"/>
+    <rect class="test" x="939.1" y="563" width="55.7" height="19"/>
+    <rect class="test" x="1042.4" y="563" width="7.6" height="19"/>
+  </g>
+  <text x="62" y="616" class="small">Recorded in Memora at 3d19c5d</text>
+  <g transform="translate(592 610)">
+    <circle class="code" r="7"/><text x="16" y="6" class="small">Code</text>
+    <circle class="test" cx="104" r="7"/><text x="120" y="6" class="small">Tests</text>
+    <circle class="commit" cx="210" r="7"/><text x="226" y="6" class="small">Commits</text>
+    <circle class="memory" cx="354" r="7"/><text x="370" y="6" class="small">Rules</text>
+  </g>
+</svg>

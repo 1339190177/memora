@@ -93,6 +93,8 @@ flowchart LR
 
 ## Context Engine
 
+Open the [interactive replay](context-engine.html) locally to compare the [diagram](../README.md#context-engine) with the recorded CLI output. Select **Why** at 1,024 tokens, then raise the limit to 4,096. The first run includes a commit and two source lines. The larger budget also fits a second commit, the project rule and tests.
+
 **Can previewing a pending memory change what an agent receives?** Run this from the root of the Memora checkout. It uses the current branch’s Rust sources and needs no model or imported sessions. The v0.0.2 release predates `task-context`.
 
 ```sh

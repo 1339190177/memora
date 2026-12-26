@@ -9,6 +9,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#from-a-question-to-a-project-rule">Walkthrough</a> ·
+  <a href="#context-engine">Context Engine</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#connect-your-agent">Integrations</a> ·
   <a href="docs/guide.md">Guide</a> ·
@@ -77,6 +78,14 @@ memora --db "$db" review 1 approve
 memora --db "$db" recall "changing recall"
 ```
 
+## Context Engine
+
+Same query, same budget. Changing `--intent` shifts priority from the current implementation (`what`) to recent changes (`why`) or approved project rules (`should`).
+
+[![Three recorded queries at 4,096 tokens show how Memora selects and orders code, tests, commits and approved rules.](docs/assets/memora-context-engine.svg)](docs/assets/memora-context-engine.svg)
+
+[Download the interactive replay](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-engine.html) and open it locally to compare nine recorded runs from 1,024 to 8,192 tokens. [How the budget works](docs/guide.md#context-engine)
+
 ## Architecture
 
 [Hosts](src/lib.rs) open a project through `MemoraService::open`. The [code index](crates/code) works independently of [project memory](crates/memory), so a Git checkout is enough to start. The [runtime](crates/runtime/src/task.rs) ranks evidence for the task and fits the entire JSON response into the budget.
@@ -85,7 +94,7 @@ memora --db "$db" recall "changing recall"
 
 Memora checks whether an approved rule still applies. By default, recall withholds rules whose code references have gone stale.
 
-[Crate map](docs/guide.md#architecture) · [Context budgets](docs/guide.md#context-engine) · [Design notes (中文)](docs/architecture.md) · [Trace this section into the code](docs/evidence-graph.md) · [Evaluations](eval/README.md)
+[Crate map](docs/guide.md#architecture) · [Design notes (中文)](docs/architecture.md) · [Trace this section into the code](docs/evidence-graph.md) · [Evaluations](eval/README.md)
 
 ## Connect your agent
 
