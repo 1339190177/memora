@@ -3,7 +3,7 @@
 Use a stable version such as `0.0.2`. Set the same version in `Cargo.toml`,
 `desktop/Cargo.toml`, and `npm/package.json`. Refresh both Cargo lockfiles with
 `cargo check` and `node desktop/cargo.mjs check` using the desktop prerequisites
-in the [README](../README.md#build-the-macos-app-from-source). Commit the manifests and locks together.
+in the [build guide](guide.md#build-the-macos-app-from-source). Commit the manifests and locks together.
 
 ## GitHub
 

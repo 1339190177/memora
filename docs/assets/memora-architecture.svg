@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="656" viewBox="0 0 1120 656" role="img" aria-labelledby="title desc">
+  <title id="title">The four layers of Memora</title>
+  <desc id="desc">CLI, MCP, ACP, web and desktop hosts share a project runtime. MemoraService coordinates the domain engines. The harness handles agent sessions. Code and memory remain independent, with context assembling evidence. SQLite underpins local storage. Local model services are optional. Arrows show the direction of dependencies between layers.</desc>
+  <style>
+    text{font:22px Arial,Helvetica,sans-serif;fill:#192e49;text-anchor:middle}
+    .level{font:bold 18px Menlo,Consolas,monospace;fill:#48617d;text-anchor:start}
+    .label{font-weight:bold;text-anchor:start}
+    .name{font-weight:bold}
+    .detail{font-size:19px;fill:#455e79}
+    .light{fill:white;font-weight:bold}
+    .sub{font-size:19px;fill:#cfe3fd}
+    rect,path{stroke-linejoin:round;stroke-linecap:round}
+  </style>
+  <rect width="1120" height="656" rx="22" fill="#f1f6fb"/>
+  <g transform="translate(38 0)">
+    <text x="0" y="68" class="level">L3</text>
+    <text x="0" y="100" class="label">Hosts</text>
+    <text x="0" y="201" class="level">L2</text>
+    <text x="0" y="233" class="label">Runtime</text>
+    <text x="0" y="386" class="level">L1</text>
+    <text x="0" y="418" class="label">Engines</text>
+    <text x="0" y="561" class="level">L0</text>
+    <text x="0" y="593" class="label">Foundation</text>
+  </g>
+  <g stroke="#7292b3" stroke-width="2.5" fill="none">
+    <path d="M328 122V157m-7-7 7 7 7-7M637 122V157m-7-7 7 7 7-7M944 122V139H750V157m-7-7 7 7 7-7"/>
+    <path d="M407 266V301m-7-7 7 7 7-7"/>
+    <path d="M328 486V505H944V486M636 486V505M407 505V521m-7-7 7 7 7-7M865 505V521m-7-7 7 7 7-7"/>
+  </g>
+  <g fill="white" stroke="#c4d8e9" stroke-width="1.5">
+    <rect x="184" y="32" width="288" height="90" rx="13"/>
+    <rect x="492" y="32" width="288" height="90" rx="13"/>
+    <rect x="800" y="32" width="288" height="90" rx="13"/>
+  </g>
+  <text class="name" x="328" y="70">Terminal</text>
+  <text class="detail" x="328" y="99">CLI</text>
+  <text class="name" x="636" y="70">Coding agents</text>
+  <text class="detail" x="636" y="99">MCP · ACP</text>
+  <text class="name" x="944" y="70">Workbench</text>
+  <text class="detail" x="944" y="99">Web · macOS</text>
+  <rect x="184" y="165" width="596" height="101" rx="13" fill="#172d4a"/>
+  <text class="light" x="482" y="206">MemoraService</text>
+  <text class="sub" x="482" y="238">Project scope · task budgets · indexing</text>
+  <path d="M780 216h14m-6-6 6 6-6 6" fill="none" stroke="#7292b3" stroke-width="2"/>
+  <rect x="800" y="165" width="288" height="101" rx="13" fill="#294a74"/>
+  <text class="light" x="944" y="206">Harness</text>
+  <text class="sub" x="944" y="238">ACP · agent sessions</text>
+  <rect x="184" y="310" width="445" height="66" rx="13" fill="#dfebff" stroke="#a8c3f2" stroke-width="1.5"/>
+  <text class="name" x="407" y="351" style="fill:#204c95">Context · combine evidence</text>
+  <rect x="645" y="310" width="443" height="66" rx="13" fill="#dfebff" stroke="#a8c3f2" stroke-width="1.5"/>
+  <text class="name" x="866" y="351" style="fill:#204c95">Decision · retrieval policy</text>
+  <g fill="white" stroke="#c4d8e9" stroke-width="1.5">
+    <rect x="184" y="392" width="288" height="94" rx="13"/>
+    <rect x="492" y="392" width="288" height="94" rx="13"/>
+    <rect x="800" y="392" width="288" height="94" rx="13"/>
+  </g>
+  <text class="name" x="328" y="432" style="fill:#00776e">Code</text>
+  <text class="detail" x="328" y="463">Symbols · relationships</text>
+  <text class="name" x="636" y="432" style="fill:#6743aa">Memory · Knowledge</text>
+  <text class="detail" x="636" y="463">Review · domain facts</text>
+  <text class="name" x="944" y="432">Session · Handoff</text>
+  <text class="detail" x="944" y="463">Transcripts · checkpoints</text>
+  <rect x="184" y="530" width="445" height="94" rx="13" fill="#daf4f0" stroke="#9ccfc3" stroke-width="1.5"/>
+  <rect x="645" y="530" width="443" height="94" rx="13" fill="white" stroke="#809dbd" stroke-width="1.8" stroke-dasharray="7 6"/>
+  <text class="name" x="407" y="569">SQLite storage</text>
+  <text class="detail" x="407" y="600">Source index · evidence · review history</text>
+  <text class="name" x="866" y="569">Local models · optional</text>
+  <text class="detail" x="866" y="600">Embeddings · reranking · chat</text>
+</svg>

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="382" viewBox="0 0 1120 382" role="img" aria-labelledby="title desc">
+  <title id="title">Checking the preview against the source</title>
+  <desc id="desc">A simplified view of two results at commit 34d04e9. In crates/context/src/lib.rs the engine selects actual records before creating a trial. In tests/context.rs only the preview includes the pending record. The implementation lines are abbreviated.</desc>
+  <style>
+    text{font:21px Arial,Helvetica,sans-serif;fill:#203650}
+    .code,.num,.file{font:20px Menlo,Consolas,monospace;fill:#e5efff}
+    .num{text-anchor:end;fill:#a5bdd8}
+    .file{fill:#213750;font-weight:600}
+    .title{font-size:23px;font-weight:600}
+    .actual{fill:#60ebd5}
+    .trial{fill:#d1b8ff}
+  </style>
+  <rect width="1120" height="382" rx="22" fill="#eff5fc"/>
+  <g transform="translate(36 34)">
+    <circle cx="12" cy="10" r="10" stroke="#14786e" stroke-width="3" fill="none"/>
+    <path d="m20 18 8 8" stroke="#14786e" stroke-width="3" stroke-linecap="round"/>
+    <text x="46" y="19" class="title">ContextEngine::simulate preview tests</text>
+    <text x="1046" y="18" text-anchor="end" style="font-size:19px;fill:#51667d">4,096 tokens · selected excerpts at 34d04e9</text>
+  </g>
+  <rect x="32" y="84" width="1056" height="266" rx="14" fill="#172d4a"/>
+  <path d="M46 84H316V350H46Q32 350 32 336V98Q32 84 46 84" fill="white"/>
+  <path d="M32 217H316" stroke="#d4e1ed" stroke-width="2"/>
+  <path d="M316 217H1088" stroke="#38516b" stroke-width="2"/>
+  <g transform="translate(55 123)">
+    <text class="title" style="fill:#00796f">Implementation</text>
+    <text class="file" y="37">crates/context/</text>
+    <text class="file" y="65">src/lib.rs</text>
+    <text class="title" y="145" style="fill:#6e45ad">Regression test</text>
+    <text class="file" y="187">tests/context.rs</text>
+  </g>
+  <g transform="translate(384 136)">
+    <text class="num">200</text>
+    <text class="code" x="26">let (<tspan class="actual">actual</tspan>, mut results) = self.active_with_filter(…)</text>
+    <text class="num" y="43">228</text>
+    <text class="code" x="26" y="43">let mut <tspan class="trial">preview</tspan> = Context::trial(…)</text>
+    <text class="num" y="133">37</text>
+    <text class="code" x="26" y="133">assert_eq!(lab.<tspan class="actual">actual</tspan>.context.selected, [first]);</text>
+    <text class="num" y="176">40</text>
+    <text class="code" x="26" y="176">assert!(lab.<tspan class="trial">preview</tspan>.selected.contains(&amp;pending));</text>
+  </g>
+</svg>
