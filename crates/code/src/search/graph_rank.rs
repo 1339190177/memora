@@ -425,4 +425,70 @@ mod tests {
         assert_eq!(stale_call[&3].link_score, 0.);
         Ok(())
     }
+
+    #[test]
+    fn cached_rank_links_keep_unfiltered_test_neighbors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let db = rusqlite::Connection::open_in_memory()?;
+        write_graph(&root, &db)?;
+        let index = CodeIndex::new(&db, root.to_str().unwrap());
+        let mut scores = Scores::new();
+        scores.insert(
+            2,
+            Candidate {
+                file: Some(2),
+                score: 8.,
+                identifier: Some("store".into()),
+                ..Candidate::default()
+            },
+        );
+        scores.insert(
+            3,
+            Candidate {
+                file: Some(3),
+                score: 0.4,
+                test: true,
+                ..Candidate::default()
+            },
+        );
+        let mut verified = Verified::new(vec![
+            "api.rs".into(),
+            "storage.rs".into(),
+            "suite.rs".into(),
+        ]);
+        let links = index.neighbors(2, &mut verified, &scores, Intent::IMPLEMENTATION)?;
+        assert!(
+            links.iter().any(|link| link.test && link.incoming),
+            "implementation ranking still needs the unfiltered test caller"
+        );
+        let seed = || {
+            let mut scores = Scores::new();
+            scores.insert(
+                2,
+                Candidate {
+                    file: Some(2),
+                    score: 8.,
+                    identifier: Some("store".into()),
+                    ..Candidate::default()
+                },
+            );
+            scores.insert(
+                3,
+                Candidate {
+                    file: Some(3),
+                    score: 0.4,
+                    test: true,
+                    ..Candidate::default()
+                },
+            );
+            scores
+        };
+        let mut cached = HashMap::new();
+        cached.insert(2, links);
+        let mut ranked = seed();
+        index.rank_graph(&mut ranked, &mut verified, Intent::IMPLEMENTATION, &cached)?;
+        assert!(ranked[&3].link_score > 0.);
+        Ok(())
+    }
 }

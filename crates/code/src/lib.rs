@@ -331,6 +331,7 @@ fn migrate(db: &Connection) -> Result<()> {
 struct BulkWritePragmas<'a> {
     db: &'a Connection,
     synchronous: i64,
+    temp_store: i64,
     cache_size: i64,
     wal_autocheckpoint: i64,
 }
@@ -338,26 +339,34 @@ struct BulkWritePragmas<'a> {
 impl<'a> BulkWritePragmas<'a> {
     fn apply(db: &'a Connection) -> Result<Self> {
         let synchronous = db.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+        let temp_store = db.query_row("PRAGMA temp_store", [], |r| r.get(0))?;
         let cache_size = db.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
         let wal_autocheckpoint = db.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))?;
-        // Leave temp_store unchanged: switching it drops connection TEMP tables.
-        db.execute_batch(
-            "PRAGMA synchronous=NORMAL;
-             PRAGMA cache_size=-65536;
-             PRAGMA wal_autocheckpoint=0;",
-        )?;
-        Ok(Self {
+        let journal: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        let guard = Self {
             db,
             synchronous,
+            temp_store,
             cache_size,
             wal_autocheckpoint,
-        })
+        };
+        // NORMAL is only safe with WAL. Leave rollback journals at the caller's
+        // durability, and leave temp_store unchanged: switching it drops TEMP tables.
+        if journal.eq_ignore_ascii_case("wal") {
+            db.pragma_update(None, "synchronous", "NORMAL")?;
+        }
+        db.execute_batch(
+            "PRAGMA cache_size=-65536;
+             PRAGMA wal_autocheckpoint=0;",
+        )?;
+        Ok(guard)
     }
 }
 
 impl Drop for BulkWritePragmas<'_> {
     fn drop(&mut self) {
         let _ = self.db.pragma_update(None, "synchronous", self.synchronous);
+        let _ = self.db.pragma_update(None, "temp_store", self.temp_store);
         let _ = self.db.pragma_update(None, "cache_size", self.cache_size);
         let _ = self
             .db
@@ -508,8 +517,8 @@ impl<'a> CodeIndex<'a> {
         progress(0, total)?;
         memora_storage::apply_sql(self.db, include_str!("schema.sql"))?;
         // First-ready writes thousands of FTS and graph rows in one commit.
-        // In-memory temp space keeps that bulk path from stalling on SQLite
-        // spills. Restore the caller's durability settings afterwards: this
+        // Raise the page cache and defer WAL checkpoints for that bulk path.
+        // Restore the caller's connection settings afterwards: this
         // connection also serves later authoritative writes.
         let _bulk = BulkWritePragmas::apply(self.db)?;
         let projection_active =

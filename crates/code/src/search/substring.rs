@@ -68,10 +68,10 @@ impl CodeIndex<'_> {
         let mut segments = HashMap::<i64, Vec<(u32, Vec<u8>)>>::new();
         if trigram_ready {
             let mut stmt = self.db.prepare_cached(
-                "SELECT r.blob,r.base,t.postings FROM code_trigram_ref r
+                "SELECT DISTINCT r.blob,r.base,t.postings FROM code_trigram_ref r
                  JOIN code_trigram t ON t.id=r.segment
                  WHERE r.blob IN (
-                   SELECT b.blob FROM code_file f
+                   SELECT DISTINCT b.blob FROM code_file f
                    JOIN code_blob_ref b ON b.file=f.id
                    WHERE f.project=?
                  )",

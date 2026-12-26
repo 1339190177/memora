@@ -5,11 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import resource
-import select
 import statistics
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -99,26 +100,44 @@ class McpClient:
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             env=env,
         )
         self.seq = 0
-        self.rpc(
-            "initialize",
-            protocolVersion="2025-06-18",
-            capabilities={},
-            clientInfo={"name": "scale-bench", "version": "1"},
-        )
-        assert self.proc.stdin is not None
-        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
-        self.proc.stdin.flush()
-        self.rpc("tools/list")
+        self._closed = False
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._reader = threading.Thread(target=self._read_stdout, daemon=True)
+        self._reader.start()
+        try:
+            self.rpc(
+                "initialize",
+                protocolVersion="2025-06-18",
+                capabilities={},
+                clientInfo={"name": "scale-bench", "version": "1"},
+            )
+            assert self.proc.stdin is not None
+            self.proc.stdin.write(
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            )
+            self.proc.stdin.flush()
+            self.rpc("tools/list")
+        except Exception:
+            self.close()
+            raise
+
+    def _read_stdout(self) -> None:
+        try:
+            assert self.proc.stdout is not None
+            for line in self.proc.stdout:
+                self._lines.put(line)
+        finally:
+            self._lines.put(None)
 
     def rpc(self, method: str, **params):
         self.seq += 1
         seq = self.seq
-        assert self.proc.stdin is not None and self.proc.stdout is not None
+        assert self.proc.stdin is not None
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": seq, "method": method, "params": params}) + "\n")
         self.proc.stdin.flush()
         deadline = time.monotonic() + MCP_TIMEOUT
@@ -127,14 +146,13 @@ class McpClient:
             if remaining <= 0:
                 self.close()
                 raise TimeoutError(f"MCP {method} exceeded {MCP_TIMEOUT}s")
-            ready, _, _ = select.select([self.proc.stdout], [], [], remaining)
-            if not ready:
+            try:
+                line = self._lines.get(timeout=remaining)
+            except queue.Empty:
                 self.close()
                 raise TimeoutError(f"MCP {method} exceeded {MCP_TIMEOUT}s")
-            line = self.proc.stdout.readline()
             if not line:
-                err = self.proc.stderr.read() if self.proc.stderr else ""
-                raise RuntimeError(f"MCP server exited: {err}")
+                raise RuntimeError("MCP server exited")
             reply = json.loads(line)
             if reply.get("id") != seq:
                 continue
@@ -147,6 +165,9 @@ class McpClient:
         return json.loads(result["content"][0]["text"])
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         if self.proc.stdin:
             try:
                 self.proc.stdin.close()
@@ -154,11 +175,12 @@ class McpClient:
                 pass
             self.proc.stdin = None
         if self.proc.poll() is None:
-            try:
-                self.proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait(timeout=2)
+            self.proc.kill()
+        try:
+            self.proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=2)
 
 
 def measure_cli(binary: Path, project: Path, db: Path, home: Path, queries: list[str], expect_hit) -> tuple[list[float], int]:
