@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="888" viewBox="0 0 1120 888" role="img" aria-labelledby="title desc">
+  <title id="title">From a symbol to 282 source lines in 4,090 tokens</title>
+  <desc id="desc">A recorded lexical query for ContextEngine::simulate at 3d19c5d. BM25 and exact names nominate symbols. A verified call boosts simulate_with_filter. Two file rankings vote for 12 files. Greedy selection plans 1,238 lines. The first 282 lines exceed the budget. Restoring a block boundary and choosing two cheaper lines fits the same line count.</desc>
+  <style>
+    text{font:21px Arial,Helvetica,sans-serif;fill:#1a334e}
+    .heading{font-size:25px;font-weight:bold}
+    .cap{font-size:18px;fill:#48627e}
+    .mono{font:20px Menlo,Consolas,monospace}
+    .num{font-weight:bold;font-size:24px}
+    .center{text-anchor:middle}
+    .teal{fill:#00766b}.blue{fill:#2459ad}.red{fill:#a04423}
+    .row{fill:white;stroke:#ccddeb;stroke-width:1.5}
+    .arrow{stroke:#7594b2;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+  </style>
+  <rect width="1120" height="888" rx="22" fill="#eff5fb"/>
+  <rect x="26" y="24" width="1068" height="64" rx="12" fill="#172d4a"/>
+  <text x="50" y="63" class="mono" style="fill:white">ContextEngine::simulate recall preview tests</text>
+  <text x="1070" y="63" text-anchor="end" style="fill:#b8f2eb">what · lexical · 4,096 tokens</text>
+
+  <rect class="row" x="26" y="104" width="1068" height="272" rx="15"/>
+  <text class="heading" x="52" y="144">1   Rank symbols, then follow verified calls</text>
+  <text class="cap" x="1066" y="143" text-anchor="end">Both symbols get a 0.114 file bonus</text>
+  <g class="center">
+    <text x="130" y="187" class="num">1</text><text x="130" y="214" class="cap">Exact name</text>
+    <text x="343" y="187" class="num">150</text><text x="343" y="214" class="cap">+ definitions</text>
+    <text x="554" y="187" class="num">467</text><text x="554" y="214" class="cap">+ passages</text>
+    <text x="767" y="187" class="num">489</text><text x="767" y="214" class="cap">+ graph neighbors</text>
+    <text x="976" y="187" class="num teal">32</text><text x="976" y="214" class="cap">Search hits</text>
+  </g>
+  <path class="arrow" d="M202 187h54m-7-7 7 7-7 7M415 187h54m-7-7 7 7-7 7M629 187h54m-7-7 7 7-7 7M842 187h54m-7-7 7 7-7 7"/>
+  <rect x="52" y="238" width="421" height="116" rx="10" fill="#e0f6f1"/>
+  <text x="74" y="271" class="mono teal">simulate</text>
+  <text x="74" y="303" class="cap">BM25 ranks 3 and 3 · exact name +10</text>
+  <text x="74" y="334" class="num teal">0.833 + 0.114 + 10 = 10.947</text>
+  <path class="arrow" d="M484 297h148m-8-8 8 8-8 8"/>
+  <text x="558" y="282" class="center cap">One hop</text>
+  <text x="558" y="327" class="center cap">+1.504</text>
+  <rect x="647" y="238" width="421" height="116" rx="10" fill="#e8efff"/>
+  <text x="669" y="271" class="mono blue">simulate_with_filter</text>
+  <text x="669" y="303" class="cap">BM25 ranks 1 and 1 · no exact match</text>
+  <text x="669" y="334" class="num blue">1 + 0.114 + 1.504 = 2.618</text>
+
+  <rect class="row" x="26" y="392" width="1068" height="204" rx="15"/>
+  <text class="heading" x="52" y="432">2   Fuse file rankings and select complementary blocks</text>
+  <path d="M505 456v115" stroke="#d6e3ef" stroke-width="2"/>
+  <text x="52" y="472" class="cap">Reciprocal rank fusion · 16 files compete</text>
+  <text x="52" y="510" class="mono">tests/context.rs</text>
+  <text x="52" y="546" class="mono teal">1/(12+1) + 1/(12+2) = 0.1484</text>
+  <text x="52" y="574" class="cap">Statement rank 1 · function rank 2</text>
+  <text x="534" y="472" class="cap">Greedy selection · 12 files retained</text>
+  <text x="534" y="510">Reward new roles and matching pairs.</text>
+  <text x="534" y="542">Penalize overlap, weak edges and extra cost.</text>
+  <text x="534" y="576" class="num teal">283 blocks → 1,238 candidate lines</text>
+
+  <rect class="row" x="26" y="612" width="1068" height="250" rx="15"/>
+  <text class="heading" x="52" y="654">3   Measure the full JSON, then fill the remaining space</text>
+  <g class="center">
+    <rect x="52" y="678" width="301" height="118" rx="12" fill="#fff1e9"/>
+    <text x="202" y="710" class="cap">Binary search · too large</text>
+    <text x="202" y="746" class="num red">First 282 lines</text>
+    <text x="202" y="778" class="red">4,107 tokens</text>
+    <rect x="409" y="678" width="301" height="118" rx="12" fill="#e8efff"/>
+    <text x="559" y="710" class="cap">Restore a block boundary</text>
+    <text x="559" y="746" class="num blue">Keep 280 lines</text>
+    <text x="559" y="778" class="blue">4,035 tokens</text>
+    <rect x="766" y="678" width="302" height="118" rx="12" fill="#e0f6f1"/>
+    <text x="917" y="710" class="cap">0/1 knapsack · add 2 lines</text>
+    <text x="917" y="746" class="num teal">282 lines returned</text>
+    <text x="917" y="778" class="teal">4,090 tokens</text>
+  </g>
+  <path class="arrow" d="M363 737h35m-7-7 7 7-7 7M721 737h35m-7-7 7 7-7 7"/>
+  <text class="cap" x="52" y="834">281 lines fit exactly. Backing up one line leaves 61 tokens for two smaller blocks.</text>
+  <text class="cap" x="1066" y="834" text-anchor="end">Memora · 3d19c5d</text>
+</svg>

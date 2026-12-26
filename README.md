@@ -80,11 +80,11 @@ memora --db "$db" recall "changing recall"
 
 ## Context Engine
 
-Same query, same budget. Changing `--intent` shifts priority from the current implementation (`what`) to recent changes (`why`) or approved project rules (`should`).
+**Why does the third BM25 match win?** Follow one query through exact symbol matching, a verified call, reciprocal rank fusion and greedy block selection. Then see how a 0/1 knapsack fills the last 61 tokens.
 
-[![Three recorded queries at 4,096 tokens show how Memora selects and orders code, tests, commits and approved rules.](docs/assets/memora-context-engine.svg)](docs/assets/memora-context-engine.svg)
+[![Memora ranks 489 symbol candidates, combines two file rankings and packs 282 source lines into a 4,090-token response.](docs/assets/memora-algorithm.svg)](docs/assets/memora-algorithm.svg)
 
-[Download the interactive replay](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-engine.html) and open it locally to compare nine recorded runs from 1,024 to 8,192 tokens. [How the budget works](docs/guide.md#context-engine)
+[Walk through the calculations](docs/guide.md#context-engine) · [Download the interactive replay](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-engine.html) · [Compare task intents](docs/guide.md#compare-intent-and-budget)
 
 ## Architecture
 

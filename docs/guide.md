@@ -93,15 +93,84 @@ flowchart LR
 
 ## Context Engine
 
-Open the [interactive replay](context-engine.html) locally to compare the [diagram](../README.md#context-engine) with the recorded CLI output. Select **Why** at 1,024 tokens, then raise the limit to 4,096. The first run includes a commit and two source lines. The larger budget also fits a second commit, the project rule and tests.
+[Open the algorithm replay locally](context-engine.html) or [download the standalone HTML](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-engine.html). Start with **What · 4,096**. The five views follow one query from symbol lookup to the last two lines selected.
 
-**Can previewing a pending memory change what an agent receives?** Run this from the root of the Memora checkout. It uses the current branch’s Rust sources and needs no model or imported sessions. The v0.0.2 release predates `task-context`.
+### Reproduce the example
+
+The [README diagram](../README.md#context-engine) uses a lexical query at [3d19c5d](https://github.com/phodal/memora/tree/3d19c5deb31643c9bfaaff225a8739ff140549ce), with one manually approved rule in an empty database. Run from a Memora checkout on macOS or Linux with a CLI built from the same revision.
 
 ```sh
-cargo run --locked -- task-context "ContextEngine::simulate preview tests" --lexical --budget-tokens 4096
+db=$(mktemp)
+memora --db "$db" store "When changing recall, run cargo test --test context." --kind procedural
+memora --db "$db" review 1 approve
+memora --db "$db" task-context "ContextEngine::simulate recall preview tests" \
+  --lexical --intent what --budget-tokens 4096
 ```
 
-Look for two pieces of evidence in the JSON. The [implementation](../crates/context/src/lib.rs) computes the actual result before building the preview. The [test](../tests/context.rs) checks that the preview includes the pending record while the agent still receives only the approved one.
+The command returns the final evidence. The replay also includes intermediate measurements from a separate build with diagnostic logging. All nine responses matched the original captures after excluding session-specific handles. Counts depend on the checkout, history and approved rules. These runs used no model or imported sessions.
+
+### 1. Rank symbols and follow calls
+
+[SQLite FTS5](../crates/code/src/postings.rs) ranks definitions and body passages separately with BM25. [Rank fusion](../crates/code/src/search/recall.rs) converts each one-based rank to `R(r) = 10 / (9 + r)`. For the two symbols below, the lexical contribution is `0.8 R(definition) + 0.2 R(passage)`. The best vote per channel in the same file contributes another `0.08 × (0.8 + 0.2 + 0.423) ≈ 0.114`. Other queries can activate additional channels.
+
+| Symbol | Definition / passage rank | Lexical | File | Exact name | Call | Score |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `simulate` | 3 / 3 | 0.833 | 0.114 | 10 | 0 | **10.947** |
+| `simulate_with_filter` | 1 / 1 | 1.000 | 0.114 | 0 | 1.504 | **2.618** |
+
+The qualified symbol wins. Its [call to the helper](../crates/context/src/lib.rs) also carries weight. [One-hop expansion](../crates/code/src/search/expand.rs) checks Git visibility and digests, freezes the seed scores and normalizes outgoing support. Here the single neighbor has weight `0.9 × (1.114 + 1) ≈ 1.902`. Its bonus is `10.947 × 1.902 / (1 + 10.947 + 1.902) ≈ 1.504`. The [initial sort](../crates/code/src/search/pipeline.rs) adds the larger of the best link and route scores.
+
+### 2. Select files by reciprocal rank fusion
+
+The [planner](../crates/code/src/navigation/compact/task.rs) turns 32 search hits and related evidence into candidate blocks. [File fusion](../crates/code/src/navigation/compact/rank.rs) takes one vote per file from each of two rankings. With 16 distinct files competing for 12 slots, each vote is `1 / (12 + rank)`. A missing entry contributes zero.
+
+| File | Statement rank | Function rank | Vote | Result |
+| --- | ---: | ---: | ---: | --- |
+| `tests/context.rs` | 1 | 2 | 0.1484 | Kept |
+| `crates/context/src/lib.rs` | 2 | 1 | 0.1484 | Kept |
+| `crates/code/tests/relations.rs` | 9 | — | 0.0476 | Kept, last slot |
+| `crates/runtime/src/drift.rs` | 10 | — | 0.0455 | Excluded |
+
+With **Why**, [history ranking](../crates/code/src/lineage/rank.rs) counts each matching term once per commit and sums `ln(1 + N / df)`, where N is the number of commits considered and df counts commits matching the term. The leading change supplies an explicit file path. In this run the path [bypasses the function shortlist](../crates/code/src/navigation/compact/task/definitions.rs), so there is no two-list vote.
+
+### 3. Select complementary blocks
+
+[Block selection](../crates/code/src/navigation/compact/rank.rs) uses greedy maximal marginal relevance. A block receives a new score based on its [origin and role](../crates/code/src/navigation/compact/candidates.rs). After each pick, the planner discounts lines already covered and recomputes the gain.
+
+```text
+gain = base + pair + novelty + graph adjustment
+       − 9 × overlap − 0.48 × √(remaining cost + overhead)
+```
+
+A new role earns 5. A complementary role earns 6 for the same symbol or 2 across symbols. A graph block adds `25 × (confidence − 1) − 14`. Each uncovered line costs `1 + floor(UTF-8 bytes / 3)`. A separate range adds 40 units. Overlap is the fraction of original cost already covered.
+
+In round 2, a test gains `160 + 2 + 5 − 0.48√541 ≈ 155.84`. Another definition gains `154 − 0.48√74 ≈ 149.87`. The test wins. Selection stops below gain 12, on an empty queue or at the loop’s line cap. This run produced 283 blocks covering 1,238 lines. [Function prioritization](../crates/code/src/navigation/compact/task/definitions.rs) can still rearrange the plan once the source budget is known.
+
+### 4. Find the prefix that fits
+
+The [runtime](../crates/runtime/src/task.rs) reserves space for eligible records, then binary-searches the ranked lines. Each probe serializes the JSON and checks [both limits](../crates/runtime/src/retrieval/budget.rs), including handles and metadata. The token ceiling here is 4,096 and the byte ceiling is 65,536.
+
+| Decision | Source lines | Tokens | Bytes |
+| --- | ---: | ---: | ---: |
+| Largest passing prefix | 281 | 4,096 | 14,578 |
+| Next probe exceeds the limit | 282 | 4,107 | 14,615 |
+| Return to a complete block boundary | 280 | 4,035 | 14,355 |
+| Repack and measure the final response | 282 | 4,090 | 14,545 |
+
+### 5. Spend the last 61 tokens
+
+The [0/1 knapsack](../crates/code/src/navigation/compact/packing.rs) examines up to 32 later blocks. It measures incremental bytes and tokens after merging touching ranges. Weight is the larger fraction of remaining bytes or tokens, rounded up to units of 1/256. Gain is `(32 − zero-based index) × (1 + min(nonblank lines, 6))`. Each block can be taken once.
+
+| Competing selection | Estimated extra tokens | Weight / 256 | Gain |
+| --- | ---: | ---: | ---: |
+| [Three lines starting at 230 in the preview implementation](../crates/context/src/lib.rs) | 57 | 240 | 84 |
+| [Test assertion at 499](../crates/code/tests/p1.rs) + [fixture line at 114](../crates/code/tests/languages.rs) | 6 + 51 | 26 + 215 | **62 + 26 = 88** |
+
+The two test lines win by four points. They concern unrelated fixtures, so a higher packing score can still leave out more useful code. The runtime rechecks the complete JSON after packing. The final count can differ from the sum of per-block estimates.
+
+### Compare intent and budget
+
+[![Three recorded queries at 4,096 tokens show how intent changes evidence order.](assets/memora-context-engine.svg)](assets/memora-context-engine.svg)
 
 Memora infers intent from English or Chinese keywords. Use `--intent` to control how it allocates the budget.
 

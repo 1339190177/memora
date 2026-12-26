@@ -54,10 +54,46 @@
     td, th { padding: 9px 3px; font-size: 13px }
     .key { white-space: nowrap }
   }
+  #steps { display: flex; gap: 6px; flex-wrap: wrap; margin: 22px 0 16px }
+  button, select { cursor: pointer; font: inherit; color: inherit }
+  button { border: 1px solid #c5d7e9; background: #fff; border-radius: 9px; padding: 9px 11px; font-size: 15px; font-weight: 600 }
+  #steps button { flex: 1 0 auto }
+  button:hover { border-color: #326ba9 }
+  button[aria-pressed="true"] { background: #172d4a; color: white; border-color: #172d4a }
+  #stage { font-size: 15px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums }
+  #stage p { margin: 9px 0 }
+  #stage .formula { padding: 10px 14px; background: #eff5ff; color: #1c4c87; border-radius: 8px; font: 14px/1.6 ui-monospace, monospace }
+  #stage table { margin-bottom: 12px }
+  #stage td { vertical-align: middle }
+  .steps { display:grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 14px 0 }
+  .steps div { padding: 10px; background: #edf4fb; color: #445e79; font-size: 14px; border-radius: 10px }
+  .steps b { display:block; color: #15365b; font-size: 22px }
+  .steps div:last-child, tr.chosen { background:#def6ef; color:#026858 }
+  .steps div:last-child b, .good { color:#006e60 }
+  .bad { color:#9a4415 }
+  .rail { display: flex; background:#eef2f8; height:10px; margin-top:6px; border-radius:4px; overflow:hidden }
+  .rail i { background:#3170c0 }
+  .rail i:nth-child(2) { background:#008477 }
+  .rail i:nth-child(3) { background:#8654bd }
+  .rail.over i { background:#c36225 }
+  #stage details { margin: 10px 0 }
+  .sources { margin: 15px 0 0; font-size: 14px; color: #506680 }
+  .stagehead { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+  #round { padding:5px 9px; border-radius:6px; color:#164c8a; background:#fff; border:1px solid #a4bcd4 }
+  #calc { border-top: 1px solid #dbe5f0; margin-top: 22px }
+  @media(max-width: 660px) {
+    #steps button { padding: 7px 8px; font-size:14px }
+    #stage .formula { padding:8px; font-size:13px }
+    .steps { grid-template-columns:1fr 1fr }
+    #stage td, #stage th { font-size:12px }
+    #stage table { table-layout:fixed }
+    #stage th:first-child { width:35% }
+    #stage th:last-child { width:21% }
+  }
 </style>
 <main>
   <header><strong>MEMORA / CONTEXT ENGINE</strong><small>CLI replay · <a href="https://github.com/phodal/memora/tree/3d19c5deb31643c9bfaaff225a8739ff140549ce">3d19c5d</a></small></header>
-  <h1>What fits in the agent’s context?</h1>
+  <h1>How does Memora choose evidence?</h1>
   <code class="query"><span>Query</span>ContextEngine::simulate recall preview tests</code>
   <section>
     <form class="controls">
@@ -79,7 +115,15 @@
       </fieldset>
     </form>
     <noscript>Enable JavaScript to switch between the nine recorded outputs.</noscript>
-    <div aria-live="polite">
+    <div id="steps" role="group" aria-label="Algorithm stage">
+      <button>1 · Symbols</button>
+      <button>2 · Files</button>
+      <button>3 · Blocks</button>
+      <button>4 · Budget</button>
+      <button>5 · Knapsack</button>
+    </div>
+    <div id="stage" aria-live="polite"></div>
+    <div id="calc" aria-live="polite">
       <p id="explanation"></p>
       <div id="bar" aria-hidden="true"></div>
       <div class="legend" id="legend"></div>
@@ -93,7 +137,7 @@
     </div>
     <details>
       <summary>Reproduce this run</summary>
-      <p class="note">These are nine local CLI captures from one checkout with one manually approved example rule. Run from that revision with a fresh database. The command below follows your selection. Results may vary with the checkout and Git history.</p>
+      <p class="note">Nine local CLI runs used one checkout and one manually approved example rule. Intermediate scores and packing probes come from an instrumented build of the same revision. The command reproduces the final output only. Run from that revision with a fresh database. The command below follows your selection. Results may vary with the checkout and Git history.</p>
       <pre id="command"></pre>
     </details>
   </section>
@@ -214,6 +258,177 @@ const runs = {
   "why-8192": {"bytes": 31720, "omitted": 10, "omittedLines": 968, "rows": [60, 75, 76, 0, 12, 62, 63, 13, 64, 65, 66, 67, 14, 68, 69, 7, 8, 2, 77, 28, 29, 70, 78, 71, 79, 6, 73, 80, 81, 18, 19, 82, 83, 21, 84, 20, 85, 86, 87, 88, 89]}
 };
 
+// Local diagnostic captures at 3d19c5d. File ranks follow statement and function order.
+const channels = [
+  [
+    "tests/context.rs",
+    "crates/context/src/lib.rs",
+    "crates/runtime/src/lib.rs",
+    "src/lib.rs",
+    "crates/code/tests/languages.rs",
+    "crates/runtime/src/context.rs",
+    "tests/code_indexing.rs",
+    "crates/code/tests/p1.rs",
+    "crates/code/tests/relations.rs",
+    "crates/runtime/src/drift.rs",
+    "crates/context/src/retrieval.rs",
+    "crates/context/src/context.rs"
+  ],
+  [
+    "crates/context/src/lib.rs",
+    "tests/context.rs",
+    "crates/runtime/src/workbench.rs",
+    "crates/runtime/src/lib.rs",
+    "src/lib.rs",
+    "crates/context/src/pack.rs",
+    "crates/context/src/context.rs",
+    "crates/runtime/src/context.rs",
+    "tests/code_indexing.rs",
+    "crates/context/src/evidence.rs",
+    "crates/runtime/tests/verify_and_hooks.rs"
+  ]
+];
+// Top four contenders by round: location, role, base, affinity, novelty, overlap, remaining cost, overhead.
+const rounds = {
+  standard: {
+    1: [
+      ["src/lib.rs:45\u201347", "Definition", 154.0, 0, 5, 0.0, 26, 40],
+      ["crates/runtime/src/lib.rs:150\u2013152", "Definition", 154.0, 0, 5, 0.0, 34, 40],
+      ["crates/context/src/lib.rs:117\u2013119", "Definition", 154.0, 0, 5, 0.0, 42, 40],
+      ["crates/runtime/src/lib.rs:231\u2013233", "Definition", 154.0, 0, 5, 0.0, 42, 40],
+    ],
+    2: [
+      ["tests/context.rs:207\u2013246", "Test", 160.0, 2, 5, 0.0, 501, 40],
+      ["crates/runtime/src/lib.rs:150\u2013152", "Definition", 154.0, 0, 0, 0.0, 34, 40],
+      ["crates/context/src/lib.rs:117\u2013119", "Definition", 154.0, 0, 0, 0.0, 42, 40],
+      ["crates/runtime/src/lib.rs:231\u2013233", "Definition", 154.0, 0, 0, 0.0, 42, 40],
+    ],
+    7: [
+      ["crates/context/src/lib.rs:176\u2013178", "Definition", 150.0, 0, 0, 0.0, 57, 40],
+      ["crates/context/src/lib.rs:176\u2013178", "Read", 145.0, 0, 5, 0.0, 57, 40],
+      ["crates/context/src/lib.rs:176\u2013178", "Use", 143.0, 2, 5, 0.0, 57, 40],
+      ["crates/runtime/src/lib.rs:123\u2013129", "Definition", 150.0, 0, 0, 0.0, 123, 40],
+    ],
+    14: [
+      ["tests/context.rs:7\u201319", "Test", 137.05658, 2, 0, 0.197044, 163, 0],
+      ["crates/code/tests/languages.rs:1382\u20131394", "Test", 134.63962, 2, 0, 0.144737, 130, 0],
+      ["crates/context/src/lib.rs:94\u201399", "Definition", 134.44365, 0, 0, 0.0, 57, 40],
+      ["crates/code/tests/languages.rs:767\u2013779", "Test", 134.81949, 2, 0, 0.367188, 162, 0],
+    ],
+  },
+  history: {
+    1: [
+      ["crates/runtime/src/lib.rs:789\u2013790", "Read", 212.0, 0, 5, 0.0, 32, 40],
+      ["crates/context/src/lib.rs:12\u201312", "Definition", 208.0, 0, 5, 0.0, 20, 40],
+      ["crates/runtime/src/handoff_ops.rs:353\u2013353", "Write", 202.0, 0, 5, 0.0, 13, 40],
+      ["crates/context/src/lib.rs:34\u201334", "Write", 202.0, 0, 5, 0.0, 14, 40],
+    ],
+    2: [
+      ["crates/runtime/src/handoff_ops.rs:353\u2013353", "Write", 202.0, 6, 5, 0.0, 13, 40],
+      ["crates/context/src/lib.rs:12\u201312", "Definition", 208.0, 0, 5, 0.0, 20, 40],
+      ["crates/context/src/lib.rs:34\u201334", "Write", 202.0, 2, 5, 0.0, 14, 40],
+      ["crates/context/src/lib.rs:12\u201315", "Definition", 203.0, 0, 5, 0.0, 77, 40],
+    ],
+    7: [
+      ["crates/runtime/src/lib.rs:434\u2013434", "Read", 198.0, 6, 0, 0.0, 17, 40],
+      ["crates/runtime/src/lib.rs:788\u2013788", "Read", 194.0, 6, 0, 0.0, 26, 0],
+      ["crates/context/src/lib.rs:12\u201315", "Definition", 203.0, 0, 0, 0.25974, 57, 0],
+      ["crates/context/src/lib.rs:32\u201337", "Write", 197.0, 2, 0, 0.17284, 67, 0],
+    ],
+    14: [
+      ["crates/runtime/src/lib.rs:433\u2013435", "Read", 185.0, 6, 0, 0.232877, 56, 0],
+      ["crates/context/src/pack.rs:636\u2013636", "Write", 184.0, 2, 0, 0.0, 12, 40],
+      ["crates/runtime/src/lib.rs:462\u2013462", "Read", 184.0, 2, 0, 0.0, 17, 40],
+      ["crates/runtime/src/lib.rs:787\u2013789", "Read", 181.0, 6, 0, 0.733333, 16, 0],
+    ],
+  },
+};
+// Probes contain line count, tokens and bytes. Tail lists individually feasible items
+// as index, weight, gain, lines, incremental token estimate and first location.
+const traces = {
+  "should-1024": {
+    probes: [[619, 9381, 32711], [309, 5159, 18451], [154, 2326, 8539], [77, 1276, 4579], [38, 763, 2676], [57, 916, 3263], [67, 1097, 3909], [62, 1046, 3729], [59, 943, 3359], [60, 963, 3436], [61, 981, 3508]],
+    kept: 61,
+    atBoundary: 981,
+    returned: 981,
+    reserved: 1,
+    choices: 32,
+    tail: [],
+  },
+  "should-4096": {
+    probes: [[619, 9127, 31920], [309, 4748, 16723], [154, 2323, 8045], [231, 3481, 12470], [270, 3919, 13960], [289, 4176, 14811], [279, 3973, 14140], [284, 4135, 14699], [281, 4097, 14580], [280, 4036, 14357]],
+    kept: 280,
+    atBoundary: 4036,
+    returned: 4091,
+    reserved: 1,
+    choices: 32,
+    tail: [[1, 26, 62, 1, 6, "crates/code/tests/p1.rs:499"], [3, 244, 58, 1, 57, "crates/context/src/lib.rs:283"], [9, 256, 46, 1, 60, "crates/context/src/lib.rs:268"], [11, 244, 84, 3, 57, "crates/context/src/lib.rs:230"], [19, 218, 26, 1, 51, "crates/code/tests/languages.rs:114"], [21, 218, 22, 1, 51, "crates/code/tests/relations.rs:56"], [22, 248, 20, 1, 58, "tests/context.rs:279"], [24, 218, 16, 1, 51, "crates/code/tests/languages.rs:351"], [25, 244, 14, 1, 57, "crates/code/tests/relations.rs:1483"], [26, 256, 12, 1, 60, "crates/code/tests/relations.rs:40"], [29, 248, 6, 1, 58, "crates/code/tests/p1.rs:430"], [30, 256, 4, 1, 60, "crates/code/tests/p1.rs:455"]],
+  },
+  "should-8192": {
+    probes: [[619, 9009, 31694], [309, 4491, 15875], [464, 6979, 24767], [541, 8321, 29329], [502, 7700, 27286], [521, 8191, 28925], [531, 8240, 29101], [526, 8236, 29085], [523, 8200, 28969], [522, 8198, 28957]],
+    kept: 521,
+    atBoundary: 8191,
+    returned: 8104,
+    reserved: 1,
+    choices: 32,
+    tail: [[2, 0, 30, 1, 0, "crates/context/src/lib.rs:179"], [7, 0, 50, 2, 0, "crates/context/src/lib.rs:189"], [20, 0, 24, 2, 0, "crates/context/src/lib.rs:174"]],
+  },
+  "what-1024": {
+    probes: [[619, 9380, 32709], [309, 5158, 18449], [154, 2325, 8537], [77, 1275, 4577], [38, 762, 2674], [57, 915, 3261], [67, 1096, 3907], [62, 1045, 3727], [59, 942, 3357], [60, 962, 3434], [61, 980, 3506]],
+    kept: 61,
+    atBoundary: 980,
+    returned: 980,
+    reserved: 1,
+    choices: 32,
+    tail: [],
+  },
+  "what-4096": {
+    probes: [[619, 9126, 31918], [309, 4747, 16721], [154, 2322, 8043], [231, 3480, 12468], [270, 3918, 13958], [289, 4175, 14809], [279, 3972, 14138], [284, 4134, 14697], [281, 4096, 14578], [282, 4107, 14615]],
+    kept: 280,
+    atBoundary: 4035,
+    returned: 4090,
+    reserved: 1,
+    choices: 32,
+    tail: [[1, 26, 62, 1, 6, "crates/code/tests/p1.rs:499"], [3, 240, 58, 1, 57, "crates/context/src/lib.rs:283"], [9, 252, 46, 1, 60, "crates/context/src/lib.rs:268"], [11, 240, 84, 3, 57, "crates/context/src/lib.rs:230"], [18, 256, 42, 2, 61, "crates/context/src/lib.rs:220"], [19, 215, 26, 1, 51, "crates/code/tests/languages.rs:114"], [21, 215, 22, 1, 51, "crates/code/tests/relations.rs:56"], [22, 244, 20, 1, 58, "tests/context.rs:279"], [24, 215, 16, 1, 51, "crates/code/tests/languages.rs:351"], [25, 240, 14, 1, 57, "crates/code/tests/relations.rs:1483"], [26, 252, 12, 1, 60, "crates/code/tests/relations.rs:40"], [28, 256, 8, 1, 61, "crates/code/tests/relations.rs:1472"], [29, 244, 6, 1, 58, "crates/code/tests/p1.rs:430"], [30, 252, 4, 1, 60, "crates/code/tests/p1.rs:455"]],
+  },
+  "what-8192": {
+    probes: [[619, 9008, 31692], [309, 4490, 15873], [464, 6978, 24765], [541, 8320, 29327], [502, 7699, 27284], [521, 8190, 28923], [531, 8239, 29099], [526, 8235, 29083], [523, 8199, 28967], [522, 8197, 28955]],
+    kept: 521,
+    atBoundary: 8190,
+    returned: 8103,
+    reserved: 1,
+    choices: 32,
+    tail: [[2, 0, 30, 1, 0, "crates/context/src/lib.rs:179"], [7, 0, 50, 2, 0, "crates/context/src/lib.rs:189"], [20, 0, 24, 2, 0, "crates/context/src/lib.rs:174"]],
+  },
+  "why-1024": {
+    probes: [[660, 11112, 41033], [330, 5545, 20972], [165, 3371, 12869], [82, 1979, 8117], [41, 1757, 7287], [20, 1472, 6172], [10, 1360, 5748], [5, 1166, 5028], [2, 1011, 4463], [3, 1061, 4648]],
+    kept: 2,
+    atBoundary: 1011,
+    returned: 1011,
+    reserved: 1,
+    choices: 32,
+    tail: [],
+  },
+  "why-4096": {
+    probes: [[660, 11611, 43059], [330, 6044, 22998], [165, 3870, 14895], [247, 4945, 19023], [206, 4365, 16770], [185, 4178, 16075], [175, 3978, 15336], [180, 4033, 15566], [182, 4102, 15791], [181, 4036, 15573]],
+    kept: 181,
+    atBoundary: 4036,
+    returned: 4082,
+    reserved: 3,
+    choices: 32,
+    tail: [[10, 205, 44, 1, 48, "crates/code/tests/p1.rs:499"], [22, 244, 20, 1, 57, "crates/context/src/lib.rs:283"], [23, 256, 18, 1, 60, "crates/context/src/lib.rs:268"]],
+  },
+  "why-8192": {
+    probes: [[660, 12978, 48962], [330, 7411, 28901], [495, 10272, 39265], [412, 9251, 35486], [371, 8455, 32617], [350, 8250, 31927], [340, 8001, 31007], [345, 8115, 31418], [347, 8173, 31649], [348, 8184, 31697], [349, 8199, 31757]],
+    kept: 346,
+    atBoundary: 8123,
+    returned: 8190,
+    reserved: 4,
+    choices: 32,
+    tail: [[4, 179, 112, 3, 48, "crates/context/src/lib.rs:201"], [6, 212, 104, 3, 57, "crates/context/src/lib.rs:230"], [7, 238, 100, 3, 64, "crates/context/src/lib.rs:227"], [8, 234, 96, 3, 63, "crates/context/src/lib.rs:217"], [9, 242, 92, 3, 65, "crates/context/src/lib.rs:191"], [10, 249, 44, 1, 67, "crates/runtime/src/workbench.rs:1034"], [11, 45, 42, 1, 12, "desktop/src/studio/graph.rs:1070"], [12, 223, 40, 1, 60, "crates/code/tests/languages.rs:1953"], [14, 249, 36, 1, 67, "crates/code/tests/languages.rs:1984"], [15, 179, 85, 4, 48, "crates/code/tests/p1.rs:463"], [17, 26, 30, 1, 7, "crates/code/tests/languages.rs:114"], [18, 234, 98, 11, 63, "crates/runtime/src/context.rs:191"], [24, 216, 16, 1, 58, "tests/context.rs:279"], [27, 190, 10, 1, 51, "crates/code/tests/languages.rs:351"], [28, 249, 8, 1, 67, "crates/context/src/lib.rs:170"], [29, 223, 6, 1, 60, "tests/context.rs:65"], [30, 216, 4, 1, 58, "crates/code/tests/p1.rs:430"], [31, 223, 2, 1, 60, "crates/code/tests/p1.rs:455"]],
+  },
+};
+
 const repo = 'https://github.com/phodal/memora';
 const revision = '3d19c5deb31643c9bfaaff225a8739ff140549ce';
 const kinds = {code: 'Code', test: 'Tests', commit: 'Commits', approved_memory: 'Rules'};
@@ -224,7 +439,7 @@ const lead = {
 };
 const form = document.querySelector('form');
 const el = id => document.getElementById(id);
-const format = n => n.toLocaleString('en-US');
+const format = n => Number(n).toLocaleString('en-US');
 
 function link(href, label) {
   const a = document.createElement('a');
@@ -233,7 +448,199 @@ function link(href, label) {
   return a;
 }
 
+// Recompute the displayed scores from the recorded inputs. The browser never
+// runs an index search or infers a tokenizer cost from character counts.
+const views = [symbols, fileVotes, blocks, budget, knapsack];
+let step = 0;
+let round = 2;
+
+function counters(items) {
+  return '<div class="steps">' + items.map(([n, label]) =>
+    '<div><b>' + format(n) + '</b>' + label + '</div>').join('') + '</div>';
+}
+function formula(text) {
+  return '<p class="formula">' + text + '</p>';
+}
+function grid(headers, rows) {
+  return '<table><thead><tr>' + headers.map(x => '<th>' + x + '</th>').join('') +
+    '</tr></thead><tbody>' + rows.map(([chosen, ...cells]) =>
+      '<tr class="' + (chosen ? 'chosen' : '') + '">' + cells.map(x => '<td>' + x + '</td>').join('') + '</tr>'
+    ).join('') + '</tbody></table>';
+}
+function rail(parts, scale, over = false) {
+  return '<div aria-hidden="true" class="rail' + (over ? ' over' : '') + '">' +
+    parts.map(value => '<i style="width:' + 100 * value / scale + '%"></i>').join('') + '</div>';
+}
+function sources(...refs) {
+  return '<div class="sources">' + refs.map(([path, label]) =>
+    link(repo + '/blob/' + revision + '/crates/' + path, label).outerHTML).join(' · ') + '</div>';
+}
+
+function symbols() {
+  const rr = r => 10 / (9 + r);
+  const file = .08 * (.8 + .2 + .42307693);
+  const seed = rr(3) + file + 10;
+  const helper = rr(1) + file;
+  const edge = .9 * (helper + 1);
+  const bonus = seed * edge / (1 + seed + edge);
+  return '<h2>Why does the third BM25 match win?</h2>' +
+    counters([[1,'Exact name'],[150,'After definitions'],[467,'After passages'],[489,'After graph expansion'],[32,'Search hits']]) +
+    '<p>Counts are cumulative until the shortlist. SQLite FTS5 ranks definitions and passages separately. Both lists place the helper first. The qualified name identifies the wrapper exactly.</p>' +
+    formula('R(r) = 10 / (9 + r)  ·  lexical = 0.8 R(definition rank) + 0.2 R(passage rank)') +
+    grid(['Symbol','Lexical','File','Extra','Score'], [
+      [true, 'simulate' + rail([rr(3), file, 10], seed), '0.833', '+0.114', '+10 exact', seed.toFixed(3)],
+      [false, 'simulate_with_filter' + rail([1, file, bonus], seed), '1.000', '+0.114', '+' + bonus.toFixed(3) + ' call', (helper + bonus).toFixed(3)]
+    ]) +
+    '<p>Both symbols share a file. Each retrieval channel contributes its best vote once. The file bonus is 0.08 × (0.8 + 0.2 + 0.423) ≈ 0.114. These are the nonzero terms for this pair in the lexical run.</p>' +
+    '<details><summary>Follow the call from line 177 to line 192</summary>' +
+    '<p>Memora checks Git visibility and file digests before following an edge. It propagates frozen seed scores for one hop. The helper has a direct score of 1.114, the edge has confidence 0.9, and the direction matches.</p>' +
+    formula('edge = 0.9 × (1.114 + 1) ≈ 1.902<br>bonus = 10.947 × 1.902 / (1 + 10.947 + 1.902) ≈ 1.504') +
+    '<p>This seed has one neighbor. With more neighbors the denominator uses the sum of their weights. A candidate keeps its strongest call bonus, and the initial sort adds the larger of its link and route scores. Later steps can diversify the shortlist.</p></details>' +
+    sources(['code/src/search/recall.rs#L386','Fuse ranks'], ['code/src/search/expand.rs#L224','Expand calls'], ['code/src/search/pipeline.rs#L430','Rank and verify']);
+}
+
+function fileVotes({intent}) {
+  if (intent === 'why') {
+    return '<h2>History supplies a file before block ranking</h2>' +
+      counters([[32,'Search hits'],[1343,'Block candidates'],[12,'Files in plan'],[1319,'Planned lines']]) +
+      '<p>The leading change <code>9fb3b1d</code> points to <code>crates/context/src/lib.rs</code>. The planner adds this path to the query as an explicit anchor. That bypasses the competing function list, so this run skips file rank fusion.</p>' +
+      formula('Commit coverage = Σ ln(1 + N / df(term))') +
+      '<p>N counts candidate commits. Each matching term votes once per commit across its subject, rationale, paths and changed symbols. A term found in fewer commits contributes more. A semantic match alone cannot nominate the anchor.</p>' +
+      '<p>Choose <b>What</b> or <b>Should</b> to see the two file rankings compete.</p>' +
+      sources(['code/src/lineage/rank.rs#L22','History anchor'], ['code/src/navigation/compact/task/definitions.rs#L16','Explicit path shortcut']);
+  }
+  const limit = 12;
+  const votes = [...new Set(channels.flat())].map(path => {
+    const ranks = channels.map(list => list.indexOf(path) + 1);
+    const parts = ranks.map(rank => rank ? 1 / (limit + rank) : 0);
+    return {path, ranks, parts, score: parts[0] + parts[1]};
+  }).sort((a, b) => b.score - a.score);
+  const rows = votes.map(({path, ranks, parts, score}, i) =>
+    [i < limit, path + rail(parts, votes[0].score), ...ranks.map(x => x || '–'), score.toFixed(4)]);
+  return '<h2>Which 12 files enter block selection?</h2>' +
+    '<p>Rank statements and functions separately. Each file gets one vote per list. Here 16 unique files compete for 12 slots. A missing rank contributes zero. Ties preserve the original list order.</p>' +
+    formula('File vote = Σ 1 / (12 + rank)  ·  tests/context.rs = 1/13 + 1/14 ≈ 0.1484') +
+    grid(['Top four files','Stmt.','Func.','Vote'],rows.slice(0,4)) +
+    '<details><summary>See the cutoff and four excluded files</summary>' +
+    grid(['Other files','Stmt.','Func.','Vote'],rows.slice(4)) + '</details>' +
+    '<p class="note">Green rows enter the block competition. Switch to Why to see the history shortcut.</p>' +
+    sources(['code/src/navigation/compact/rank.rs#L20','Reciprocal rank fusion']);
+}
+
+function blocks({intent}) {
+  const history = intent === 'why';
+  const shortlist = rounds[history ? 'history' : 'standard'][round];
+  const rows = shortlist.map(([path, role, base, pair, novel, overlap, cost, overhead], i) => {
+    const penalty = 9 * overlap + .48 * Math.sqrt(cost + overhead);
+    const score = base + pair + novel - penalty;
+    return [i === 0, path + '<br>' + role, base.toFixed(2), '+' + (pair + novel), '−' + penalty.toFixed(2), score.toFixed(2)];
+  });
+  const [, , base, pair, novel, overlap, cost, overhead] = shortlist[0];
+  return '<div class="stagehead"><h2>Which block adds the most?</h2><label>Round <select id="round">' +
+    [1,2,7,14].map(n => '<option' + (n === round ? ' selected' : '') + '>' + n + '</option>').join('') +
+    '</select></label></div>' +
+    counters(history ? [[1343,'Block candidates'],[310,'Selected blocks'],[1319,'Planned lines']] :
+      [[1207,'Block candidates'],[283,'Selected blocks'],[1238,'Planned lines']]) +
+    '<p>The planner uses maximal marginal relevance to reward complementary roles and discount repeated lines. Each round picks the highest gain, then updates the remaining costs. Compare the top four candidates below.</p>' +
+    formula('Gain = base + pair + novelty + graph adjustment − 9 × overlap − 0.48 √(cost + overhead)') +
+    grid(['Location and role','Base','Bonus','Cost','Gain'], rows) +
+    formula('Winner ≈ ' + base.toFixed(2) + ' + ' + pair + ' + ' + novel + ' − 9 × ' + overlap.toFixed(3) +
+      ' − 0.48 √(' + cost + ' + ' + overhead + ') = ' + rows[0][5]) +
+    '<details><summary>Where do these terms come from?</summary><p>Block scores start fresh. Ordinary search seeds start at 100 − 11√i for zero-based hit index i. Explicit paths and companion blocks have their own starting scores. Statement and role heuristics adjust them.</p>' +
+    '<p>A new role earns 5. An existing partner earns 6 for the same symbol or 2 for a different symbol. Examples include reads paired with writes and tests paired with definitions. Graph-origin blocks add 25 × (confidence − 1) − 14. The contenders shown here have zero graph adjustment.</p>' +
+    '<p>Each uncovered line costs 1 + floor(UTF-8 bytes / 3). A separate range adds 40 units. Adjacency or overlap removes that overhead. Overlap is the share of original cost already covered. Selection stops if the best gain falls below 12, the queue empties or the loop reaches its line cap.</p></details>' +
+    sources(['code/src/navigation/compact/candidates.rs#L88','Seed weights'], ['code/src/navigation/compact/rank.rs#L69','Greedy selection']);
+}
+
+function budget({intent, tokens}, trace) {
+  const {probes, kept, atBoundary, reserved} = trace;
+  const limit = Number(tokens);
+  const prefix = Math.max(...probes.filter(([, t, b]) => t <= limit && b <= 65536).map(([n]) => n));
+  const rows = probes.map(([n, t, b], i) => {
+    const fits = t <= limit && b <= 65536;
+    return [n === prefix, (i + 1) + rail([Math.min(t, limit)], limit, !fits),
+      format(n), format(t), format(b), fits ? 'Fits' : 'Over'];
+  });
+  const allocation = intent === 'why'
+    ? 'Requested history competes up front. The first commit can borrow space after a trial source line. A long commit can lose lower-ranked files.'
+    : 'A matching approved rule shares the budget with code. Unrequested commits wait for unused space.' +
+      (intent === 'should' ? ' The first rule can borrow capacity after a trial source line.' : ' Source comes first on the wire.');
+  return '<h2>How many ranked lines fit?</h2><p>' + allocation + '</p>' +
+    counters([[reserved,'Reserved records'],[prefix,'Fitting prefix'],[kept,'After boundary check'],[limit - atBoundary,'Tokens left']]) +
+    '<p>After function prioritization, binary search tests actual JSON prefixes against both limits. Green marks the largest passing probe. The engine can retreat up to 12 lines to finish a block, then measures again.</p>' +
+    grid(['Probe','Lines','Tokens','Bytes','Result'],rows.slice(-4)) +
+    '<details><summary>See all ' + probes.length + ' probes</summary>' +
+    grid(['Probe','Lines','Tokens','Bytes','Result'],rows) + '</details>' +
+    '<p class="note">The temporary coverage label reserves extra space until the final check. A token limit alone sets the byte ceiling to 65,536. The counter uses cl100k_base.</p>' +
+    sources(['runtime/src/task.rs#L177','Reserve records'], ['code/src/navigation/compact/task/definitions.rs#L371','Promote functions'], ['runtime/src/task.rs#L322','Search prefixes']);
+}
+
+// The Rust implementation uses a bit mask. Keep chosen indexes here so
+// users can follow each winning block back to its recorded coordinates.
+function solve(items) {
+  const best = Array.from({length: 257}, () => ({gain: 0, ids: []}));
+  for (const [id, weight, value] of items) {
+    for (let room = 256; room >= weight; room--) {
+      const previous = best[room - weight];
+      if (previous.gain + value > best[room].gain) {
+        best[room] = {gain: previous.gain + value, ids: [...previous.ids, id]};
+      }
+    }
+  }
+  return best[256];
+}
+
+function knapsack({tokens}, trace) {
+  const {kept, atBoundary, returned, choices, tail} = trace;
+  const {gain, ids} = solve(tail);
+  const chosen = tail.filter(([i]) => ids.includes(i));
+  const sum = field => chosen.reduce((n, item) => n + item[field], 0);
+  const rows = tail.map(([i, weight, value, lines, delta, path]) => [
+    ids.includes(i), path, lines, delta, weight, value
+  ]);
+  const single = tail.reduce((best, row) => Math.max(best, row[2]), 0);
+  const comparison = chosen.length > 1 && gain > single
+    ? grid(['Selection', 'Gain'], [
+        [false, 'Best single block' + rail([single], gain), single],
+        [true, 'Winning combination' + rail(chosen.map(row => row[2]), gain), gain]
+      ]) : '';
+  const caution = kept === 280 && sum(3) === 2
+    ? '<p class="note">Here two unrelated test lines outscore the three-line block starting at line 230 of the preview implementation. The heuristic rewards position and nonblank lines. Review the selected code before relying on it.</p>' : '';
+  const result = ids.length ? 'The chosen blocks use ' + sum(1) + ' of 256 units and earn ' + gain + ' points.' :
+    'No extra block fits. The prefix stands.';
+  return '<h2>Which later blocks fit the gap?</h2>' +
+    counters([[tokens - atBoundary,'Tokens left'],[tail.length,'Feasible blocks'],[sum(3),'Lines added'],[returned,'Final tokens']]) +
+    '<p>Measure the marginal cost of each of the next ' + choices + ' blocks, including changes to adjacent ranges. A 0/1 knapsack maximizes gain within 256 cost units. Each block can enter once.</p>' +
+    formula('Weight = max(⌈256 × Δbytes / free bytes⌉, ⌈256 × Δtokens / free tokens⌉)<br>Gain = (32 − zero-based index) × (1 + min(nonblank lines, 6))') +
+    '<p>' + result + '</p>' + comparison + caution +
+    (rows.length ? grid(['Block start','Lines','Δ tokens','Weight','Gain'], rows.filter(row => row[0])) : '') +
+    (tail.length > ids.length ? '<details><summary>Compare all feasible blocks</summary>' +
+      grid(['Block start','Lines','Δ tokens','Weight','Gain'],rows) + '</details>' : '') +
+    '<p>Final check · <b>' + kept + ' + ' + sum(3) + ' = ' + (kept + sum(3)) + ' lines</b> in ' +
+      format(returned) + ' of ' + format(tokens) + ' tokens. Joining ranges can remove headers. The engine clamps cost savings to zero for selection and remeasures the serialized response.</p>' +
+    sources(['code/src/navigation/compact/packing.rs#L7','Knapsack recurrence'], ['runtime/src/task.rs#L389','Validate and backfill']);
+}
+
+function showStep() {
+  const state = Object.fromEntries(new FormData(form));
+  const trace = traces[state.intent + '-' + state.tokens];
+  const buttons = el('steps').querySelectorAll('button');
+  buttons.forEach((button, i) => button.setAttribute('aria-pressed', i === step));
+  el('stage').innerHTML = views[step](state, trace);
+  if (el('round')) {
+    el('round').onchange = e => {
+      round = Number(e.target.value);
+      showStep();
+      el('round').focus();
+    };
+  }
+}
+el('steps').querySelectorAll('button').forEach((button, i) => {
+  button.onclick = () => { step = i; showStep(); };
+});
+
 function render() {
+  showStep();
   const {intent, tokens} = Object.fromEntries(new FormData(form));
   const run = runs[intent + '-' + tokens];
   const totals = {code: 0, test: 0, commit: 0, approved_memory: 0};
