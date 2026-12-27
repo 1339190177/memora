@@ -169,6 +169,8 @@ impl QueryHints {
 #[derive(Clone, Default, Serialize)]
 struct Status {
     phase: Phase,
+    // A refresh can replace every definition without changing the file or symbol count.
+    code_generation: u64,
     scanned: usize,
     total: usize,
     files: usize,
@@ -208,7 +210,7 @@ impl Status {
             Phase::WaitingModel if done > 0 => {
                 format!("代码可查 · {files} 文件\n语义覆盖 {done}/{total} · 等待模型")
             }
-            Phase::WaitingModel => format!("代码可查 · {files} 文件\n请在 Memora 中启动向量模型"),
+            Phase::WaitingModel => format!("代码可查 · {files} 文件\n词项检索可用，无需模型"),
             Phase::ModelPaused => "代码可查 · 向量服务已暂停，请重启向量模型".into(),
             Phase::LoadingModel => format!("代码可查 · {files} 文件\n向量模型加载中…"),
             Phase::CustomPort => format!("代码可查 · {files} 文件\n自定义向量端口仅供手动使用"),
@@ -561,6 +563,9 @@ fn watch(
         }
         let report = refresh?;
         job.update(|s| {
+            if report.updated + report.removed > 0 || s.code_generation == 0 {
+                s.code_generation += 1;
+            }
             s.phase = Phase::Preparing;
             s.files = report.updated + report.reused;
             s.updated = report.updated;
@@ -970,6 +975,11 @@ mod tests {
         );
         assert_eq!(s["schedule"]["dispatch_paused"], s["phase"] == "yielding");
         assert_eq!(app.library.projects(1)?["projects"][0]["records"], 0);
+        let examples = app.dispatch(Command::CodeExamples, Some(a), 0)?;
+        assert_eq!(examples.as_array().unwrap().len(), 3);
+        for hit in examples.as_array().unwrap() {
+            assert!(hit["name"].as_str().unwrap().starts_with("item"));
+        }
         let a_center = MemoryStore::open(&db, &first)?;
         let search = |query| {
             memora_context::ContextEngine::for_store(&a_center)
@@ -986,6 +996,7 @@ mod tests {
         fs::write(&replacement, "fn different_name() {}\n")?;
         fs::rename(replacement, first.join("source1.rs"))?;
         let changed = wait_until(&mut app, a, "yielding", |s| s["updated"] == 1)?;
+        assert_ne!(changed["code_generation"], s["code_generation"]);
         assert_eq!(changed["files"], 4);
         assert_eq!(changed["priority"], "changed");
         assert_eq!(changed["schedule"]["dispatch_paused"], true);
@@ -1017,6 +1028,10 @@ mod tests {
             bilingual: false,
         };
         assert!(app.dispatch(search(), Some(a), 0).is_err());
+        assert!(app.dispatch(Command::CodeExamples, Some(a), 0).is_err());
+        let examples = app.dispatch(Command::CodeExamples, Some(b), 0)?;
+        assert_eq!(examples.as_array().unwrap().len(), 1);
+        assert_eq!(examples[0]["name"], "item0");
         let result = app.dispatch(search(), Some(b), 0)?;
         assert_eq!(result["hits"][0]["path"], "source0.rs");
         assert!(result.get("history").is_none());

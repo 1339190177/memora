@@ -762,6 +762,64 @@ impl CodeIndex<'_> {
         Ok((!generated(&path) && rows.next()?.is_none()).then_some(path))
     }
 
+    /// Small, project-local starting points for the workbench. Do not expose raw
+    /// index rows: only the normal search path checks current Git visibility and
+    /// file contents. Clicking an example runs the same lexical search again.
+    pub fn search_examples(&self) -> Result<Vec<Location>> {
+        // Walk files in index order and rank only a bounded sample, including
+        // definitions from single-file projects. Prefer distinctive identifiers.
+        let mut stmt = self.db.prepare(
+            "SELECT s.name, f.path, s.is_test FROM code_file f
+             CROSS JOIN code_symbol s ON s.file=f.id
+             WHERE f.project=? AND s.kind IN ('function','type','enum','interface','macro')
+               AND length(s.name) BETWEEN 2 AND 64
+             ORDER BY f.path LIMIT 192",
+        )?;
+        let mut candidates = stmt
+            .query_map([self.project], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        candidates.retain(|(name, path, _)| {
+            !generated(path) && !memora_storage::sensitive(name) && literal::identifier(name)
+        });
+        candidates.sort_by_key(|(name, _, test)| (*test, name.len() < 6, name.len().abs_diff(16)));
+        let mut files = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        let mut ranked = Vec::new();
+        for (name, path, _) in candidates {
+            if names.insert(name.clone()) {
+                ranked.push((!files.insert(path), name));
+            }
+        }
+        ranked.sort_by_key(|(repeated, _)| *repeated);
+        let mut examples = Vec::new();
+        for (_, name) in ranked.into_iter().take(5) {
+            let Ok(results) = self.search(&name, 12, false, &[]) else {
+                // An unusable candidate must not suppress the other examples.
+                continue;
+            };
+            if let Some(hit) = results.hits.into_iter().next()
+                && hit.location.kind != "text"
+                && !generated(&hit.location.path)
+                && hit.location.name.rsplit("::").next() == Some(&name)
+                && !hit.snippet.trim().is_empty()
+            {
+                let mut location = hit.location;
+                location.name = name;
+                examples.push(location);
+                if examples.len() == 3 {
+                    break;
+                }
+            }
+        }
+        Ok(examples)
+    }
+
     pub fn search(
         &self,
         task: &str,

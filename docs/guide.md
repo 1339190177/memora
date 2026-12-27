@@ -10,7 +10,7 @@ Run build commands from the Memora checkout. Run project commands in the reposit
 | --- | --- | --- |
 | Source build | macOS, Linux, Windows | The quickest way to use the current branch |
 | [GitHub Releases](https://github.com/phodal/memora/releases) | macOS, Linux, Windows | Standalone CLI archives for x64 and ARM64 |
-| [`@phodal/memora`](https://www.npmjs.com/package/@phodal/memora) | macOS, Linux, Windows | Requires Node.js 18 or later. Run `npx @phodal/memora web` |
+| [`@phodal/memora`](https://www.npmjs.com/package/@phodal/memora) | macOS, Linux, Windows | Node.js 18+. Try project memory with `npx @phodal/memora --project . web`. Version 0.0.1 lacks code search. |
 | macOS app | macOS Apple silicon and Intel | Download `Memora.app` from the release assets |
 
 The v0.0.2 release predates `task-context`. Build from source to follow the walkthrough on the [home page](../README.md).
@@ -58,7 +58,9 @@ Run the following command to start the browser workbench.
 memora web
 ```
 
-Open the private local URL printed by the command. Choose **打开文件夹** to register one folder, or **发现本机会话** to find conversations across projects. From an existing library, choose **发现会话**.
+Open the private local URL printed by the command. With a current source build, the workbench opens the root of the current Git worktree. For a new project, try a suggested question or enter a symbol name in **在项目中查找代码**. Each example has already returned a matching definition in local lexical search. Select one to run the search again and inspect the source. Projects with fewer matches show fewer examples.
+
+Use `memora --project /path/to/project web` to choose a folder explicitly. Outside Git or with `memora web --all-projects`, choose **打开文件夹** to register one folder, or **发现本机会话** to find conversations across projects. From an existing library, choose **发现会话**.
 
 Discovery reads up to 32 lines or 256 KiB per unarchived Codex, Claude Code, Pi or Qoder JSONL file and lists OpenCode session metadata. Cursor transcripts are matched to unambiguous known folder slugs. The local header cache stores paths, file stamps and session identifiers. A project can have multiple working directories, including linked Git worktrees. Each directory is selected independently.
 

@@ -149,12 +149,81 @@ $('prevRows').onclick = () => {
   pageOffset = Math.max(0, pageOffset - 30);
   browse().catch(showError);
 };
+// goToProject reloads the document. Keep suggestions only for this index generation.
+let codeStatus, exampleBatch;
+function setupProjectSearch(current) {
+  const card = $('pages').querySelector('.startCard');
+  card.insertAdjacentHTML('afterbegin', `<section id="projectSearch" hidden>
+    <div class="projectScope">${icon('folder')}${esc(projectLabel(current))}</div>
+    <h1>在项目中查找代码</h1>
+    <div id="searchReadiness" role="status"></div>
+    <form class="search" id="projectQueryForm">
+      ${icon('search')}<input type="search" id="projectQuery" aria-label="搜索项目代码"
+        placeholder="输入函数名、类型或文件名" required maxlength="4096" autocomplete="off" spellcheck="false">
+      <button class="primary">搜索</button>
+    </form>
+    <div id="codeExamples" hidden></div>
+  </section>`);
+  $('projectQueryForm').onsubmit = (event) => {
+    event.preventDefault();
+    const query = $('projectQuery').value.trim();
+    if (query) openCodeSearch(query);
+  };
+  $('codeExamples').onclick = (event) => {
+    const button = event.target.closest('[data-query]');
+    if (button) openCodeSearch(button.dataset.query, true);
+  };
+  updateProjectSearch();
+}
+
+function updateProjectSearch() {
+  const panel = $('projectSearch'), s = codeStatus;
+  if (!panel || !s) return;
+  panel.hidden = !s.label || s.phase === 'failed' || (s.phase !== 'scanning' && !s.files);
+  if (panel.hidden) return;
+  const scanning = s.phase === 'scanning';
+  const status = scanning ? s.label : `已索引 ${fmt(s.files)} 个文件 · 本机搜索，无需模型`;
+  if ($('searchReadiness').textContent !== status) $('searchReadiness').textContent = status;
+  // The existing search can already match literal text during the initial scan.
+  const box = $('codeExamples');
+  if (scanning || !s.symbols) {
+    box.hidden = true;
+    return;
+  }
+  if (exampleBatch?.generation !== s.code_generation) {
+    exampleBatch = { generation: s.code_generation, request: api('code_examples') };
+  }
+  const batch = exampleBatch;
+  if (box.dataset.generation === String(batch.generation)) {
+    box.hidden = !box.childElementCount;
+    return;
+  }
+  box.replaceChildren();
+  box.hidden = true;
+  box.dataset.generation = batch.generation;
+  batch.request.then(items => {
+    if (!box.isConnected || batch !== exampleBatch || !items.length) return;
+    box.innerHTML = '<small>试试这些问题</small>' + items.map(({name, path, kind}) =>
+      `<button data-query="${esc(name)}">
+        <span><b>${esc(name)}</b> 在哪里${kind === 'function' ? '实现' : '定义'}？</span>
+        <small>${esc(path)}</small>${icon('right')}
+      </button>`).join('');
+    box.hidden = codeStatus.phase === 'scanning';
+  }).catch(() => {
+    // Retry transient failures on the next status poll. Manual search stays available.
+    if (batch === exampleBatch) exampleBatch = undefined;
+    if (box.dataset.generation === String(batch.generation)) delete box.dataset.generation;
+  });
+}
+
 // A status poll never reactivates a previous tab's project.
 async function watchCode(activate = false) {
   const box = $('codeIndex'), bar = $('codeProgress'), label = $('codeStatus');
   let delay = 3000;
   try {
     const s = await api('code_status', { activate });
+    codeStatus = s;
+    updateProjectSearch();
     box.hidden = !s.label;
     if (label.textContent !== s.label) {
       label.textContent = s.label;
@@ -235,7 +304,8 @@ $('filterFolders').oninput = () => {
   for (const b of $('folders').children) b.hidden = !b.title.toLowerCase().includes(term);
 };
 
-$('findCode').onclick = () => {
+$('findCode').onclick = () => openCodeSearch();
+function openCodeSearch(query = '', example = false) {
   const dialog = $('dialog');
   if (dialog.open) return;
   dialog.innerHTML = `<h2>查找代码</h2>
@@ -262,12 +332,15 @@ $('findCode').onclick = () => {
         const mode = result.literal_only ? '字面匹配' : result.semantic ? '混合检索' : '词项检索';
         const note = result.offline ? ' · 向量服务离线' : '';
         const stale = result.stale.length ? ' · 已跳过变动文件' : '';
-        feedback.textContent = `${mode}${result.expanded ? ' · 中英双路' : ''} · ${result.hits.length} 条结果${note}${stale}`;
+        const hint = result.hits.length ? '' : '。试试源码中的函数名或文件名。';
+        feedback.textContent = `${mode}${result.expanded ? ' · 中英双路' : ''} · ${result.hits.length} 条结果${note}${stale}${hint}`;
         hits.innerHTML = result.hits.map((hit, i) => `<details ${i ? '' : 'open'}>
           <summary>${esc(hit.name)}<span>${esc(hit.path)}:${esc(hit.snippet_start)}</span></summary>
           <pre>${esc(hit.snippet)}</pre></details>`).join('');
       };
-      const first = await api('code_search', { query, limit: 12, bilingual: true });
+      const lexical = example;
+      example = false;
+      const first = await api('code_search', { query, limit: 12, lexical, bilingual: !lexical });
       show(first);
       if (first.ticket && generation === request && dialog.open) {
         const final = await api('code_expand', { ticket: first.ticket });
@@ -291,4 +364,8 @@ $('findCode').onclick = () => {
   }, { once: true });
   dialog.showModal();
   input.focus();
-};
+  if (query) {
+    input.value = query;
+    $('codeForm').requestSubmit();
+  }
+}

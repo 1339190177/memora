@@ -13,13 +13,17 @@
 
 ## 快速开始
 
-在项目目录中用 Node.js 18 或更高版本启动工作台，也可以[下载离线演示](https://github.com/phodal/memora/raw/refs/heads/main/docs/demo.html)。
+[从当前源码安装](#命令行)后，在 Git 项目的任意目录运行以下命令。
 
 ```sh
-npx @phodal/memora web
+memora web
 ```
 
-打开终端输出的链接，选择「打开文件夹」。**请勿分享链接**，持有链接的人可以访问整个数据库。
+打开终端输出的链接。**请勿分享链接**，持有链接的人可以访问整个数据库。
+
+工作台会打开当前 Git 工作树，在本机索引已跟踪的代码。点击首屏的推荐问题，或输入函数名，就能查看源码、文件路径和行号。无需配置模型或导入会话。
+
+只想试用项目记忆时，可用 Node.js 18 或更高版本运行 `npx @phodal/memora --project . web`（npm 0.0.1），也可以[下载离线演示](https://github.com/phodal/memora/raw/refs/heads/main/docs/demo.html)。
 
 [安装与试用](#安装与试用) · [工作台](#本地工作台) · [本机模型](#用本机模型整理) · [MCP](#mcp-与库接入) · [命令行](#命令行) · [隐私](#隐私)
 
@@ -120,7 +124,7 @@ Memora 会根据中英文关键词识别意图。也可以用 `--intent` 指定�
 
 ## 本地工作台
 
-工作台目前使用中文界面。默认从「全部项目」进入。在 macOS、Linux 或 Windows 上[安装命令行工具](#命令行)后，运行 `memora web` 打开浏览器工作台，或直接打开下载的 Memora.app。
+工作台目前使用中文界面。在 macOS、Linux 或 Windows 上[从源码安装](#命令行)后，运行 `memora web` 进入当前 Git 工作树。在仓库外启动或运行 `memora web --all-projects` 会进入「全部项目」。也可以直接打开下载的 Memora.app。
 
 - 点击「打开文件夹」。桌面端使用系统目录选择器，浏览器端输入服务所在电脑的绝对路径或以 `~/` 开头的路径。在单个项目中点击「导入项目记录」或「更新项目记录」执行扫描。导入完成后可以选择「开始整理」。
 - 「全局记忆」汇总当前数据库里已打开或已导入的项目。默认显示模型建议和已采纳内容。输入关键词会跨项目搜索全部记录，选择结果后进入对应项目。点左上角项目名返回。上下文试算限定在项目内。
@@ -347,20 +351,20 @@ Rust 消费方可用 `cargo add memora --path ../memora --no-default-features` �
 
 ## 命令行
 
-使用 Node.js 18 或更高版本，可以通过 [@phodal/memora](https://www.npmjs.com/package/@phodal/memora) 启动浏览器工作台。打开终端输出的本机链接，注意保密。
-
-```sh
-npx @phodal/memora web
-```
-
-从 [GitHub Releases](https://github.com/phodal/memora/releases) 下载适合系统的独立 CLI，并将可执行文件放到 PATH 中。支持 macOS、Linux（glibc）与 Windows 的 x64 和 ARM64。也可以从源码安装。
-
 从源码安装需要支持 Rust 2024 的稳定版 Rust 和 C 编译器。
 
 ```sh
 git clone https://github.com/phodal/memora.git
 cd memora
 cargo install --path . --locked
+```
+
+也可以从 [GitHub Releases](https://github.com/phodal/memora/releases) 下载适合系统的独立 CLI，并将可执行文件放到 PATH 中。支持 macOS、Linux（glibc）与 Windows 的 x64 和 ARM64。
+
+使用 Node.js 18 或更高版本，可以通过 [@phodal/memora](https://www.npmjs.com/package/@phodal/memora) 在当前目录试用项目记忆。npm 0.0.1 尚不支持代码检索。
+
+```sh
+npx @phodal/memora --project . web
 ```
 
 ### 从文档追到实现

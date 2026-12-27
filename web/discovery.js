@@ -8,12 +8,12 @@ function welcome() {
       <img src="/memora.svg" width="78" height="78" alt="">
       ${['codex','claude','cursor','qoder','pi','opencode'].map(agentIcon).join('')}
     </div>
-    <h1>把编程对话变成项目记忆</h1>
+    <h1>查找项目代码，回顾编程决策</h1>
     <div class="startActions">
-      <button class="primary" id="recentFolders">${icon('search')}发现本机会话</button>
-      <button class="secondary" id="chooseFirst">${icon('folder')}打开文件夹</button>
+      <button class="primary" id="chooseFirst">${icon('folder')}打开文件夹</button>
+      <button class="secondary" id="recentFolders">${icon('clock')}发现本机会话</button>
     </div>
-    <small>${icon('lock')} 发现在本机建立来源索引。按目录导入，编辑并采纳后才成为记忆。打开文件夹只启动项目代码索引。</small>
+    <small>${icon('lock')} 打开 Git 项目即可在本机搜索代码，无需模型。会话可另行发现和导入。</small>
   </section>`;
   $('chooseFirst').onclick = pickFolder;
   $('recentFolders').onclick = () => showCatalog();

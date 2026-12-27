@@ -47,7 +47,7 @@ ENGLISH = {
 
 @contextmanager
 def workbench(binary, home, db):
-    cmd = [binary, "--home", home, "--db", db, "web", "--port", "0"]
+    cmd = [binary, "--home", home, "--db", db, "web", "--all-projects", "--port", "0"]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as proc:
         try:
             url, key = proc.stdout.readline().strip().split("#")

@@ -336,9 +336,12 @@ pub(super) enum Command {
         history: bool,
     },
     Reindex,
-    /// Open Review Inbox and Context Lab on loopback.
+    /// Open the local workbench in the current Git worktree, or show all projects outside Git.
     #[cfg(feature = "web")]
     Web {
+        /// Start in the project picker even when launched inside Git.
+        #[arg(long)]
+        all_projects: bool,
         #[arg(long, default_value_t = 0)]
         port: u16,
     },

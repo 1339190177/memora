@@ -147,8 +147,21 @@ fn main() -> Result<()> {
         memora::default_database(&home)?
     };
     #[cfg(feature = "web")]
-    if let Command::Web { port } = args.command {
-        let app = memora::web::Workbench::open(db, home, args.project, port)?;
+    if let Command::Web { port, all_projects } = args.command {
+        ensure!(
+            !all_projects || args.project.is_none(),
+            "--all-projects conflicts with --project"
+        );
+        let project = if all_projects {
+            None
+        } else {
+            args.project.or_else(|| {
+                let cwd = std::env::current_dir().ok()?.canonicalize().ok()?;
+                let repo = memora::code::GitRepo::open(cwd.to_str()?).ok()?;
+                repo.worktree_root().ok()
+            })
+        };
+        let app = memora::web::Workbench::open(db, home, project, port)?;
         println!("{}", app.url());
         let models = app.models.clone();
         std::thread::spawn(move || {
