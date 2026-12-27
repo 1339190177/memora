@@ -81,7 +81,9 @@ pub use task::{TaskContext, TaskDelivery, TaskRequest};
 pub use task_evidence::{ContextEnvelope, ContextInput, EvidenceSource, TaskEvidenceOptions};
 
 use anyhow::Result;
-use memora_context::{Context, ContextEngine, ContextPack, ContextRequest, PackRequest};
+use memora_context::{
+    Context, ContextEngine, ContextPack, ContextRequest, PackFormat, PackRequest,
+};
 use memora_knowledge::{BuildReport, KnowledgeStore, QueryMode, ReviewAction};
 use memora_memory::MemoryStore;
 use std::ops::{Deref, DerefMut};
@@ -460,6 +462,36 @@ impl MemoraService {
         )
     }
 
+    /// Compatibility wrapper for callers that only want currently applicable
+    /// memory anchors. The explicit `active_only` argument on [`Self::anchored`]
+    /// remains the canonical API.
+    pub fn current_anchored(
+        &self,
+        path: Option<&str>,
+        stable_id: Option<&str>,
+        symbol: Option<&str>,
+        now: i64,
+    ) -> Result<Vec<AnchoredMemory>> {
+        let anchors = self.anchored(path, stable_id, symbol, true, now)?;
+        let mut current = Vec::with_capacity(anchors.len());
+        let mut applicability_by_memory = std::collections::HashMap::new();
+        for anchor in anchors {
+            let applicability = match applicability_by_memory.get(&anchor.memory_id) {
+                Some(cached) => *cached,
+                None => {
+                    let evaluated =
+                        applicability::evaluate(self, anchor.memory_id, now)?.applicability;
+                    applicability_by_memory.insert(anchor.memory_id, evaluated);
+                    evaluated
+                }
+            };
+            if applicability != memora_memory::Applicability::Stale {
+                current.push(anchor);
+            }
+        }
+        Ok(current)
+    }
+
     pub fn knowledge_query(
         &self,
         query: &str,
@@ -486,16 +518,25 @@ impl MemoraService {
     }
 
     pub fn context_pack(&self, request: &PackRequest, now: i64) -> Result<ContextPack> {
+        self.context_pack_with_format(request, now, PackFormat::Full)
+    }
+
+    pub fn context_pack_with_format(
+        &self,
+        request: &PackRequest,
+        now: i64,
+        format: PackFormat,
+    ) -> Result<ContextPack> {
         lifecycle::refresh(&self.store, now)?;
         let mut conflicts = vec![];
-        let mut pack = self
-            .engine()
-            .context_pack_with_filter(request, now, |ids| {
-                reconcile::guard(self.connection(), self.project(), ids, now, &mut conflicts)
-            })?;
+        let mut pack =
+            self.engine()
+                .context_pack_with_filter_and_format(request, now, format, |ids| {
+                    reconcile::guard(self.connection(), self.project(), ids, now, &mut conflicts)
+                })?;
         pack.note_memory_conflicts(conflicts);
         self.attach_pack_drift(&mut pack, now)?;
-        pack.rebudget_after_injection()?;
+        pack.rebudget_after_injection_with_format(format)?;
         let head = hook::head_commit(self.project());
         for item in &pack.memory_context {
             let m = self.store.explain(item.id, now)?.memory;

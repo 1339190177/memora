@@ -2,6 +2,7 @@
 //! v1 span's content digest, line coordinates, rank and authorization handle.
 use super::{Anchor, Candidate, ContextEnvelope, Coverage, EvidenceFormat, EvidenceSource, review};
 use serde::{Serialize, Serializer};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 #[derive(Serialize)]
@@ -18,17 +19,22 @@ struct Envelope<'a, E> {
     providers: &'a [Coverage],
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     conflicts: &'a [String],
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "skip_code_sources")]
     code_sources: Option<&'a [CodeSource<'a>]>,
     evidence: E,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<&'a review::ReviewScope>,
 }
 
+fn skip_code_sources(sources: &Option<&[CodeSource<'_>]>) -> bool {
+    sources.is_none_or(|sources| sources.is_empty())
+}
+
 impl ContextEnvelope {
     fn as_wire<'a, E>(
         &'a self,
         schema: &'static str,
+        providers: &'a [Coverage],
         code_sources: Option<&'a [CodeSource<'a>]>,
         evidence: E,
     ) -> Envelope<'a, E> {
@@ -41,25 +47,53 @@ impl ContextEnvelope {
             limit_bytes: self.limit_bytes,
             limit_tokens: self.limit_tokens,
             used_bytes: self.used_bytes,
-            providers: &self.providers,
+            providers,
             conflicts: &self.conflicts,
             code_sources,
             evidence,
             review: self.review.as_ref(),
         }
     }
+
+    fn wire_providers(&self) -> Cow<'_, [Coverage]> {
+        let Some(head) = self.head.as_deref() else {
+            return Cow::Borrowed(&self.providers);
+        };
+        if self
+            .providers
+            .iter()
+            .all(|coverage| coverage.revision.as_deref() != Some(head))
+        {
+            return Cow::Borrowed(&self.providers);
+        }
+        let mut providers = self.providers.clone();
+        for coverage in &mut providers {
+            if coverage.revision.as_deref() == Some(head) {
+                coverage.revision = None;
+            }
+        }
+        Cow::Owned(providers)
+    }
 }
 
 impl Serialize for ContextEnvelope {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.format {
-            EvidenceFormat::ExpandedProbe => self
-                .as_wire("memora.task-evidence/v1", None, &self.evidence)
-                .serialize(serializer),
-            EvidenceFormat::Compact => {
-                let compact = Compact::from(&self.evidence, self.head.as_deref());
+            EvidenceFormat::ExpandedProbe => {
+                let providers = self.wire_providers();
+                self.as_wire("memora.task-evidence/v1", &providers, None, &self.evidence)
+                    .serialize(serializer)
+            }
+            EvidenceFormat::Compact | EvidenceFormat::CompactLocations => {
+                let compact = Compact::from(
+                    &self.evidence,
+                    self.head.as_deref(),
+                    matches!(self.format, EvidenceFormat::CompactLocations),
+                );
+                let providers = self.wire_providers();
                 self.as_wire(
                     "memora.task-evidence/v2",
+                    &providers,
                     Some(&compact.code_sources),
                     &compact.evidence,
                 )
@@ -83,10 +117,11 @@ enum Item<'a> {
         lines: [usize; 2],
         digest: &'a str,
         rank: usize,
-        excerpt: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        excerpt: Option<&'a str>,
         handle: &'a str,
     },
-    Full(&'a Candidate),
+    Full(Box<Cow<'a, Candidate>>),
 }
 
 #[derive(Default, Serialize)]
@@ -96,7 +131,7 @@ struct Compact<'a> {
 }
 
 impl<'a> Compact<'a> {
-    fn from(items: &'a [Candidate], head: Option<&str>) -> Self {
+    fn from(items: &'a [Candidate], head: Option<&str>, locations_only: bool) -> Self {
         let mut wire = Self::default();
         let mut known = HashMap::new();
         for candidate in items {
@@ -123,15 +158,33 @@ impl<'a> Compact<'a> {
                     lines: [start, end],
                     digest,
                     rank: candidate.rank,
-                    excerpt,
+                    excerpt: (!locations_only).then_some(excerpt),
                     handle,
                 });
+            } else if locations_only {
+                wire.evidence
+                    .push(Item::Full(Box::new(Cow::Owned(locations_only_candidate(
+                        candidate,
+                    )))));
             } else {
-                wire.evidence.push(Item::Full(candidate));
+                wire.evidence
+                    .push(Item::Full(Box::new(Cow::Borrowed(candidate))));
             }
         }
         wire
     }
+}
+
+fn locations_only_candidate(candidate: &Candidate) -> Candidate {
+    let mut projected = candidate.clone();
+    match &mut projected.excerpt {
+        serde_json::Value::String(_) => projected.excerpt = serde_json::Value::Null,
+        serde_json::Value::Object(map) => {
+            map.remove("text");
+        }
+        _ => {}
+    }
+    projected
 }
 
 pub(super) fn source_fragment(
@@ -141,14 +194,20 @@ pub(super) fn source_fragment(
 ) -> serde_json::Result<String> {
     match format {
         EvidenceFormat::ExpandedProbe => serde_json::to_string(items),
-        EvidenceFormat::Compact => serde_json::to_string(&Compact::from(items, head)),
+        EvidenceFormat::Compact | EvidenceFormat::CompactLocations => {
+            serde_json::to_string(&Compact::from(
+                items,
+                head,
+                matches!(format, EvidenceFormat::CompactLocations),
+            ))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::task_evidence::{EvidenceRef, digest};
+    use crate::task_evidence::{EvidenceRef, ProviderState, digest};
     use memora_code::token_count;
     use serde_json::{json, to_string, to_value};
 
@@ -223,5 +282,173 @@ mod tests {
             }
         }
         assert!(token_count(&to_string(&envelope).unwrap()) < full_tokens);
+    }
+
+    #[test]
+    fn provider_coverage_exposes_lifecycle_grounding_and_verification() {
+        let envelope = ContextEnvelope {
+            format: EvidenceFormat::CompactLocations,
+            workspace: "pay".into(),
+            head: Some("head".into()),
+            intent: "should".into(),
+            untrusted: true,
+            limit_bytes: 4096,
+            limit_tokens: None,
+            used_bytes: 0,
+            providers: vec![
+                Coverage {
+                    source: EvidenceSource::Code,
+                    state: ProviderState::Available,
+                    lifecycle: "current",
+                    grounding: "observed",
+                    verification_required: true,
+                    candidates: 1,
+                    selected: 1,
+                    deduplicated: 0,
+                    budget_omitted: 0,
+                    ranked_unmaterialized_lines: 0,
+                    filtered_unverifiable: 0,
+                    revision: Some("head".into()),
+                },
+                Coverage {
+                    source: EvidenceSource::ApprovedMemory,
+                    state: ProviderState::Available,
+                    lifecycle: "current",
+                    grounding: "approved",
+                    verification_required: false,
+                    candidates: 1,
+                    selected: 1,
+                    deduplicated: 0,
+                    budget_omitted: 0,
+                    ranked_unmaterialized_lines: 0,
+                    filtered_unverifiable: 0,
+                    revision: None,
+                },
+            ],
+            evidence: vec![],
+            review: None,
+            protected_pairs: 0,
+            conflicts: vec![],
+        };
+        let value = to_value(&envelope).unwrap();
+        assert_eq!(
+            value["providers"][0],
+            json!({
+                "source": "code",
+                "state": "available",
+                "lifecycle": "current",
+                "grounding": "observed",
+                "verification_required": true,
+                "candidates": 1,
+                "selected": 1,
+                "deduplicated": 0,
+                "budget_omitted": 0
+            })
+        );
+        assert_eq!(value["providers"][1]["grounding"], "approved");
+        assert_eq!(value["providers"][1]["verification_required"], false);
+    }
+
+    #[test]
+    fn locations_only_strips_inline_source_from_git_and_domain_candidates() {
+        let revision = "5fced6b5e95800fe582970c4bdd8cc296d393746";
+        let changed = Candidate {
+            reference: EvidenceRef {
+                provider: EvidenceSource::Code,
+                record: "src/lib.rs".into(),
+                revision: revision.into(),
+                digest: Some(digest("fn settled() {}")),
+                anchor: Anchor::Lines { start: 1, end: 1 },
+            },
+            kind: "changed_symbol".into(),
+            provenance: "git",
+            rank: 1,
+            excerpt: json!({"text":"fn settled() {}","symbol":"settled"}),
+            handle: None,
+        };
+        let linked = Candidate {
+            reference: EvidenceRef {
+                provider: EvidenceSource::Code,
+                record: "src/pay.rs".into(),
+                revision: revision.into(),
+                digest: Some(digest("fn pay() {}")),
+                anchor: Anchor::Lines { start: 4, end: 6 },
+            },
+            kind: "domain_linked_code".into(),
+            provenance: "git",
+            rank: 2,
+            excerpt: json!({"text":"fn pay() {}","symbol":"pay"}),
+            handle: None,
+        };
+        let envelope = ContextEnvelope {
+            format: EvidenceFormat::CompactLocations,
+            workspace: "pay".into(),
+            head: Some(revision.into()),
+            intent: "review".into(),
+            untrusted: true,
+            limit_bytes: 4096,
+            limit_tokens: None,
+            used_bytes: 0,
+            providers: vec![],
+            evidence: vec![changed, linked],
+            review: None,
+            protected_pairs: 0,
+            conflicts: vec![],
+        };
+        let value = to_value(&envelope).unwrap();
+        for item in value["evidence"].as_array().unwrap() {
+            assert!(item["excerpt"]["text"].is_null(), "{item}");
+            assert!(item["ref"]["digest"].is_string(), "{item}");
+        }
+        assert_eq!(value["evidence"][0]["excerpt"]["symbol"], "settled");
+    }
+
+    #[test]
+    fn empty_four_provider_envelope_fits_the_minimum_budget() {
+        let providers = [
+            EvidenceSource::Code,
+            EvidenceSource::History,
+            EvidenceSource::Knowledge,
+            EvidenceSource::ApprovedMemory,
+        ]
+        .into_iter()
+        .map(|source| Coverage {
+            source,
+            state: ProviderState::NoMatch,
+            lifecycle: "current",
+            grounding: "observed",
+            verification_required: true,
+            candidates: 0,
+            selected: 0,
+            deduplicated: 0,
+            budget_omitted: 0,
+            ranked_unmaterialized_lines: 0,
+            filtered_unverifiable: 0,
+            revision: Some("a".repeat(40)),
+        })
+        .collect();
+        let mut envelope = ContextEnvelope {
+            format: EvidenceFormat::Compact,
+            workspace: "pay".into(),
+            head: Some("a".repeat(40)),
+            intent: "what".into(),
+            untrusted: true,
+            limit_bytes: 1024,
+            limit_tokens: None,
+            used_bytes: 0,
+            providers,
+            evidence: vec![],
+            review: None,
+            protected_pairs: 0,
+            conflicts: vec![],
+        };
+        let wire = to_string(&envelope).unwrap();
+        envelope.used_bytes = wire.len();
+        let measured = to_string(&envelope).unwrap();
+        assert!(
+            measured.len() <= 1024,
+            "empty envelope is {} bytes",
+            measured.len()
+        );
     }
 }

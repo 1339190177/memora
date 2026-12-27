@@ -26,7 +26,8 @@ mod intent;
 mod quant;
 pub(crate) use first::upper_class;
 pub(crate) use intent::{
-    CallPosition, affirmative_prose, compound_identifier, history_keys, task_head,
+    CallPosition, affirmative_prose, compound_identifier, explicit_test_scope, history_keys,
+    task_head,
 };
 mod language;
 mod literal;
@@ -49,6 +50,7 @@ mod routing;
 mod scope;
 mod source;
 mod substring;
+mod test_passages;
 use super::{CodeIndex, digest, read, tree::visibility::Visibility};
 use anyhow::{Result, ensure};
 pub use dispatch::Dispatch;
@@ -61,6 +63,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
+pub(crate) use test_passages::TestPassage;
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Location {

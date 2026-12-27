@@ -33,6 +33,13 @@ impl Intent {
     }
 }
 
+/// Whether the request explicitly scopes retrieval to a test, including a
+/// question about the implementation named by a preceding test phrase.
+pub(crate) fn explicit_test_scope(task: &str) -> bool {
+    let query = Query::parse(task);
+    query.intent == Intent::TESTS || query.anchor_end.is_some()
+}
+
 #[derive(Default)]
 struct Analysis {
     intent: Intent,
@@ -50,6 +57,66 @@ static GRAMMAR: std::sync::LazyLock<std::collections::HashMap<&str, &str>> =
             .filter_map(|row| row.split_once('\t'))
             .collect()
     });
+
+fn is_clause_modifier(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "exactly"
+            | "precisely"
+            | "actually"
+            | "specifically"
+            | "currently"
+            | "really"
+            | "usually"
+            | "typically"
+            | "normally"
+            | "originally"
+            | "eventually"
+            | "finally"
+            | "recently"
+            | "previously"
+            | "generally"
+            | "simply"
+            | "merely"
+            | "clearly"
+            | "directly"
+            | "immediately"
+            | "just"
+            | "even"
+            | "still"
+            | "already"
+            | "also"
+            | "only"
+            | "quite"
+            | "rather"
+            | "else"
+    )
+}
+
+/// Relative clauses keep a descriptive test phrase. Skip adverbs so
+/// `where exactly does` remains an implementation question.
+fn relative_clause_after(rest: &str) -> bool {
+    let mut rest = rest.trim_start();
+    if !rest.chars().next().is_some_and(char::is_alphabetic) {
+        return false;
+    }
+    loop {
+        let (len, tag) = token(rest);
+        if tag == "aux" {
+            return false;
+        }
+        let next = rest[len..].trim_start();
+        let word = &rest[..len];
+        if is_clause_modifier(word)
+            && next.chars().next().is_some_and(char::is_alphabetic)
+            && token(next).1 == "aux"
+        {
+            rest = next;
+            continue;
+        }
+        return rest.chars().next().is_some_and(char::is_alphabetic);
+    }
+}
 
 pub(super) fn token(text: &str) -> (usize, &'static str) {
     let first = text.chars().next().unwrap();
@@ -104,6 +171,11 @@ impl Analysis {
             let (len, tag) = token(&text[i..]);
             let end = i + len;
             let part = &text[i..end];
+            // An attached relative clause describes a requested test.
+            // An auxiliary before the subject instead starts an interrogative.
+            let attached_test_relative = matches!(part, "where" | "wherein" | "when")
+                && test_end.is_some_and(|stop| text[stop..i].chars().all(char::is_whitespace))
+                && relative_clause_after(text[end..].trim_start());
             if tag == "cc"
                 || (tag == "relative" && !modal)
                 || part.starts_with([
@@ -121,7 +193,11 @@ impl Analysis {
                 negative_start = end;
             } else if negated && tag == "aux" {
                 modal = true;
-            } else if matches!(tag, "wh" | "wh-det") && !negated && result.question.is_none() {
+            } else if matches!(tag, "wh" | "wh-det")
+                && !attached_test_relative
+                && !negated
+                && result.question.is_none()
+            {
                 nominal = tag == "wh-det" && !adposition;
                 result.question = Some((i, end));
             } else if matches!(tag, "aux" | "clf")
@@ -646,6 +722,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_test_scope_keeps_test_anchor_before_a_question() {
+        assert!(explicit_test_scope(
+            "Find the test that checks a weak entity tag yields a complete response even when the requested If-Range tag text matches."
+        ));
+        assert!(explicit_test_scope(
+            "Find the test showing a custom parser is visible to a grandchild plugin."
+        ));
+        assert!(!explicit_test_scope(
+            "Locate the implementation that parses a weak entity tag."
+        ));
+    }
+
+    #[test]
     fn call_positions_share_markdown_and_negation_boundaries() {
         for (text, path, line) in [
             ("Show `src/session.py:8`", "src/session.py", 8),
@@ -805,6 +894,33 @@ mod tests {
             assert!(query.intent.has(Intent::TESTS), "{task}");
             assert!(query.intent.has(Intent::IMPLEMENTATION), "{task}");
             assert!(query.source.preferred("tests/input.rs", true));
+        }
+    }
+
+    #[test]
+    fn relative_clauses_describe_the_test_without_creating_a_question() {
+        for text in [
+            "Show the test where a warm cache uses the same clock.",
+            "Find the test where cache is warm.",
+            "Find the test where family is warm.",
+            "Find the test where reply is empty.",
+            "Find the test where assembly is built.",
+            "Find tests wherein blank inputs produce an empty range.",
+            "Look up the test when the journal becomes idle.",
+        ] {
+            let query = Query::parse(text);
+            assert_eq!(query.intent, Intent::TESTS, "{text}");
+            assert_eq!((query.question, query.anchor_end), (None, None), "{text}");
+        }
+        for text in [
+            "In the journal test where does the worker flush?",
+            "In the journal test where exactly does the worker flush?",
+            "Journal tests, when is the clock initialized?",
+            "In the journal test which method flushes the batch?",
+        ] {
+            let query = Query::parse(text);
+            assert_eq!(query.intent, Intent::IMPLEMENTATION, "{text}");
+            assert!(query.anchor_end.is_some(), "{text}");
         }
     }
 

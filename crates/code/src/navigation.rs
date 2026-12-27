@@ -266,6 +266,19 @@ fn scan_expression(text: &str, mut state: ExpressionState) -> ExpressionState {
     state
 }
 
+fn skip_block_comments(value: &str) -> &str {
+    let mut rest = value.trim_start();
+    loop {
+        let Some(after) = rest.strip_prefix("/*") else {
+            return rest;
+        };
+        let Some(end) = after.find("*/") else {
+            return "";
+        };
+        rest = after[end + 2..].trim_start();
+    }
+}
+
 fn assignment_value(line: &str) -> Option<&str> {
     let lower = line.to_ascii_lowercase();
     for key in memora_storage::CREDENTIAL_KEYS {
@@ -275,6 +288,12 @@ fn assignment_value(line: &str) -> Option<&str> {
                 at += 1;
             }
             if matches!(line.as_bytes().get(at), Some(b'"' | b'\'' | b'`')) {
+                at += 1;
+                while line.as_bytes().get(at).is_some_and(u8::is_ascii_whitespace) {
+                    at += 1;
+                }
+            }
+            if line.as_bytes().get(at) == Some(&b']') {
                 at += 1;
                 while line.as_bytes().get(at).is_some_and(u8::is_ascii_whitespace) {
                     at += 1;
@@ -291,7 +310,7 @@ fn assignment_value(line: &str) -> Option<&str> {
                     if let Some(equal) = field.find('=') {
                         return Some(&after_colon[equal + 1..]);
                     }
-                    let value = after_colon.trim_start();
+                    let value = skip_block_comments(after_colon);
                     if value.is_empty()
                         || matches!(
                             value.as_bytes().first(),
@@ -338,7 +357,7 @@ fn find_outside_quotes(value: &str, needle: &str) -> Option<usize> {
             at += 1;
             continue;
         }
-        if value[at..].starts_with(needle) {
+        if bytes[at..].starts_with(needle.as_bytes()) {
             return Some(at);
         }
         if matches!(bytes[at], b'\'' | b'"' | b'`') {
@@ -512,6 +531,26 @@ pub(crate) fn admissible(path: &str, src: &str) -> bool {
             // secrets when selected source is rendered.
             !path.ends_with(".py") || credentials::safe_python(src)
         }
+}
+
+/// Apply the normal code delivery boundary to a caller-reported committed
+/// excerpt. Full-file checking keeps secrets that span several lines private.
+pub fn historical_source_read_guard(
+    project: &str,
+) -> Result<impl Fn(&str, &str, usize, &[String]) -> bool> {
+    let paths = visible(project)?;
+    Ok(
+        move |path: &str, source: &str, start: usize, lines: &[String]| {
+            paths.contains(path)
+                && safe_mapping(path, source)
+                && admissible(path, source)
+                && redact_source(source)
+                    .lines()
+                    .skip(start.saturating_sub(1))
+                    .take(lines.len())
+                    .eq(lines.iter().map(String::as_str))
+        },
+    )
 }
 
 pub(crate) use supplement::test_file;
@@ -1186,5 +1225,29 @@ flag: bool = True"#,
             redact_source("fn connect_remote(password: String) {}"),
             "fn connect_remote(password: String) {}"
         );
+    }
+
+    #[test]
+    fn redact_source_scans_unicode_assignments_without_panicking() {
+        let src = "// safe\nfn f() { let password = 获取(); }\n";
+        let out = redact_source(src);
+        assert!(out.contains("// safe"), "{out}");
+        assert!(!out.contains("获取"), "{out}");
+    }
+
+    #[test]
+    fn redact_source_skips_block_comments_before_credential_values() {
+        let src = "password: /* note */ \"example-value\",\nsafe_call();\n";
+        let out = redact_source(src);
+        assert!(!out.contains("example-value"), "{out}");
+        assert!(out.contains("safe_call"), "{out}");
+    }
+
+    #[test]
+    fn redact_source_covers_static_computed_credential_keys() {
+        let src = "const cfg = { [\"password\"]: \"example-value\" };\nsafe_call();\n";
+        let out = redact_source(src);
+        assert!(!out.contains("example-value"), "{out}");
+        assert!(out.contains("safe_call"), "{out}");
     }
 }
