@@ -32,7 +32,7 @@ function startProject(current) {
   const description = imported
     ? localModel ? '整理会合并重复经验，单独列出冲突。只有你采纳的内容才会进入 Agent 上下文。'
       : '打开资料库，选择一条记录，点击「提炼」即可创建待审摘要。'
-    : lastScan === 0 ? '检查项目目录中是否有 AGENTS.md、CLAUDE.md，或选择有本机会话的项目。'
+    : lastScan === 0 ? '未发现项目规则或本机会话。添加 AGENTS.md 或 CLAUDE.md 后可重新导入。'
     : localModel ? '导入项目规则和本机会话。请确认下方服务在本机离线运行，再将记录交给它整理。'
     : '导入项目规则和本机会话，在资料库中查看和提炼原文。';
   return `<section class="startCard">
@@ -402,6 +402,7 @@ function overview(groups, run, current) {
     : empty('folder', '项目文件夹不可用', '<button class="secondary" data-records>浏览资料库</button>');
   if (today && !run && !notebook.notes.length && !events.length) {
     $('pages').innerHTML = introduction;
+    if (current.available && !current.records) setupProjectSearch(current);
     return;
   }
   $('pages').innerHTML = `<div class="overview">${

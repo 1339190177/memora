@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const { once } = require('node:events');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createInterface } = require('node:readline');
 const { chromium } = require('playwright');
@@ -50,6 +50,60 @@ async function checkEvidenceViews(browser, home) {
   assert.deepEqual(errors, []);
   await page.close();
   console.log('Offline graph inspection, evidence filters and source isolation passed');
+}
+
+async function checkFirstSearch(browser, home) {
+  const root = join(home, 'Storefront');
+  const nested = join(root, 'src');
+  fs.mkdirSync(nested, { recursive: true });
+  const names = ['shippingFee', 'validateAddress', 'calculateTotal'];
+  const source = name => `export function ${name}() { return 99; }\n`;
+  for (const name of names) fs.writeFileSync(join(nested, name + '.ts'), source(name));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync('git', ['add', 'src'], { cwd: root });
+  fs.writeFileSync(join(root, 'private.ts'), source('untrackedExample'));
+  const server = spawn(resolve('target/debug/memora'),
+    ['--home', home, '--db', join(home, 'first.db'), 'web'], { cwd: nested });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(12000);
+  const errors = [], ops = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', r => { if (r.url().endsWith('/api')) ops.push(r.postDataJSON().op); });
+  try {
+    const [url] = await once(createInterface({ input: server.stdout }), 'line');
+    await page.goto(url);
+    await page.locator('#codeExamples button').nth(2).waitFor();
+    assert.equal(await page.locator('#bookName').textContent(), 'Storefront');
+    assert(await page.locator('#pages').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    for (const name of names) {
+      await page.locator(`[data-query="${name}"]`).click();
+      await page.locator('#codeHits details').first().filter({ hasText: `src/${name}.ts:1` }).waitFor();
+      assert.match(await page.locator('#codeHits pre').first().textContent(), new RegExp(name));
+      await page.keyboard.press('Escape');
+    }
+    assert(!ops.some(op => ['scan', 'scan_and_organize', 'session_catalog', 'code_expand'].includes(op)));
+    await page.locator('#projectQuery').fill('shippingFee');
+    await page.locator('#projectQuery').press('Enter');
+    await page.locator('#codeHits pre').first().filter({ hasText: 'shippingFee' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#import').click();
+    await page.locator('#import').filter({ hasText: '重新导入' }).waitFor();
+    assert(await page.locator('#projectQuery').isVisible());
+    fs.writeFileSync(join(nested, 'shippingFee.ts'), source('replacementFee'));
+    await page.locator('[data-query="replacementFee"]').waitFor();
+    assert.equal(await page.locator('[data-query="shippingFee"]').count(), 0);
+    execFileSync('git', ['rm', '-q', '-r', '-f', '--cached', 'src'], { cwd: root });
+    await page.locator('#codeStatus').filter({hasText: '没有支持的已跟踪源码'}).waitFor();
+    assert(await page.locator('#projectSearch').isHidden());
+    assert(await page.locator('#import').isVisible());
+    await page.locator('#home').click();
+    await page.locator('#openFolder').waitFor();
+    assert.deepEqual(errors, []);
+    console.log('Git startup, model-free examples and live refresh passed');
+  } finally {
+    await page.close();
+    server.kill();
+  }
 }
 
 async function check() {
@@ -145,12 +199,13 @@ async function check() {
   catalog.listen(0, '127.0.0.1');
   await once(catalog, 'listening');
   const port = String(catalog.address().port);
-  const server = spawn('target/debug/memora', ['--home', home, '--db', join(home, 'test.db'), 'web'],
+  const server = spawn('target/debug/memora', ['--home', home, '--db', join(home, 'test.db'), 'web', '--all-projects'],
     { env: { ...process.env, MEMORA_ACP_AGENT: 'false', MEMORA_CHAT_KEY_PORT: port, MEMORA_CHAT_KEY_FILE: key } });
   let browser;
   try {
     const [url] = await once(createInterface({ input: server.stdout }), 'line');
     browser = await chromium.launch({ channel: process.env.MEMORA_BROWSER_CHANNEL || 'chromium' });
+    await checkFirstSearch(browser, home);
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     page.setDefaultTimeout(8000);
     const errors = [];
@@ -166,6 +221,8 @@ async function check() {
     await page.getByLabel('项目文件夹').fill(project);
     await click('打开');
     await page.locator('#codeStatus').filter({ hasText: '代码可查 · 1 文件' }).waitFor();
+    await page.locator('[data-query="start_atlas"]').waitFor();
+    assert.equal(await page.locator('#codeExamples button').count(), 1);
     await click('查找代码');
     await page.getByLabel('代码查询').fill('start_atlas');
     await page.getByLabel('代码查询').press('Enter');

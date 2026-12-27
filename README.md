@@ -13,13 +13,17 @@
 
 ## Quick start
 
-Run this in your project with Node.js 18+ or [try the offline demo](https://github.com/phodal/memora/raw/refs/heads/main/docs/demo.html).
+With the [current source build](docs/guide.md#build-from-source), run this anywhere in a Git worktree.
 
 ```sh
-npx @phodal/memora web
+memora web
 ```
 
-Open the [workbench](docs/guide.md#workbench) (简体中文) at the URL printed in your terminal. **Keep the URL private.** It grants access to the entire database.
+Open the URL printed in your terminal. **Keep it private.** It grants access to the entire database.
+
+The [workbench](docs/guide.md#workbench) (简体中文) indexes tracked code locally. Select a suggested question or search for a function name to see its file, line number and source. No model or session import is needed.
+
+For project memory only, run `npx @phodal/memora --project . web` with Node.js 18+ (npm 0.0.1), or [try the offline tour](https://github.com/phodal/memora/raw/refs/heads/main/docs/demo.html).
 
 <details>
 <summary>Reproduce the search with the Rust CLI</summary>

@@ -165,6 +165,7 @@ pub enum Command {
         #[serde(default)]
         activate: bool,
     },
+    CodeExamples,
     CodeSearch {
         query: String,
         limit: Option<usize>,
@@ -344,6 +345,7 @@ pub(crate) fn handle(store: &mut MemoryStore, command: Command, now: i64) -> Res
         Command::Embed
         | Command::Consolidate
         | Command::CodeStatus { .. }
+        | Command::CodeExamples
         | Command::CodeSearch { .. }
         | Command::CodeExpand { .. }
         | Command::Progress
@@ -999,6 +1001,11 @@ impl Workbench {
             let mut data = serde_json::to_value(result)?;
             data["expanded"] = json!(true);
             return Ok(data);
+        }
+        if let Command::CodeExamples = cmd {
+            let engine = ContextEngine::new(&self.library.db, &project);
+            let index = engine.code_index().with_cache(self.indexing.matrix(id)?);
+            return Ok(serde_json::to_value(index.search_examples()?)?);
         }
         if let Command::CodeSearch {
             query,
