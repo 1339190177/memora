@@ -127,14 +127,14 @@ impl Plan {
         }
         let paired = groups
             .into_iter()
-            .filter_map(|(name, (roles, _, cross))| {
-                (cross
+            .filter(|&(_, (roles, _, cross))| {
+                cross
                     && roles & (1 << Role::Call as u32) != 0
                     && roles & (1 << Role::Write as u32) != 0
                     && roles & (1 << Role::Read as u32) != 0
-                    && roles & (1 << Role::Definition as u32) != 0)
-                    .then(|| name.to_owned())
+                    && roles & (1 << Role::Definition as u32) != 0
             })
+            .map(|(name, _)| name.to_owned())
             .collect::<HashSet<_>>();
         for e in &mut self.items {
             if e.origin == Origin::Companion && e.start == e.end && paired.contains(&e.symbol) {
