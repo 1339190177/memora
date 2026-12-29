@@ -68,6 +68,7 @@ pub fn token_count(text: &str) -> usize {
 
 mod callsite;
 mod definitions;
+mod links;
 mod relevance;
 mod test_passages;
 
@@ -258,6 +259,11 @@ impl TaskPlan {
                 .map(|e| (e.file, e.start, e.end))
                 .collect();
             let trace = serde_json::json!({
+                "abstained":self.abstained,
+                "origins":self.plan.items.iter().map(|e|match e.origin{
+                    Origin::Search=>"search",Origin::Companion=>"companion",Origin::Graph=>"graph",
+                    Origin::Explicit=>"explicit",Origin::Supplement=>"supplement"
+                }).collect::<Vec<_>>(),
                 "paths": paths, "candidates": candidates,
                 "definitions": self.functions.iter().map(definitions::Definition::coordinates).collect::<Vec<_>>(),
                 "packed": self.order, "selected": [selection.start,selection.end]
@@ -391,6 +397,17 @@ impl NavigationSession {
                 (result, expanded) =
                     index.expand_evidence(q, result, 32, semantic && !structural)?;
             }
+            // The dictionary branch can supply the only supporting snippet for
+            // a non-English request. Check it before abstaining.
+            if !semantic
+                && !structural
+                && history_path.is_none()
+                && links::enabled("MEMORA_TASK_ABSTAIN")
+                && relevance::unsupported(q, &result, allowed)
+            {
+                result.hits.clear();
+                abstained = true;
+            }
             result.prefer_source(q);
             for hit in result.hits.iter().take(12) {
                 if !symbols.contains(&hit.location.name) {
@@ -469,6 +486,19 @@ impl NavigationSession {
                 }
             }
             if let Some(r) = result.as_ref().filter(|r| !r.literal_only && !source_first) {
+                if (links::enabled("MEMORA_TASK_LINKS") || links::enabled("MEMORA_TASK_COVERAGE"))
+                    && history_path.is_none()
+                    && !plan.items.iter().any(|e| e.origin == Origin::Explicit)
+                    && !repair::requested(q)
+                {
+                    if links::enabled("MEMORA_TASK_LINKS") {
+                        plan.named_sites(&index, q)?;
+                        plan.property_links(&seeds, q);
+                    }
+                    if links::enabled("MEMORA_TASK_COVERAGE") {
+                        plan.cover_roles();
+                    }
+                }
                 functions = definitions::ranked(&mut plan, r, &self.layouts, &expanded);
             }
             let order = plan.order_blocks(&mut boundaries, functions.iter().map(|d| d.file));

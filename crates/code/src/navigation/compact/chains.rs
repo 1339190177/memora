@@ -276,6 +276,126 @@ impl Plan {
     }
 }
 
+impl Plan {
+    /// Reuse the verified chain scan for options whose public names have
+    /// little lexical overlap with the question. Only follow a member of a
+    /// named owner, a fluent call from a named seed, or a direct search hit.
+    pub(super) fn property_links(&mut self, seeds: &[Seed], q: &str) {
+        let prose = crate::search::affirmative_prose(q);
+        let mut names = BTreeSet::new();
+        for seed in seeds.iter().filter(|s| s.origin == Origin::Search).take(16) {
+            let Some(body) = self.files[seed.file]
+                .lines
+                .get(seed.start.saturating_sub(1)..seed.end)
+            else {
+                continue;
+            };
+            if seed.symbol.len() >= 4 && seed.symbol.len() <= 80 {
+                names.insert(seed.symbol.clone());
+            }
+            if !prose.contains(&seed.symbol.to_ascii_lowercase()) {
+                continue;
+            }
+            for line in body
+                .iter()
+                .take(24)
+                .map(|l| l.trim())
+                .filter(|l| l.starts_with('.') || l.starts_with("self."))
+            {
+                names.extend(calls(line).take(2).map(str::to_owned));
+            }
+        }
+        // A type reference is also a useful starting point when the user
+        // describes a setting in another language. Look for small delegating
+        // setters returning that exact owner in already verified files.
+        let owners = q
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|w| {
+                w.starts_with(char::is_uppercase)
+                    && w.len() >= 5
+                    && prose.contains(&w.to_ascii_lowercase())
+            })
+            .collect::<HashSet<_>>();
+        if !owners.is_empty() {
+            let mut bytes = 512 * 1024usize;
+            for f in self.files.iter().take(12) {
+                for pair in f.lines.windows(2) {
+                    bytes = bytes.saturating_sub(pair[0].len() + 1);
+                    if bytes == 0 || names.len() >= 48 {
+                        break;
+                    }
+                    let Some((head, result)) = pair[0].split_once("->") else {
+                        continue;
+                    };
+                    if !tokens(result).any(|t| owners.contains(t)) {
+                        continue;
+                    }
+                    let Some(name) = calls(head).next() else {
+                        continue;
+                    };
+                    if pair[1].trim_start().starts_with("self.")
+                        && calls(&pair[1]).any(|t| t == name)
+                    {
+                        names.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+        if names.is_empty() {
+            return;
+        }
+        let anchors = names.iter().map(|n| (n.as_str(), 1.)).collect();
+        for (name, chain) in self.find_chains(&anchors, false) {
+            let [write] = chain.writes.as_slice() else {
+                continue;
+            };
+            let [default] = chain.defaults.as_slice() else {
+                continue;
+            };
+            if default.0 != write.0 {
+                continue;
+            };
+            let mut delegates = chain.calls.iter().copied().filter(|&(f, n)| {
+                let s = self.files[f].lines[n - 1].trim();
+                f != write.0 && s.starts_with("self.") && s.matches('.').count() >= 2
+            });
+            let Some(call) = delegates.next() else {
+                continue;
+            };
+            if delegates.next().is_some() {
+                continue;
+            }
+            if !chain.reads.iter().any(|p| p.0 == write.0) {
+                continue;
+            }
+            let sites = [
+                (*default, Role::Definition),
+                (call, Role::Call),
+                (*write, Role::Write),
+            ];
+            let reads = chain
+                .reads
+                .iter()
+                .filter(|p| p.0 == write.0)
+                .take(4)
+                .map(|p| (*p, Role::Read));
+            for ((file, n), role) in sites.into_iter().chain(reads) {
+                let seed = Seed {
+                    file,
+                    start: n,
+                    end: n,
+                    symbol: name.into(),
+                    role,
+                    origin: Origin::Companion,
+                    score: 122.,
+                    confidence: 0.8,
+                };
+                self.offer(&seed, n, n, seed.score);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +432,60 @@ mod tests {
             confidence: 1.,
             role: Role::Definition,
         }
+    }
+
+    #[test]
+    fn follow_named_owner_across_files_but_never_guess_ambiguous_writers() {
+        let mut p = plan(&[
+            (
+                "api.rs",
+                "pub fn silent(&mut self, flag:bool) -> &mut Client {\n    self.config.silent(flag);\n}",
+            ),
+            (
+                "config.rs",
+                "silent: false,\nself.opts.silent = flag;\nif self.opts.silent {",
+            ),
+        ]);
+        p.property_links(&[], "Client 如何传递静默选项？");
+        assert_eq!(p.items.len(), 4);
+        let before = p.items[0].score;
+        p.cover_roles();
+        assert!(p.items.iter().all(|e| e.score > before));
+        let coords = p.order();
+        for pos in [(0, 2), (1, 1), (1, 2), (1, 3)] {
+            assert!(coords.contains(&pos));
+        }
+        p.items.clear();
+        p.property_links(&[], "Describe another owner");
+        assert!(p.items.is_empty());
+        p.files[1].lines.push("self.other.silent = mode;".into());
+        p.property_links(&[], "How do Client options apply?");
+        assert!(p.items.is_empty());
+    }
+
+    #[test]
+    fn partial_or_single_file_roles_do_not_gain_priority() {
+        let mut p = plan(&[(
+            "api.rs",
+            "apply()\nconfig.value = n\nif config.value {}\nvalue: false,",
+        )]);
+        for (n, role) in [Role::Call, Role::Write, Role::Read, Role::Definition]
+            .into_iter()
+            .enumerate()
+        {
+            let seed = Seed {
+                role,
+                origin: Origin::Companion,
+                ..seed("value", n + 1, n + 1)
+            };
+            p.offer(&seed, n + 1, n + 1, seed.score);
+        }
+        p.cover_roles();
+        assert!(p.items.iter().all(|e| e.score == 100.));
+        p.items.pop();
+        p.items[0].file = 1;
+        p.cover_roles();
+        assert!(p.items.iter().all(|e| e.score == 100.));
     }
 
     #[test]
