@@ -71,6 +71,67 @@ fn below_floor(q: &str, result: &Results, allowed: &HashSet<String>, floor: f32)
         terms.intersection(&words).count() * 2 >= terms.len()
     })
 }
+
+/// A named technology in a prose request needs some lexical support.
+/// Do not treat missing results, a partial index, or a tight budget as a
+/// negative. Protect explicit source requests and corroborating identifiers.
+pub(super) fn unsupported(q: &str, result: &Results, allowed: &HashSet<String>) -> bool {
+    if result.hits.is_empty()
+        || result.literal_only
+        || result.offline
+        || !result.stale.is_empty()
+        || q.contains(['\n', '`', '_', '/', '\\'])
+        || q.contains("::")
+        || q.split(|c: char| c.is_whitespace() || "'\"()[],，？?".contains(c))
+            .any(|s| allowed.contains(s))
+        || (!q.chars().any(crate::search::han) && q.split_whitespace().count() < 4)
+    {
+        return false;
+    }
+    let prose = crate::search::affirmative_prose(q);
+    let anchors = q
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| {
+            s.len() >= 2
+                && (s.chars().filter(char::is_ascii_uppercase).count() >= 2
+                    || (s.starts_with(char::is_uppercase)
+                        && (!q.starts_with(s) || s.chars().any(|c| c.is_ascii_digit()))))
+        })
+        .map(str::to_ascii_lowercase)
+        .filter(|s| prose.contains(s))
+        .collect::<Vec<_>>();
+    if anchors.is_empty() {
+        return false;
+    }
+    let normalized = crate::search::terms(&prose);
+    let terms = crate::search::query_terms(&normalized).collect::<HashSet<_>>();
+    !result.hits.iter().any(|hit| {
+        let name = hit
+            .location
+            .name
+            .rsplit("::")
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let src = format!(
+            "{} {} {}",
+            hit.location.path, hit.location.name, hit.snippet
+        )
+        .to_ascii_lowercase();
+        if anchors.iter().any(|a| {
+            src.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w == a)
+        }) || (name.len() >= 4 && terms.contains(name.as_str()))
+        {
+            return true;
+        }
+        let text = crate::search::terms(&src);
+        let words = text.split_whitespace().collect::<HashSet<_>>();
+        let matched = terms.intersection(&words).count();
+        matched >= 3 && matched * 2 >= terms.len()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +158,24 @@ mod tests {
         index.refresh()?;
         let mut result = index.search("scale_value", 8, false, &[])?;
         let allowed = HashSet::from(["sample.py".to_owned()]);
+        let request = "How does Kafka reconnect after a timeout?";
+        assert!(unsupported(request, &result, &allowed));
+        assert!(unsupported("如何配置 Kafka 的重连？", &result, &allowed));
+        for q in [
+            "read Kafka settings in sample.py",
+            "Where does Kafka call scale_value?",
+            "Where does Scale run?",
+            "Kafka",
+            "如何更新队列？",
+        ] {
+            assert!(!unsupported(q, &result, &allowed), "{q}");
+        }
+        result.stale.push("sample.py".into());
+        assert!(!unsupported(request, &result, &allowed));
+        result.stale.clear();
+        let saved = std::mem::take(&mut result.hits);
+        assert!(!unsupported(request, &result, &allowed));
+        result.hits = saved;
         let check = |q, r: &Results| below_floor(q, r, &allowed, 0.5);
         let unrelated = "Where are discarded messages archived?";
         result.hits[0].similarity = Some(0.3);

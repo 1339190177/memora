@@ -68,8 +68,19 @@ pub fn token_count(text: &str) -> usize {
 
 mod callsite;
 mod definitions;
+mod links;
 mod relevance;
 mod test_passages;
+
+pub(super) fn short_query_enabled() -> bool {
+    links::enabled("MEMORA_TASK_LOCAL_FORMS")
+}
+
+impl Plan {
+    fn trace_candidates(&self) -> impl Iterator<Item = &Evidence> {
+        self.items.iter().chain(&self.trace_items)
+    }
+}
 
 impl TaskPlan {
     /// Body text in a detailed issue may include unrelated history, quoted
@@ -105,9 +116,7 @@ impl TaskPlan {
     pub fn source_counts(&self) -> (usize, usize, usize, usize) {
         let candidate_files = self
             .plan
-            .items
-            .iter()
-            .chain(self.plan.trace_items.iter())
+            .trace_candidates()
             .map(|e| e.file)
             .collect::<HashSet<_>>()
             .len();
@@ -250,14 +259,23 @@ impl TaskPlan {
         // Keep diagnostics out of the measured response and off MCP stdout.
         if trace_enabled() {
             let paths: Vec<_> = self.plan.files.iter().map(|f| &f.path).collect();
-            let candidates: Vec<_> = self
+            let (candidates, origins): (Vec<_>, Vec<_>) = self
                 .plan
-                .items
-                .iter()
-                .chain(self.plan.trace_items.iter())
-                .map(|e| (e.file, e.start, e.end))
-                .collect();
+                .trace_candidates()
+                .map(|e| {
+                    let origin = match e.origin {
+                        Origin::Search => "search",
+                        Origin::Companion => "companion",
+                        Origin::Graph => "graph",
+                        Origin::Explicit => "explicit",
+                        Origin::Supplement => "supplement",
+                    };
+                    ((e.file, e.start, e.end), origin)
+                })
+                .unzip();
             let trace = serde_json::json!({
+                "abstained":self.abstained,
+                "origins":origins,
                 "paths": paths, "candidates": candidates,
                 "definitions": self.functions.iter().map(definitions::Definition::coordinates).collect::<Vec<_>>(),
                 "packed": self.order, "selected": [selection.start,selection.end]
@@ -391,6 +409,17 @@ impl NavigationSession {
                 (result, expanded) =
                     index.expand_evidence(q, result, 32, semantic && !structural)?;
             }
+            // The dictionary branch can supply the only supporting snippet for
+            // a non-English request. Check it before abstaining.
+            if !semantic
+                && !structural
+                && history_path.is_none()
+                && links::enabled("MEMORA_TASK_ABSTAIN")
+                && relevance::unsupported(q, &result, allowed)
+            {
+                result.hits.clear();
+                abstained = true;
+            }
             result.prefer_source(q);
             for hit in result.hits.iter().take(12) {
                 if !symbols.contains(&hit.location.name) {
@@ -469,6 +498,19 @@ impl NavigationSession {
                 }
             }
             if let Some(r) = result.as_ref().filter(|r| !r.literal_only && !source_first) {
+                if (links::enabled("MEMORA_TASK_LINKS") || links::enabled("MEMORA_TASK_COVERAGE"))
+                    && history_path.is_none()
+                    && !plan.items.iter().any(|e| e.origin == Origin::Explicit)
+                    && !repair::requested(q)
+                {
+                    if links::enabled("MEMORA_TASK_LINKS") {
+                        plan.named_sites(&index, q)?;
+                        plan.property_links(&seeds, q);
+                    }
+                    if links::enabled("MEMORA_TASK_COVERAGE") {
+                        plan.cover_roles();
+                    }
+                }
                 functions = definitions::ranked(&mut plan, r, &self.layouts, &expanded);
             }
             let order = plan.order_blocks(&mut boundaries, functions.iter().map(|d| d.file));
@@ -574,6 +616,12 @@ mod tests {
             cost: 1,
         });
         let traced = task.source_counts();
+        assert!(
+            task.plan
+                .trace_candidates()
+                .map(|e| e.origin)
+                .eq([Origin::Supplement])
+        );
         assert_eq!(traced.0, 1);
         assert_eq!(traced.1, 1);
         let handle = task.page(0..1)?.entries[0].ranges[0].handle.clone();

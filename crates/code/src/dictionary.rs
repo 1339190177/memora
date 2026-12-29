@@ -53,6 +53,15 @@ pub(crate) fn translate(q: &str, dense: bool) -> Translation {
     }
 }
 
+// Runs are already split on non-Han code points. Each character accepted
+// by han() occupies exactly three UTF-8 bytes.
+fn longest(run: &str) -> Option<(&str, &'static str)> {
+    (2..=8.min(run.len() / 3)).rev().find_map(|n| {
+        let term = &run[..3 * n];
+        FORWARD.get(term).map(|&entry| (term, entry))
+    })
+}
+
 fn lookup(q: &str) -> Translation {
     if !q.chars().any(han) {
         return Translation::default();
@@ -61,10 +70,7 @@ fn lookup(q: &str) -> Translation {
     for mut run in q.split(|c| !han(c)) {
         // All characters accepted by han() are three-byte UTF-8.
         while run.len() >= 6 && words.len() < 24 {
-            let hit = (2..=8.min(run.len() / 3))
-                .rev()
-                .find_map(|n| FORWARD.get(&run[..3 * n]).map(|en| (n, en)));
-            if let Some((n, en)) = hit {
+            if let Some((term, en)) = longest(run) {
                 for word in en.split_whitespace() {
                     if words.len() < 24
                         && !words.contains(&word)
@@ -73,7 +79,7 @@ fn lookup(q: &str) -> Translation {
                         words.push(word);
                     }
                 }
-                run = &run[3 * n..];
+                run = &run[term.len()..];
             } else {
                 run = &run[3..];
             }
@@ -99,9 +105,63 @@ fn lookup(q: &str) -> Translation {
     }
 }
 
+/// Short descriptions often omit the adjectival particle. Use related forms
+/// only as local hypotheses, never as new search terms or file votes.
+pub(crate) fn local_forms(q: &str) -> std::collections::BTreeSet<&'static str> {
+    let mut forms = std::collections::BTreeSet::new();
+    if q.len() > 108
+        || !q.chars().any(han)
+        || q.chars()
+            .any(|c| c.is_ascii_alphanumeric() || matches!(c, '\n' | '`' | '/' | '_'))
+        || std::env::var("MEMORA_CODE_DICTIONARY").as_deref() == Ok("0")
+    {
+        return forms;
+    }
+    for mut run in q.split(|c| !han(c)) {
+        while run.len() >= 6 && forms.len() < 24 {
+            let Some((term, entry)) = longest(run) else {
+                run = &run[3..];
+                continue;
+            };
+            let adjective = format!("{term}的");
+            for senses in std::iter::once(entry).chain(FORWARD.get(adjective.as_str()).copied()) {
+                for word in senses.split_whitespace().take(2) {
+                    if forms.len() < 24
+                        && word.len() >= 4
+                        && word.bytes().all(|c| c.is_ascii_lowercase())
+                    {
+                        forms.insert(word);
+                    }
+                }
+            }
+            run = &run[term.len()..];
+        }
+    }
+    forms
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_local_forms_stay_out_of_the_upstream_query() {
+        let q = "共享文件";
+        let forms = local_forms(q);
+        if std::env::var("MEMORA_CODE_DICTIONARY").as_deref() != Ok("0") {
+            assert!(forms.contains("shared") && forms.contains("share"));
+        }
+        assert!(!lookup(q).prompt(q).contains("shared"));
+        for skip in [
+            "Client 共享",
+            "共享/缓存",
+            "共享\n目录",
+            "shared",
+            &"共享".repeat(19),
+        ] {
+            assert!(local_forms(skip).is_empty());
+        }
+    }
 
     #[test]
     fn mixed_query_is_preserved_and_translation_is_bounded() {
