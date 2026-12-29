@@ -1902,3 +1902,84 @@ fn oversized_workspace_envelope_returns_budget_error() -> Result<()> {
     assert!(pack.used_bytes <= 1024);
     Ok(())
 }
+
+#[test]
+fn task_numbering_is_opt_in_and_charged_on_the_wire() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("source");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-q"]);
+    let source = format!(
+        "# preview\n\ndef compute_total(amount):\n    # 中文 | marker\n\n{}    return amount\n",
+        "    amount += 1\n".repeat(90)
+    );
+    fs::write(root.join("order.py"), &source)?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "Fixture"]);
+    let lines: Vec<_> = source.lines().collect();
+    for numbered in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_memora"));
+        command.env_remove("MEMORA_TASK_LINE_NUMBERS");
+        if numbered {
+            command.env("MEMORA_TASK_LINE_NUMBERS", "1");
+        }
+        let result = command
+            .arg("--project")
+            .arg(&root)
+            .arg("--db")
+            .arg(temp.path().join("index.sqlite"))
+            .arg("--home")
+            .arg(temp.path())
+            .args([
+                "task-context",
+                "compute_total",
+                "--lexical",
+                "--budget",
+                "2048",
+                "--budget-tokens",
+                "512",
+            ])
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let stdout = String::from_utf8(result.stdout)?;
+        let wire = stdout.trim_end();
+        let raw: serde_json::Value = serde_json::from_str(wire)?;
+        assert_eq!(raw["used_bytes"], wire.len());
+        assert!(wire.len() <= 2048 && memora::code::token_count(wire) <= 512);
+        let mut seen = 0;
+        for row in raw["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["path"] == "order.py")
+        {
+            assert_eq!(row.get("numbered_excerpt").is_some(), numbered);
+            assert_eq!(row.get("excerpt").is_some(), !numbered);
+            let key = if numbered {
+                "numbered_excerpt"
+            } else {
+                "excerpt"
+            };
+            let start = row["start"].as_u64().unwrap() as usize;
+            let end = row["end"].as_u64().unwrap() as usize;
+            let expected = (start..=end)
+                .map(|n| {
+                    if numbered {
+                        format!("{n}|{}", lines[n - 1])
+                    } else {
+                        lines[n - 1].to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(row[key], expected);
+            seen += end - start + 1;
+        }
+        assert!(seen > 0 && seen < lines.len());
+    }
+    Ok(())
+}

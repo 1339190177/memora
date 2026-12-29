@@ -279,7 +279,8 @@ impl Plan {
 impl Plan {
     /// Reuse the verified chain scan for options whose public names have
     /// little lexical overlap with the question. Only follow a member of a
-    /// named owner, a fluent call from a named seed, or a direct search hit.
+    /// named owner, a fluent call from a named seed, a direct search hit,
+    /// or a dictionary variant corroborated by a unique option chain.
     pub(super) fn property_links(&mut self, seeds: &[Seed], q: &str) {
         let prose = crate::search::affirmative_prose(q);
         let forms = if super::task::short_query_enabled() {

@@ -86,6 +86,18 @@ fn shorten_history(record: &mut Value) -> bool {
     true
 }
 
+fn numbered_source(start: usize, text: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(text.len());
+    for (offset, line) in text.split('\n').enumerate() {
+        if offset != 0 {
+            out.push('\n');
+        }
+        write!(out, "{}|{line}", start + offset).expect("writing into a String cannot fail");
+    }
+    out
+}
+
 impl TaskContext {
     fn limits(&self) -> BudgetLimits {
         BudgetLimits {
@@ -462,14 +474,8 @@ impl TaskContext {
                 if numbered {
                     // Preserve source bytes after the first delimiter. Only the
                     // presentation is numbered; handles always read raw source.
-                    let lines = range
-                        .text
-                        .split('\n')
-                        .enumerate()
-                        .map(|(i, line)| format!("{}|{}", range.start as usize + i, line))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    row["numbered_excerpt"] = json!(lines);
+                    row["numbered_excerpt"] =
+                        Value::String(numbered_source(range.start, &range.text));
                 } else if !locations_only {
                     row["excerpt"] = json!(range.text);
                 }
@@ -851,6 +857,21 @@ impl MemoraService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn citation_numbers_preserve_empty_lines_delimiters_and_indentation() {
+        let source = "    99|中文\n\n\tcall(\"x\")\n";
+        let numbered = numbered_source(998, source);
+        assert_eq!(numbered, "998|    99|中文\n999|\n1000|\tcall(\"x\")\n1001|");
+        assert_eq!(
+            numbered
+                .split('\n')
+                .map(|s| s.split_once('|').unwrap().1)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            source
+        );
+    }
 
     #[test]
     fn flat_source_order_keeps_other_providers_in_place() -> Result<()> {

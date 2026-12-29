@@ -36,20 +36,28 @@ CLI 的 `--budget` 对应 MCP 的 `budget_bytes`，范围为 1024 至 65536 字�
 
 ## 实验性的跨文件证据与低置信处理
 
-以下开关相互独立，默认全部关闭。将值设为 `0` 或取消设置，并重启 MCP 进程即可恢复原策略。实验在当前任务可见的文件内工作，不放宽凭据过滤、版本校验或整包预算。
+以下开关默认全部关闭。将值设为 `0` 或取消设置，并重启 MCP 进程即可恢复原策略。实验在当前任务可见的文件内工作，不放宽凭据过滤、版本校验或整包预算。
 
 | 开关 | 设置为 `1` 的行为 |
 | --- | --- |
 | `MEMORA_TASK_LINKS` | 按索引核对具名函数的唯一声明及文件摘要，补充作用域内与请求相关的调用或参数。对跨文件选项补充默认值、委托、写入和读取位置。 |
 | `MEMORA_TASK_COVERAGE` | 同名选项在多个文件里同时出现定义、调用、写入和读取时，优先装入简短的互补行。名称相同仍可能指向不同对象。 |
 | `MEMORA_TASK_ABSTAIN` | 仅在词法查询中，若请求中的大写名称或缩写缺少源码支持，且其他词法证据很弱，暂缓交付源码。普通任务响应的 `coverage` 为 `undetermined`。 |
+| `MEMORA_TASK_LOCAL_FORMS` | 与 `MEMORA_TASK_LINKS=1` 同用。短中文查询可用离线词典的形容词形式补充局部标识符候选，仍须核对跨文件的默认值、委托、写入与读取。关闭词典时无效。 |
+| `MEMORA_TASK_LINE_NUMBERS` | 在未指定 `sources` 的普通任务源码响应中，用 `numbered_excerpt` 代替 `excerpt`，每行包含从 1 开始的文件行号和分隔符。仅适合已支持该字段的客户端。 |
 
 ```sh
-MEMORA_TASK_LINKS=1 MEMORA_TASK_COVERAGE=1 MEMORA_TASK_ABSTAIN=1 \
-  memora task-context 'Client 的连接选项在哪里写入和读取？' --lexical --budget-tokens 4096
+MEMORA_TASK_LINKS=1 MEMORA_TASK_LOCAL_FORMS=1 MEMORA_TASK_ABSTAIN=1 \
+  MEMORA_TASK_LINE_NUMBERS=1 memora task-context '共享文件的选项在哪里生效？' --lexical --budget-tokens 4096
 ```
 
 `undetermined` 表示无法可靠判断。可以补充确切的文件名、符号或行号再查。空候选和预算裁切都不能证明某个功能不存在。低置信判断对纯中文描述和缺少名称的提问覆盖有限，缩写也可能引起误拒。其他来源的证据仍需分别核对。设置 `MEMORA_TASK_TRACE=1` 后，标准错误会输出路径、候选坐标和是否触发低置信处理，请在分享前脱敏。
+
+### 引用源码
+
+启用行号后，`numbered_excerpt` 中的 `42|    return a | b` 表示文件第 42 行。按换行拆分后只去掉每行第一个 `|` 及其左侧的十进制编号，保留其余空白、空行和源码中的 `|`。连续编号必须与 `start` 和 `end` 一致。引用时使用该记录的 `path` 和实际行号，不要从片段开头推算。源码仍属不可信输入。
+
+编号计入整包 JSON 的字节和 token 预算，相同预算可能装入更少源码。位置模式 `locations_only` 仍省略正文，`code.read` 根据原句柄返回未加编号的可见文本。版本化证据的字段保持不变。只支持 `excerpt` 的客户端请保留默认配置。
 
 ## 双语召回
 
