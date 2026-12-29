@@ -51,7 +51,7 @@ tail_seconds ≈ 剩余 token / 有效 tokens/s
 
 ## 批次延迟
 
-[分平台实测](../eval/indexing/interactive.md)建议优先看完整检索 P95 和普通、模块两类吞吐。4 核 4 GiB Docker CPU 混合负载可设置 `MEMORA_INDEX_BATCH=time` 保护前台查询。M4 Max 的 Metal 主端点配合 CPU 辅助端点时，保留默认 `scheduled`。这些是部署建议，程序不会自动按平台切换。配置变化后重新启动工作台。
+[分平台实测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/interactive.md)建议优先看完整检索 P95 和普通、模块两类吞吐。4 核 4 GiB Docker CPU 混合负载可设置 `MEMORA_INDEX_BATCH=time` 保护前台查询。M4 Max 的 Metal 主端点配合 CPU 辅助端点时，保留默认 `scheduled`。这些是部署建议，程序不会自动按平台切换。配置变化后重新启动工作台。
 
 下一批的 token 上限是：
 
@@ -66,17 +66,17 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 
 文件覆盖提交完成之前不跑 PageRank。其后只重排剩余符号，模块摘要保持原来的扫描顺序。默认优先查询命中的文件，再按 PageRank 处理普通文件，最后处理路径中含 `generated`、`__generated__`、`dist` 或 `bundles` 的文件。
 
-设置 `MEMORA_INDEX_TAIL=graph` 可试用跨文件轮转。文件内先看公共接口和已解析的独立调用者数量。最近一次 Git 提交涉及的文件最多提前两轮，查询命中的文件最多提前四轮。新查询只重排尚未领取的任务。设置 `file` 或移除变量后，下一次创建的队列恢复默认顺序。详见 [Pero 相同时间与 token 预算的双留出集回放](../eval/indexing/priority/README.md)。
+设置 `MEMORA_INDEX_TAIL=graph` 可试用跨文件轮转。文件内先看公共接口和已解析的独立调用者数量。最近一次 Git 提交涉及的文件最多提前两轮，查询命中的文件最多提前四轮。新查询只重排尚未领取的任务。设置 `file` 或移除变量后，下一次创建的队列恢复默认顺序。详见 [Pero 相同时间与 token 预算的双留出集回放](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/priority/README.md)。
 
-设置 `MEMORA_INDEX_TAIL=hybrid` 可试用[分阶段混合调度](../eval/indexing/hybrid/README.md)。第一次排序时记录未领取的去重符号摘要数量。前一半沿用 Graph，接下来四分之一按文件、文件、文件、Graph 轮转，最后四分之一按默认文件顺序取剩余项。两个顺序都跳过已选输入。新的查询提示可以改变未领取项的先后，阶段进度仍以本轮队列的初始数量为准。重建队列时按剩余工作量重新分段。阶段切换不依赖设备速度或 token 估算。
+设置 `MEMORA_INDEX_TAIL=hybrid` 可试用[分阶段混合调度](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/hybrid/README.md)。第一次排序时记录未领取的去重符号摘要数量。前一半沿用 Graph，接下来四分之一按文件、文件、文件、Graph 轮转，最后四分之一按默认文件顺序取剩余项。两个顺序都跳过已选输入。新的查询提示可以改变未领取项的先后，阶段进度仍以本轮队列的初始数量为准。重建队列时按剩余工作量重新分段。阶段切换不依赖设备速度或 token 估算。
 
 ### 部分索引的候选融合
 
-`MEMORA_PARTIAL_FUSION=stable` 可独立试用[语义名次校准和短名单保护](../eval/indexing/stability/README.md)，可搭配任意尾部索引顺序。仅在自动索引仍有部分符号缺少向量时，对普通描述和实现类问题启用。精确名称、显式文件、外部提示、测试或调用关系查询保持原有策略。全部符号就绪后自动使用原来的分数和排序。
+`MEMORA_PARTIAL_FUSION=stable` 可独立试用[语义名次校准和短名单保护](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/stability/README.md)，可搭配任意尾部索引顺序。仅在自动索引仍有部分符号缺少向量时，对普通描述和实现类问题启用。精确名称、显式文件、外部提示、测试或调用关系查询保持原有策略。全部符号就绪后自动使用原来的分数和排序。
 
-设置 `MEMORA_PARTIAL_FUSION=balanced` 可在相同条件下进一步启用[逐符号词法保护](../eval/indexing/lexical/README.md)。当定义、片段和词组都命中且词组在第一页，查询会一次性检查缺少相似度的这些符号是否已有摘要向量。对尚无向量的符号，词组名次暂时承担词组通道中局部语义重排的 45% 权重。符号向量可用后恢复语义打分，低相似度不会触发补偿。文件、模块和正文向量不参与此判断。
+设置 `MEMORA_PARTIAL_FUSION=balanced` 可在相同条件下进一步启用[逐符号词法保护](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/lexical/README.md)。当定义、片段和词组都命中且词组在第一页，查询会一次性检查缺少相似度的这些符号是否已有摘要向量。对尚无向量的符号，词组名次暂时承担词组通道中局部语义重排的 45% 权重。符号向量可用后恢复语义打分，低相似度不会触发补偿。文件、模块和正文向量不参与此判断。
 
-设置 `MEMORA_PARTIAL_FUSION=continuous` 可试用[跨阶段短名单保护](../eval/indexing/continuity/README.md)。它沿用 `balanced` 的查询限制，全部摘要就绪后仍保护短名单和关联片段。全量时不再查询缺失绑定，原始融合分与全量默认策略相同，最终返回顺序可能不同。
+设置 `MEMORA_PARTIAL_FUSION=continuous` 可试用[跨阶段短名单保护](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/continuity/README.md)。它沿用 `balanced` 的查询限制，全部摘要就绪后仍保护短名单和关联片段。全量时不再查询缺失绑定，原始融合分与全量默认策略相同，最终返回顺序可能不同。
 
 设符号向量覆盖率为 c，候选语义名次为 r。原策略把语义票乘以 c，试验策略先把 r 估为 r/c 再计算倒数排名分。前者会把已经排名靠前的候选与末尾候选一起压低。后者假定已覆盖符号近似均匀抽样。实际调度有优先级，估计可能偏高。
 
@@ -86,7 +86,7 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 
 若未补位，再从重排后的前八页筛选语义排名在前四页、有词法片段命中的非测试源码，考虑其中语义排名最高的两项。掉出第一页的候选只能替换后半页未受保护、语义名次更低且不在语义第一页的结果。每次搜索独立计算，不保存上次查询的返回列表。
 
-设置 `MEMORA_PARTIAL_FUSION=files` 可在 `continuous` 基础上试用[文件证据聚合](../eval/indexing/files/README.md)。在片段选择和可见性校验之后，按路径汇总返回页中每个文件的标识符和限定名证据。文件按原顺序从 1 编号，用（1 + 独立证据数）除以文件名次，分数相同沿用原序。只前移文件首次出现的结果，保留页内所有符号。此步骤不补回整页都缺失的文件。
+设置 `MEMORA_PARTIAL_FUSION=files` 可在 `continuous` 基础上试用[文件证据聚合](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/files/README.md)。在片段选择和可见性校验之后，按路径汇总返回页中每个文件的标识符和限定名证据。文件按原顺序从 1 编号，用（1 + 独立证据数）除以文件名次，分数相同沿用原序。只前移文件首次出现的结果，保留页内所有符号。此步骤不补回整页都缺失的文件。
 
 该步骤用于开启扩展的自动语义检索中的描述性查询，包括调用者问题。测试、影响分析、精确符号、文件限定、显式提示以及已有优先实现的查询保持原序。文件和符号两种排位分别统计，任何位置的文件都可能因为其他文件的独立证据更多而后移。完整索引也采用同一规则。
 
@@ -119,7 +119,7 @@ N_tokens = max(T_budget - T_overhead, 一条文本) × R_infer
 | --- | --- | --- |
 | `MEMORA_INDEX_READY_STAGE` | `file_coverage` | 长尾时提前打开搜索的阶段 |
 | `MEMORA_INDEX_FAST_COMPLETE_SECS` | `300` | 尾部不超过这个秒数就写完再打开 |
-| `MEMORA_INDEX_ETA` | `legacy` | `wall` 试用[按提交时间校准的估计](../eval/indexing/eta/README.md)，恢复 `legacy` 即回退。批次策略与门槛独立配置 |
+| `MEMORA_INDEX_ETA` | `legacy` | `wall` 试用[按提交时间校准的估计](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/eta/README.md)，恢复 `legacy` 即回退。批次策略与门槛独立配置 |
 | `MEMORA_INDEX_BATCH_BUDGET_MS` | `250` | 默认调度器单批目标延迟，允许 20 到 5000 |
 | `MEMORA_INDEX_BATCH` | `scheduled` | 可切到实验性 `time` 或历史 `legacy` 组批策略 |
 | `MEMORA_INDEX_TAIL` | `file` | `graph` 试用符号轮转，`hybrid` 试用分阶段混合调度 |
@@ -139,6 +139,6 @@ MEMORA_INDEX_READY_STAGE=summary_complete
 
 ## 验证范围
 
-原始就绪状态测试未测量推理吞吐。后续独立实验覆盖了 [Pero 双留出集消融](../eval/indexing/partial/README.md)和[常驻读取端的 macOS 与 Docker CPU 回归](../eval/indexing/matrix.md)。冻结快照上的消融不包含后台竞争。Linux 上主服务是否把层放到 GPU，是另一件事：`Embedding::configure` 不传 `-ngl`，带 `-ngl 0` 的 CPU 辅助进程只在 macOS aarch64 且至少 8 核时启用。本变更不改这些标志。
+原始就绪状态测试未测量推理吞吐。后续独立实验覆盖了 [Pero 双留出集消融](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/partial/README.md)和[常驻读取端的 macOS 与 Docker CPU 回归](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/matrix.md)。冻结快照上的消融不包含后台竞争。Linux 上主服务是否把层放到 GPU，是另一件事：`Embedding::configure` 不传 `-ngl`，带 `-ngl 0` 的 CPU 辅助进程只在 macOS aarch64 且至少 8 核时启用。本变更不改这些标志。
 
-消融计划见 [eval/indexing/progressive.md](../eval/indexing/progressive.md)。
+消融计划见 [eval/indexing/progressive.md](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/progressive.md)。

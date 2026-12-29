@@ -1,4 +1,4 @@
-//! Opt-in measurements for eval/indexing. Emit only fixed stage names,
+//! Opt-in measurements for memora-benchmarks/eval/indexing. Emit only fixed stage names,
 //! process-relative microseconds and counts, never paths, text or vectors.
 use serde::{Deserialize, Serialize};
 use std::{io::Write, str::FromStr, sync::OnceLock, time::Instant};

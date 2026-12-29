@@ -175,7 +175,7 @@ In round 2, a test gains `160 + 2 + 5 − 0.48√541 ≈ 155.84`. Another defini
 
 ### 4. Find the prefix that fits
 
-The [runtime](../crates/runtime/src/task.rs) reserves space for eligible records, then binary-searches the ranked lines. Each probe serializes the JSON and checks [both limits](../crates/runtime/src/retrieval/budget.rs), including handles and metadata. The token ceiling here is 4,096 and the byte ceiling is 65,536.
+The [runtime](../crates/runtime/src/task.rs) reserves space for eligible records, then binary-searches the ranked lines. Each probe serializes the JSON and checks [both limits](../crates/context/src/budget.rs), including handles and metadata. The token ceiling here is 4,096 and the byte ceiling is 65,536.
 
 | Decision | Source lines | Tokens | Bytes |
 | --- | ---: | ---: | ---: |
@@ -209,7 +209,7 @@ Memora infers intent from English or Chinese keywords. Use `--intent` to control
 
 The token or byte budget covers the entire JSON result, including metadata. Check `omitted_lines` and `omitted` to see what didn't fit. For MCP, start `memora mcp --code --pin-tool code.task`, then use `code.task` to gather evidence and `code.read` to read a source range by handle in the same session.
 
-On a [fixed bilingual regression set](../eval/evidence/budget/task/README.md), Memora returned every required source line in the first response for **100 of 150 queries at 4,096 tokens** and **119 of 150 at 8,192 tokens**. These figures measure evidence coverage on the cases used for tuning. See [task context and budgets](task-context.md) for details.
+On a [fixed bilingual regression set](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/evidence/budget/task/README.md), Memora returned every required source line in the first response for **100 of 150 queries at 4,096 tokens** and **119 of 150 at 8,192 tokens**. These figures measure evidence coverage on the cases used for tuning. See [task context and budgets](task-context.md) for details.
 
 ### Vector recall and reranking
 
@@ -439,9 +439,9 @@ To let the model answer from a reviewed summary on its first turn, grant the tar
 }
 ```
 
-The client sends each prompt to the local command. Semantic matching uses the configured local models when enabled. The hook requires an exact working directory match. It stays silent for sensitive or oversized prompts, local memory candidates, conflicts or missing matches. Only approved shared summaries and their conditions and references can enter model context. An empty hook result leaves the normal tools available. MCP fallback requires its own grants. See the [paired measurements](../eval/memory-recall/agent-latency.md).
+The client sends each prompt to the local command. Semantic matching uses the configured local models when enabled. The hook requires an exact working directory match. It stays silent for sensitive or oversized prompts, local memory candidates, conflicts or missing matches. Only approved shared summaries and their conditions and references can enter model context. An empty hook result leaves the normal tools available. MCP fallback requires its own grants. See the [paired measurements](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/memory-recall/agent-latency.md).
 
-With `--recall-only`, look up only the missing part of a request. Omit `budget` to use the default 4096 UTF-8 bytes. An empty result with sufficient budget and no reported conflicts or withheld records can include a `follow_up` hint to skip repeated searches for that topic. Clients decide whether to follow the hint. See [follow-up tests](../eval/memory-recall/follow-up.md).
+With `--recall-only`, look up only the missing part of a request. Omit `budget` to use the default 4096 UTF-8 bytes. An empty result with sufficient budget and no reported conflicts or withheld records can include a `follow_up` hint to skip repeated searches for that topic. Clients decide whether to follow the hint. See [follow-up tests](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/memory-recall/follow-up.md).
 
 
 #### Tool discovery
@@ -473,11 +473,11 @@ When the host starts a connection for a specific task, try `memora mcp --code --
 - `--compact-tools` drops the repeated schema dialect declaration and shortens discovery help. With no grants, both modes require `query` and hide the delegated inputs `call` and `arguments`. Server validation stays in place.
 - Errors point to the input schema or tool discovery. Selected successful calls include read suggestions in `_meta["memora.dev/nextTools"]`. Clients decide whether to show them. Suggestions never run or load a tool.
 - Task discovery can add a prerequisite when one read in the same namespace declares a matching output field and type and needs no arguments. Text-only responses do not establish this link. Use `--tool-task-tokens N` with `--tool-task` to limit extra schemas. The estimate rounds each four JSON bytes up to one token. A low cap can omit a prerequisite.
-- Optional query expansion uses `--tool-expansion-cache PATH --tool-expansion-port PORT --tool-expansion-model ID`. A trusted local chat server receives one public tool definition at a time and generates ten search phrases. Add `--tool-expansion-only` for a separate cache build before starting a client. An incomplete build fails explicitly. See the [evaluation and commands](mcp-toolsearch-audit.md).
+- Optional query expansion uses `--tool-expansion-cache PATH --tool-expansion-port PORT --tool-expansion-model ID`. A trusted local chat server receives one public tool definition at a time and generates ten search phrases. Add `--tool-expansion-only` for a separate cache build before starting a client. An incomplete build fails explicitly. See the [evaluation and commands](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/docs/mcp-toolsearch-audit.md).
 - For offline BM25 with Re-Invoke phrases, use only `--tool-expansion-cache PATH --tool-expansion-model ID` after building the cache. This opens an existing SQLite file read-only. Uncached definitions use their native fields. No generation service is contacted.
 - Optional `--tool-rerank-port PORT --tool-rerank-model ID` sends the search text or task hint and up to ten public candidate definitions to a trusted loopback chat model. It may return zero to three candidates. Startup verifies the model ID. A failed request or invalid selection falls back to retrieval. This adds a model call to natural-language discovery and does not grant execution rights.
 - `--tool-feedback` reorders ambiguous single-page reads using recent call outcomes and consecutive repeated searches. Counters and the last query digest expire with the connection.
-- Choose `--tool-profile guided` for clients needing explicit field and retry instructions, or `lean` for shorter hints. Both plan up to three reads with `--tool-task`, compact schemas and omit null object fields in selected read results. The default `standard` keeps the original response shape. [Profile evaluation](../eval/toolsearch/efficiency.md)
+- Choose `--tool-profile guided` for clients needing explicit field and retry instructions, or `lean` for shorter hints. Both plan up to three reads with `--tool-task`, compact schemas and omit null object fields in selected read results. The default `standard` keeps the original response shape. [Profile evaluation](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/toolsearch/efficiency.md)
 - In `guided`, use `knowledge.query` with `memory:*` to browse approved memory sources or `memory:42` to find the node for memory 42. Pass the integer `memory_id` to `memory.explain` for contributors and the node `id` to `knowledge.inspect` for provenance.
 - `--tool-history PATH` enables feedback and saves aggregate successful read transitions in a dedicated SQLite file. Use separate paths to isolate projects and clients. No query, argument or result text is saved there.
 - `tool.search` uses fielded BM25 over the enabled names, public titles and descriptions, input and output metadata, and any generated phrases. Discovery includes writes. Delegation still requires an explicit grant and prior discovery. Schema dependencies are added only to task plans.
@@ -606,7 +606,7 @@ memora graph chain 'src/lib.rs::Center::open' 'crates/memory/src/store.rs::Memor
 memora graph communities --limit 5
 ```
 
-Each command refreshes the current project's index. A path reports each edge's source file, line, resolution and confidence. Use `--with-source` to include verified source lines in an offline HTML view. Keep exports private when the project contains sensitive data. The optional local model requires explicit CLI opt-in, and its proposed relations require review. See the [graph guide and implementation plan](evidence-graph.md) and [reproduction checks](../eval/graph/evidence.md).
+Each command refreshes the current project's index. A path reports each edge's source file, line, resolution and confidence. Use `--with-source` to include verified source lines in an offline HTML view. Keep exports private when the project contains sensitive data. The optional local model requires explicit CLI opt-in, and its proposed relations require review. See the [graph guide and implementation plan](evidence-graph.md) and [reproduction checks](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/graph/evidence.md).
 
 ## Code search
 
@@ -630,11 +630,11 @@ memora code-deps src/main.rs
 
 `code` returns definitions, matching code and likely callers or callees with line ranges. Use `--lexical` to skip model calls, `--no-expand` to disable graph expansion, `--history` to include imported conversations and `--rerank` to opt into local reranking. `code-deps` lists resolved local imports and reverse dependencies. `memora code history <symbol>` lists chronological semantic changes for that symbol.
 
-Build with `--features jev` for two optional CLI modes. `--rerank=bilingual` fuses the original query with an offline English translation. `--rerank=jev` can send uncertain queries, translations, file paths and code excerpts to TypeSafe. See [setup and Pero measurements](../eval/decision/routing.md).
+Build with `--features jev` for two optional CLI modes. `--rerank=bilingual` fuses the original query with an offline English translation. `--rerank=jev` can send uncertain queries, translations, file paths and code excerpts to TypeSafe. See [setup and Pero measurements](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/decision/routing.md).
 
-Semantic search requires a local embedding service. Re-run `code-index` after changing source or upgrading the index format. See the [code index guide](../crates/code/README.md) and [evaluation notes](../eval/README.md).
+Semantic search requires a local embedding service. Re-run `code-index` after changing source or upgrading the index format. See the [code index guide](../crates/code/README.md) and [evaluation notes](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/README.md).
 
-The [code search benchmark report (中文)](code-search-benchmarks.md) tracks ranking quality, multi-file coverage and latency across versions. It separates regression results from blind tests.
+The [code search benchmark report (中文)](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/docs/code-search-benchmarks.md) tracks ranking quality, multi-file coverage and latency across versions. It separates regression results from blind tests.
 
 The [Pero indexing retrospective](pero-indexing-retrospective.md) compares cold starts, CPU/GPU scheduling, worktree reuse, retrieval quality and latency.
 
@@ -670,7 +670,7 @@ The [architecture diagram](../README.md#architecture) shows how the four layers 
 - [`src/lib.rs`](../src/lib.rs) keeps the `Center` facade. CLI, MCP, the web adapter and the desktop app call `MemoraService`.
 - [`desktop/`](../desktop) is a separate workspace. The native UI dispatches workbench commands in-process through [`desktop/src/studio/client.rs`](../desktop/src/studio/client.rs). Opening the current session in a browser still starts the loopback HTTP adapter on the same runtime handle.
 
-Rust hosts can depend on `memora` with `--no-default-features` and bind a project with `Center::open` or `MemoraService::open`. See [architecture and source formats](architecture.md), [reference projects](references.md) and [evaluation results](../eval/README.md) for deeper details.
+Rust hosts can depend on `memora` with `--no-default-features` and bind a project with `Center::open` or `MemoraService::open`. See [architecture and source formats](architecture.md), [reference projects](references.md) and [evaluation results](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/README.md) for deeper details.
 
 ## Privacy
 
@@ -680,6 +680,8 @@ Rust hosts can depend on `memora` with `--no-default-features` and bind a projec
 - Revoking a memory changes future recall and preserves its history and audit record.
 
 ## Development
+
+Keep evaluation scripts, benchmark drivers, results and frozen datasets in [memora-benchmarks](https://github.com/phodal/memora-benchmarks). Ordinary builds and unit tests run here. For the full evaluation suite, follow the [pinned worktree instructions](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/README.md#running-the-imported-suites). CI stages the same revision in a disposable checkout.
 
 Build the CLI and run the checks used by CI.
 

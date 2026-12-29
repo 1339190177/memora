@@ -277,6 +277,8 @@ memora daemon start
 
 ## 验证
 
+运行完整验证前，请按[评测仓库说明](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/README.md#running-the-imported-suites)准备独立工作树。
+
 ```sh
 cargo test --locked --test repository_memory --test memory_reconciliation --test conflict_delivery --test maintenance_cli
 cargo test --locked --test historical_review --test shared_cli --test skill_cli
@@ -290,4 +292,4 @@ python3 -B eval/continuous/conflicts.py target/debug/memora
 python3 scripts/check_webhook.py
 ```
 
-MCP 脚本通过同一 stdio 进程验证批准、代码漂移、恢复和撤回。调和脚本使用模拟回环服务检查请求阶段和错误处理。Webhook 脚本独立验签并检查失败重试。另见[配对验收与本机模型、OpenCode 实测](../eval/continuous/README.md)。
+MCP 脚本通过同一 stdio 进程验证批准、代码漂移、恢复和撤回。调和脚本使用模拟回环服务检查请求阶段和错误处理。Webhook 脚本独立验签并检查失败重试。另见[配对验收与本机模型、OpenCode 实测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/continuous/README.md)。

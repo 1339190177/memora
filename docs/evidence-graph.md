@@ -30,7 +30,7 @@ memora graph communities --algorithm leiden --limit 5
 | 1. 结构提取 | 全量符号、关系、文档章节和行号。测试同名、移动、删除、忽略和跨项目隔离 | [索引投影](../crates/runtime/src/graph/evidence/load.rs)、[Markdown](../crates/runtime/src/graph/evidence/markdown.rs) |
 | 2. 实体和关系 | 在全项目定义可见后解析引用，归一术语、重映射关系、关联有效的 Domain IR。可选模型关系经过逐条审核 | [引用和消歧](../crates/runtime/src/graph/evidence/resolve.rs)、[模型候选](../crates/runtime/src/graph/evidence/semantic.rs) |
 | 3. 联合查询 | 文档、代码、测试、表之间的 BFS、DFS、最短路径、置信度加权路径与调用链。小图穷举交叉检查 | [遍历和路径](../crates/runtime/src/graph/evidence/search.rs)、[算法测试](../crates/runtime/src/graph/evidence/tests.rs) |
-| 4. 分析和交付 | 流程超边、社区、跨社区关系、原生与 Graphify JSON、离线视图、受限 MCP。验证真实仓库和原版加载器 | [社区](../crates/runtime/src/graph/evidence/analysis.rs)、[导出](../crates/runtime/src/graph/evidence/export.rs)、[CLI](../src/graph_cli.rs)、[MCP](../src/mcp/graph.rs)、[验收记录](../eval/graph/evidence.md) |
+| 4. 分析和交付 | 流程超边、社区、跨社区关系、原生与 Graphify JSON、离线视图、受限 MCP。验证真实仓库和原版加载器 | [社区](../crates/runtime/src/graph/evidence/analysis.rs)、[导出](../crates/runtime/src/graph/evidence/export.rs)、[CLI](../src/graph_cli.rs)、[MCP](../src/mcp/graph.rs)、[验收记录](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/graph/evidence.md) |
 
 ```mermaid
 flowchart TD

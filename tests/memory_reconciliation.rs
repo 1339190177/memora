@@ -406,13 +406,3 @@ fn insufficient_context_does_not_promote_a_short_name_to_a_conflict() -> Result<
         None,
     )
 }
-
-#[test]
-fn frozen_directive_cases_in_both_orders() -> Result<()> {
-    for line in include_str!("../eval/continuous/conflict-cases.tsv").lines() {
-        let [relation, query, left, right]: [&str; 4] =
-            line.split('\t').collect::<Vec<_>>().try_into().unwrap();
-        check_relation(left, right, query, (relation != "none").then_some(relation))?;
-    }
-    Ok(())
-}

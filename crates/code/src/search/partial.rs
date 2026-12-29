@@ -1,4 +1,4 @@
-//! Opt-in ablations for eval/indexing/partial.py. No queries or labels live here.
+//! Opt-in ablations for memora-benchmarks/eval/indexing/partial.py. No queries or labels live here.
 use super::{CodeIndex, Results, Scores, Verified};
 use anyhow::Result;
 use std::{collections::HashMap, path::Path};

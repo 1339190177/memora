@@ -81,7 +81,7 @@ if (prepared.generation) {
 - 已提交版本的 HEAD 发生变化或刷新失败会进入 `stale`，保留上次统计并给出 `reason`。探针只读取 Git HEAD 与内存状态，无法主动发现同 HEAD 的编辑。每次刷新和本地查询会重新枚举 Git 可见范围。严格版本可绑定 `generation`，索引中的路径或内容变化会返回 `STALE_VERSION`。
 - 同一会话并发调用 `prepare` 共享工作。中止一个等待者只结束该调用，最后一个等待者退出才请求原生端在下一个检查点停止。已提交的数据可复用，未提交的事务在重试时重新执行。关闭后旧句柄失效。
 - 默认使用内存。持久目录必须位于工作树外，使用宿主独占、支持文件锁的本地可写卷，按源码的敏感程度保护和清理。命名空间包含 Git 仓库、工作树路径、解析版本和宿主指定的访问域，默认域为 `local`。并发占用同一缓存会返回 `INDEX_IN_USE`。域只隔离缓存，授权仍由宿主执行。撤权时关闭会话并按策略清理卷。
-- 当前 SDK 只预热本地代码的词法和结构索引，`queryEncoder` 为 `disabled`，`pendingBodies` 为 0。PR 快照留在内存。查看[容器实测和复现步骤](../eval/indexing/sdk-readiness.md)。
+- 当前 SDK 只预热本地代码的词法和结构索引，`queryEncoder` 为 `disabled`，`pendingBodies` 为 0。PR 快照留在内存。查看[容器实测和复现步骤](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/sdk-readiness.md)。
 
 ## 2. 怎么判断联合检索答对了
 

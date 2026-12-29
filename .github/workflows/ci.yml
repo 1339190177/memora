@@ -26,6 +26,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check out the pinned evaluation suites
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: phodal/memora-benchmarks
+          ref: 7c41f9c8bd92588db771e0a085177e04fdefcba9
+          path: deps/memora-benchmarks
+          persist-credentials: false
+      - name: Stage evaluation scripts, fixtures and Rust test hooks
+        run: python3 deps/memora-benchmarks/prepare.py . --ci
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Check formatting and browser scripts

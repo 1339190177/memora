@@ -50,7 +50,7 @@ MEMORA_CODE_EXPANSION=1 memora code-index
 MEMORA_CODE_EXPANSION=1 memora mcp --code
 ```
 
-离线索引从符号、签名、调用及首段源码中的英文词生成中文双字词项，包含这段源码内的注释。SQLite 按项目和生成器版本复用，删除符号时清除对应记录。词典版本变化会触发重建。该过程不调用生成模型，也不读取评测问题、检索日志或用户记忆。关闭后不读取该索引，已有数据仍留在项目数据库。详见[词典来源、消融实验和复现方法](../eval/evidence/budget/task/bilingual.md)。
+离线索引从符号、签名、调用及首段源码中的英文词生成中文双字词项，包含这段源码内的注释。SQLite 按项目和生成器版本复用，删除符号时清除对应记录。词典版本变化会触发重建。该过程不调用生成模型，也不读取评测问题、检索日志或用户记忆。关闭后不读取该索引，已有数据仍留在项目数据库。详见[词典来源、消融实验和复现方法](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/evidence/budget/task/bilingual.md)。
 
 ## MCP 工作区
 
@@ -143,7 +143,7 @@ memora task-context 'refund limit' --sources code,history,knowledge,approved_mem
 
 启动宿主前设置 `MEMORA_TASK_MIN_SIMILARITY` 可为常规任务设置原始查询的相似度下限。接受大于 0 且不超过 1 的浮点数，未设置或值无效时关闭。仅在语义权重完整、存在有效分数且最高分低于下限时考虑省略源码。词法覆盖、明确路径或标识符等证据可以保留结果。离线、纯词法、历史路径定向、多行问题和结构化实验路径不参与判断。不会清空独立召回的历史、记忆或会话。
 
-分值依赖嵌入模型与仓库。建议先用相关和无关问题分别测量误拒和漏拒。小样本中出现过中文跨文件问题被误拒，详见[对照结果](../eval/evidence/budget/task/relevance.md)。
+分值依赖嵌入模型与仓库。建议先用相关和无关问题分别测量误拒和漏拒。小样本中出现过中文跨文件问题被误拒，详见[对照结果](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/evidence/budget/task/relevance.md)。
 
 ## 索引与证据边界
 
@@ -153,11 +153,11 @@ memora task-context 'refund limit' --sources code,history,knowledge,approved_mem
 
    开启本地模型且请求历史时（包括自动识别的混合请求），检索会尝试对查询和提交摘要编码。SQLite 按项目和提交存储向量，复用前还会比较模型、端口、命名空间与摘要内容的哈希值。每批最多编码 8 个缺失摘要，历史向量缓存不存查询。敏感摘要跳过编码。成功时 `history_semantic` 为真，提交中的 `similarity` 表示相似度，有多个有效分数且存在差异时，按分数分布选出较高的一组参与排序。仅有语义支持的提交可以进入历史结果，选择源码检索起点还需词法证据。禁用模型、模型离线、编码失败或没有候选提交时，`history_semantic` 为假，仍可使用词法和路径匹配。
 4. `strength` 只使用仍有效的来源，按来源路径去重，OpenCode 同一数据库内按会话区分。用户或文档中的明确指令由中英文关键词识别，普通提问按间接证据处理。两个以上独立助手来源可增加排序分数，同一会话重复出现只计一次。明确信号优先，间接信号不加分。所有信号均受人工审批、撤销、有效期和来源状态约束。
-5. SQLite 保存解析与向量数据。启用本地模型时，常驻读取端可保留一个项目的向量矩阵。追加向量按填充序号读取，结构变化时比较引用 ID 和填充序号，仅装载新绑定或改写的向量。项目或模型命名空间切换会更换矩阵。工作台在搜索开放和队列排空时尝试预热，前台请求优先。每个读取端的 FP32 向量预算最多 512 MiB，按系统或容器的内存上限与可用空间下调，无法取得总量时最多 256 MiB。可用 `MEMORA_INDEX_MATRIX_MIB` 进一步限制。超限或设置 `MEMORA_INDEX_MATRIX=0` 时使用 SQLite 扫描。详见[容量边界与回退实测](../eval/indexing/matrix.md)。
+5. SQLite 保存解析与向量数据。启用本地模型时，常驻读取端可保留一个项目的向量矩阵。追加向量按填充序号读取，结构变化时比较引用 ID 和填充序号，仅装载新绑定或改写的向量。项目或模型命名空间切换会更换矩阵。工作台在搜索开放和队列排空时尝试预热，前台请求优先。每个读取端的 FP32 向量预算最多 512 MiB，按系统或容器的内存上限与可用空间下调，无法取得总量时最多 256 MiB。可用 `MEMORA_INDEX_MATRIX_MIB` 进一步限制。超限或设置 `MEMORA_INDEX_MATRIX=0` 时使用 SQLite 扫描。详见[容量边界与回退实测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/matrix.md)。
 
 ## 验证
 
-[固定题集回归报告](../eval/evidence/budget/task/README.md)包含默认字节预算和两档 token 预算的实测数据与复核脚本。
+[固定题集回归报告](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/evidence/budget/task/README.md)包含默认字节预算和两档 token 预算的实测数据与复核脚本。
 
 ```sh
 cargo test --locked --test task_context
@@ -170,7 +170,7 @@ python3 scripts/check_mcp.py
 
 ## 结构化证据实验
 
-默认使用原有检索与证据排序。设置 `MEMORA_EVIDENCE_STRUCTURAL=1` 可为普通的索引查询启用实验路径，影响 `code.task` 和 `task-context`。修复请求沿用原路径。关闭实验只需去掉这个变量并重新启动进程。实验路径仍存在跨文件证据缺失，见[预算回归对照](../eval/evidence/budget/task/structural.md)。
+默认使用原有检索与证据排序。设置 `MEMORA_EVIDENCE_STRUCTURAL=1` 可为普通的索引查询启用实验路径，影响 `code.task` 和 `task-context`。修复请求沿用原路径。关闭实验只需去掉这个变量并重新启动进程。实验路径仍存在跨文件证据缺失，见[预算回归对照](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/evidence/budget/task/structural.md)。
 
 ```sh
 MEMORA_EVIDENCE_STRUCTURAL=1 memora task-context '重试超时配置在哪里读取' --lexical --budget-tokens 4096
