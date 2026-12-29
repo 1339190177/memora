@@ -72,6 +72,10 @@ mod links;
 mod relevance;
 mod test_passages;
 
+pub(super) fn short_query_enabled() -> bool {
+    links::enabled("MEMORA_TASK_LOCAL_FORMS")
+}
+
 impl TaskPlan {
     /// Body text in a detailed issue may include unrelated history, quoted
     /// expectations or tracebacks. Infer the request from its heading.

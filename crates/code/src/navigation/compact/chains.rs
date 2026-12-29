@@ -282,7 +282,12 @@ impl Plan {
     /// named owner, a fluent call from a named seed, or a direct search hit.
     pub(super) fn property_links(&mut self, seeds: &[Seed], q: &str) {
         let prose = crate::search::affirmative_prose(q);
-        let mut names = BTreeSet::new();
+        let forms = if super::task::short_query_enabled() {
+            crate::dictionary::local_forms(&prose)
+        } else {
+            BTreeSet::new()
+        };
+        let mut names: BTreeSet<_> = forms.iter().copied().map(str::to_owned).collect();
         for seed in seeds.iter().filter(|s| s.origin == Origin::Search).take(16) {
             let Some(body) = self.files[seed.file]
                 .lines
@@ -387,7 +392,7 @@ impl Plan {
                     symbol: name.into(),
                     role,
                     origin: Origin::Companion,
-                    score: 122.,
+                    score: if forms.contains(name) { 204. } else { 122. },
                     confidence: 0.8,
                 };
                 self.offer(&seed, n, n, seed.score);

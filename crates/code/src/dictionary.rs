@@ -99,6 +99,47 @@ fn lookup(q: &str) -> Translation {
     }
 }
 
+/// Short descriptions often omit the adjectival particle. Use related forms
+/// only as local hypotheses, never as new search terms or file votes.
+pub(crate) fn local_forms(q: &str) -> std::collections::BTreeSet<&'static str> {
+    let mut forms = std::collections::BTreeSet::new();
+    if q.len() > 108
+        || !q.chars().any(han)
+        || q.chars()
+            .any(|c| c.is_ascii_alphanumeric() || matches!(c, '\n' | '`' | '/' | '_'))
+        || std::env::var("MEMORA_CODE_DICTIONARY").as_deref() == Ok("0")
+    {
+        return forms;
+    }
+    for mut run in q.split(|c| !han(c)) {
+        while run.len() >= 6 && forms.len() < 24 {
+            let Some(term) = (2..=8.min(run.len() / 3))
+                .rev()
+                .map(|n| &run[..3 * n])
+                .find(|word| FORWARD.contains_key(*word))
+            else {
+                run = &run[3..];
+                continue;
+            };
+            let adjective = format!("{term}的");
+            for key in [term, adjective.as_str()] {
+                if let Some(entry) = FORWARD.get(key) {
+                    for word in entry.split_whitespace().take(2) {
+                        if forms.len() < 24
+                            && word.len() >= 4
+                            && word.bytes().all(|c| c.is_ascii_lowercase())
+                        {
+                            forms.insert(word);
+                        }
+                    }
+                }
+            }
+            run = &run[term.len()..];
+        }
+    }
+    forms
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

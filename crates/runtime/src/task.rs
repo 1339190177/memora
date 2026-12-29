@@ -450,6 +450,8 @@ impl TaskContext {
     }
 
     fn source_records(page: Compact, locations_only: bool) -> impl Iterator<Item = Value> {
+        let numbered =
+            !locations_only && std::env::var("MEMORA_TASK_LINE_NUMBERS").as_deref() == Ok("1");
         page.entries.into_iter().flat_map(move |file| {
             let category = file.category();
             file.ranges.into_iter().map(move |range| {
@@ -457,7 +459,18 @@ impl TaskContext {
                     "source": category, "path": file.path, "start": range.start,
                     "end": range.end, "handle": range.handle
                 });
-                if !locations_only {
+                if numbered {
+                    // Preserve source bytes after the first delimiter. Only the
+                    // presentation is numbered; handles always read raw source.
+                    let lines = range
+                        .text
+                        .split('\n')
+                        .enumerate()
+                        .map(|(i, line)| format!("{}|{}", range.start as usize + i, line))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    row["numbered_excerpt"] = json!(lines);
+                } else if !locations_only {
                     row["excerpt"] = json!(range.text);
                 }
                 row
