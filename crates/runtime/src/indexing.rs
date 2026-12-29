@@ -3,8 +3,6 @@
 mod budget;
 mod changes;
 mod eta;
-#[cfg(test)]
-mod eta_replay;
 mod pool;
 mod router;
 mod scheduler;

@@ -71,7 +71,7 @@ Memora 会根据中英文关键词识别意图。也可以用 `--intent` 指定�
 
 预算覆盖整个 JSON，包括元数据。`omitted_lines` 和 `omitted` 分别统计未装入的候选源码行数和记录数。通过 MCP 接入时，用 `memora mcp --code --pin-tool code.task` 启动服务，先调用 `code.task` 收集证据，再在同一会话里把句柄交给 `code.read` 读取对应源码。
 
-在[固定中英文回归集](eval/evidence/budget/task/README.md)的 150 次查询中，**4,096 token 预算下有 100 次首轮就找齐了全部指定源码行，8,192 token 下有 119 次**。这些题参与过调优，结果只衡量这组题的证据覆盖情况。详见[任务上下文、预算与多工作区](docs/task-context.md)。
+在[固定中英文回归集](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/evidence/budget/task/README.md)的 150 次查询中，**4,096 token 预算下有 100 次首轮就找齐了全部指定源码行，8,192 token 下有 119 次**。这些题参与过调优，结果只衡量这组题的证据覆盖情况。详见[任务上下文、预算与多工作区](docs/task-context.md)。
 
 下载交互示例后用浏览器打开。[词项检索](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-engine.html) · [混合检索与重排](https://github.com/phodal/memora/raw/refs/heads/main/docs/context-fusion.html)
 
@@ -149,9 +149,9 @@ Memora 会根据中英文关键词识别意图。也可以用 `--intent` 指定�
 
 在 **跨项目记忆** 中查看已采纳条目、调整组成员或撤销采纳。默认只供本机查看。要让另一个项目使用经验，在 **Agent 召回授权** 中选择已登记的目标项目和渠道（MCP、CLI 或 Hook），填写任务关键词和脱敏摘要。两项都会发给 Agent，请先去除来源细节。使用 MCP 的 Codex 和 Claude Code 共用该渠道。项目组只允许授权给当前成员，加入项目组本身不会获得授权。
 
-Codex 和 Claude Code 可用 [UserPromptSubmit](eval/memory-recall/agent-latency.md) 在首次回答前读取 Hook 渠道授权的摘要。只需查约定时，可将 MCP 配置为 `memora mcp --recall-only`。
+Codex 和 Claude Code 可用 [UserPromptSubmit](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/memory-recall/agent-latency.md) 在首次回答前读取 Hook 渠道授权的摘要。只需查约定时，可将 MCP 配置为 `memora mcp --recall-only`。
 
-当前项目规则优先。没有项目规则候选时，单项目召回可按预算补充最多三条不同的共享摘要。默认仅匹配关键词。每次授权可单独开启 **关键词及本机语义匹配**，让“这版功能一般怎么验收”也有机会命中“交付验收”。开启后支持[中英文跨语言召回](eval/memory-recall/bilingual.md)，也能[分别匹配并列问题](eval/memory-recall/intents.md)。同一服务在重新核对授权后，可在 30 秒内为相同任务[复用语义分数](eval/memory-recall/query-cache.md)。授权后会在本机[后台预热](eval/memory-recall/prewarm.md)关键词与审核摘要的向量，撤销时删除缓存。已启动本机 BGE 重排服务时，还会[复核接近门槛的候选](eval/memory-recall/two-stage.md)。重排离线时沿用初筛结果，向量服务离线时仍可按关键词召回。
+当前项目规则优先。没有项目规则候选时，单项目召回可按预算补充最多三条不同的共享摘要。默认仅匹配关键词。每次授权可单独开启 **关键词及本机语义匹配**，让“这版功能一般怎么验收”也有机会命中“交付验收”。开启后支持[中英文跨语言召回](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/memory-recall/bilingual.md)，也能[分别匹配并列问题](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/memory-recall/intents.md)。同一服务在重新核对授权后，可在 30 秒内为相同任务[复用语义分数](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/memory-recall/query-cache.md)。授权后会在本机[后台预热](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/memory-recall/prewarm.md)关键词与审核摘要的向量，撤销时删除缓存。已启动本机 BGE 重排服务时，还会[复核接近门槛的候选](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/memory-recall/two-stage.md)。重排离线时沿用初筛结果，向量服务离线时仍可按关键词召回。
 
 同一目标和渠道下，用 **决策主题** 标出不能同时采用的建议，留空时使用关键词。例如“安装依赖”和“选择安装工具”都填“包管理器”。同一主题优先保留项目组约定。如果最高优先级有不同摘要，工作台会标出冲突，暂缓发送这个主题，其他主题仍可召回。核对后撤销不适用的授权即可恢复。本机制依赖主题标注，无法自动识别不同主题里隐含的矛盾。
 
@@ -300,11 +300,11 @@ codex plugin add memora@memora-local
 - `--compact-tools` 去掉重复的 Schema 版本声明，缩短发现说明。没有授权时，两种模式都要求提供 `query`，并隐藏委托参数 `call` 和 `arguments`。服务端仍会校验输入和授权。
 - 调用出错时提示检查输入参数或搜索可用工具。部分成功结果通过 `_meta["memora.dev/nextTools"]` 提供后续只读工具名，宿主决定是否展示。推荐不会加载或调用工具。
 - 同一命名空间内，如果只有一个无需参数的只读工具声明了名称和类型匹配的输出字段，任务规划可补入该前置读取。只返回文本的工具无法通过这种方式建立关联。`--tool-task-tokens N` 配合 `--tool-task` 限制额外预载量，按每份定义的 JSON 字节数除以四向上取整。预算过低可能漏掉前置工具。
-- 可选的自动扩展使用 `--tool-expansion-cache PATH --tool-expansion-port PORT --tool-expansion-model ID`。可信本机聊天服务每次接收一个公开工具定义，生成十条检索短语。加 `--tool-expansion-only` 可预先构建缓存，生成未完成时明确报错。见[评测与复跑命令](docs/mcp-toolsearch-audit.md)。
+- 可选的自动扩展使用 `--tool-expansion-cache PATH --tool-expansion-port PORT --tool-expansion-model ID`。可信本机聊天服务每次接收一个公开工具定义，生成十条检索短语。加 `--tool-expansion-only` 可预先构建缓存，生成未完成时明确报错。见[评测与复跑命令](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/docs/mcp-toolsearch-audit.md)。
 - 预热后只需指定 `--tool-expansion-cache PATH --tool-expansion-model ID` 即可离线运行 BM25 + Re-Invoke。已有 SQLite 缓存按只读方式打开，缺失的工具条目使用原生字段，不连接生成服务。
 - 可选的 `--tool-rerank-port PORT --tool-rerank-model ID` 会把查询或任务提示、最多十个候选的公开定义发送给可信本机聊天模型，选出零至三个工具。启动时校验模型 ID，请求失败或编号非法时退回原检索。自然语言检索会增加一次模型调用，执行权限保持独立。
 - `--tool-feedback` 根据近期调用成败和连续重复搜索调整单页内有歧义的只读候选。计数和最近一次查询摘要只保留在当前连接。
-- 可用 `--tool-profile guided` 补充字段和失败恢复提示，或用 `lean` 缩短提示。两者均配合 `--tool-task` 规划至多三项读取，压缩定义并省略部分只读结果中值为 null 的对象字段。默认 `standard` 保留原始返回结构。见[实测报告](eval/toolsearch/efficiency.md)。
+- 可用 `--tool-profile guided` 补充字段和失败恢复提示，或用 `lean` 缩短提示。两者均配合 `--tool-task` 规划至多三项读取，压缩定义并省略部分只读结果中值为 null 的对象字段。默认 `standard` 保留原始返回结构。见[实测报告](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/toolsearch/efficiency.md)。
 - 在 `guided` 下，向 `knowledge.query` 传入 `memory:*` 可浏览已批准的记忆来源，传入 `memory:42` 可精确查找记忆 42 对应的知识节点。查贡献者时，将整数 `memory_id` 传给 `memory.explain`。查溯源详情时，将节点 `id` 传给 `knowledge.inspect`。
 - `--tool-history PATH` 启用反馈并将成功的读取工具转移次数存入独立 SQLite 文件。按项目和客户端隔离时请使用不同路径。该文件不保存查询、参数和结果文本。
 - `tool.search` 默认用分字段 BM25 检索已启用工具的名称、公开标题与说明、输入和输出元数据及可选的自动扩展。写工具也可被发现。委托执行仍须显式授权且先发现工具。只有任务规划会补入前置读取。
@@ -379,7 +379,7 @@ memora graph chain 'src/lib.rs::Center::open' 'crates/memory/src/store.rs::Memor
 memora graph communities --limit 5
 ```
 
-查询自动刷新当前项目的工作树索引。用 `--html path.html --with-source` 可以把本次结果的证据行放进离线页面。导出可能含有项目内部信息，请留意文件的分享范围。默认只运行确定性解析，本机模型提出的关系需要审核。详见[统一证据图的设计与使用](docs/evidence-graph.md)和[实测记录](eval/graph/evidence.md)。
+查询自动刷新当前项目的工作树索引。用 `--html path.html --with-source` 可以把本次结果的证据行放进离线页面。导出可能含有项目内部信息，请留意文件的分享范围。默认只运行确定性解析，本机模型提出的关系需要审核。详见[统一证据图的设计与使用](docs/evidence-graph.md)和[实测记录](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/graph/evidence.md)。
 
 ### 接入自己的项目
 
@@ -416,7 +416,7 @@ Web 工作台可从「项目记忆」点击「查找代码」。检索时按已�
 
 在 **本地模型** 中启动 `Qwen3-Embedding-0.6B-Q8_0`，向量端口可保留默认 `18885`，也可改成其他本机端口。勾选随工作台启动即可自动恢复。工作台默认生成符号和模块的短摘要向量。混合检索会为前 8 个结果中缺少向量的命中片段请求正文向量，后续查询可使用它们。`--lexical` 会跳过模型调用和正文请求。侧栏分开显示语义覆盖和正文片段数。
 
-在兼容的 Apple Silicon 机器上，Memora 使用 Metal 批处理，大项目另启最多 6 线程的 CPU 辅助进程。设置 `MEMORA_INDEX_CPU_THREADS=0` 可关闭辅助推理。前台检索和本机对话优先。使用同一私有数据库的 Git 关联工作树可共享相同权重、相同表示和相同模型输入的向量，各自保留文件范围和行号。独立克隆不会共享。详见 [Pero 冷启动和召回实测](eval/indexing/README.md)。
+在兼容的 Apple Silicon 机器上，Memora 使用 Metal 批处理，大项目另启最多 6 线程的 CPU 辅助进程。设置 `MEMORA_INDEX_CPU_THREADS=0` 可关闭辅助推理。前台检索和本机对话优先。使用同一私有数据库的 Git 关联工作树可共享相同权重、相同表示和相同模型输入的向量，各自保留文件范围和行号。独立克隆不会共享。详见 [Pero 冷启动和召回实测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/indexing/README.md)。
 
 单独使用 CLI 时，在 Git 项目根目录运行 `memora code-index`，改动后再次运行。只有使用 `--history` 联查会话时才需要先运行 `memora scan`。
 
@@ -431,13 +431,13 @@ memora code "桌面端跨页合并为什么漏掉证据" --history
 
 `code-deps` 接受项目相对路径，列出已解析的本地导入与反向依赖，包含导入行、别名和目标文件。移动模块或修改导入后需要重新索引。动态导入、包路径别名等写法可能无法识别。
 
-`code` 分别给出定义和命中片段的起止行，还会标出可能的调用方、被调用方和调用行号。检索综合定义、片段、代码表达式、文件名和可选向量。可以在问题中指定相对路径，例如 `memora code "crates/code/src/lib.rs 里的 refresh"`。默认沿调用关系和导入关系反向查找一跳，能找到使用某类型或回调的代码。`--no-expand` 关闭两种排序扩展，仍保留调用信息。详见[跨仓库召回评测](eval/recall/README.md)。
+`code` 分别给出定义和命中片段的起止行，还会标出可能的调用方、被调用方和调用行号。检索综合定义、片段、代码表达式、文件名和可选向量。可以在问题中指定相对路径，例如 `memora code "crates/code/src/lib.rs 里的 refresh"`。默认沿调用关系和导入关系反向查找一跳，能找到使用某类型或回调的代码。`--no-expand` 关闭两种排序扩展，仍保留调用信息。详见[跨仓库召回评测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/recall/README.md)。
 
 `code` 分别给出定义和命中片段的起止行，还会标出可能的调用方、被调用方和调用行号。默认沿调用关系扩展一跳。调用位置和 `expanded_from` 中的 `resolution`、`confidence` 分别说明解析依据和排序权重。同名或动态方法推测可能指向错误的实现。查找实现时优先考虑被调用方，查找调用者、影响范围或测试时偏向调用方。使用 `--no-expand` 可保留调用信息并关闭图排序。升级后在每个项目重新运行 `code-index`，需要向量时加 `--embed`。
 
-Rust 方法会参考局部类型标注、构造调用、参数和字段推断接收者。对通过 JSON POST 封装发送的固定操作名，若能匹配 Rust 命令枚举，`dispatches` 会给出一条候选路径，包含浏览器入口、请求封装、命令分支及实现。在本仓库可试 `memora code model_status --lexical`。索引读取 Git 跟踪的 Cargo 清单以识别本地路径依赖，只保留清单摘要，清单正文不参与检索或向量编码。推断范围和实测结果见 [P1 评测](eval/p1/README.md)。
+Rust 方法会参考局部类型标注、构造调用、参数和字段推断接收者。对通过 JSON POST 封装发送的固定操作名，若能匹配 Rust 命令枚举，`dispatches` 会给出一条候选路径，包含浏览器入口、请求封装、命令分支及实现。在本仓库可试 `memora code model_status --lexical`。索引读取 Git 跟踪的 Cargo 清单以识别本地路径依赖，只保留清单摘要，清单正文不参与检索或向量编码。推断范围和实测结果见 [P1 评测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/p1/README.md)。
 
-工作台向量就绪后可试用扩展的模块召回，运行 `memora code "草稿的来源在哪里检查" --modules --limit 12`。每个命中的 `purpose` 包含从源码抽取的名称、注释、调用词或主题词。查询会参考文件与上级目录的语义，补充项目内的相关词。`--modules --lexical` 只加用途词项检索及标识符匹配。扩展模式在 [Pero 和 Entrix 的盲测](eval/modules/README.md)中降低了文件首位命中数，默认关闭。
+工作台向量就绪后可试用扩展的模块召回，运行 `memora code "草稿的来源在哪里检查" --modules --limit 12`。每个命中的 `purpose` 包含从源码抽取的名称、注释、调用词或主题词。查询会参考文件与上级目录的语义，补充项目内的相关词。`--modules --lexical` 只加用途词项检索及标识符匹配。扩展模式在 [Pero 和 Entrix 的盲测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/modules/README.md)中降低了文件首位命中数，默认关闭。
 
 启用 `memora mcp --code` 后，可用 `code.context` 在字节预算内获取关联文件、签名和位置，再用 `code.read` 按需读取经校验的源码区间。详见[代码导航与检索诊断](docs/code-navigation.md)。
 
@@ -445,13 +445,13 @@ Rust 方法会参考局部类型标注、构造调用、参数和字段推断接
 
 查找实际实现时，`implementation_basis` 会标出首位选择所依据的命令路径、测试调用的方法或与问题动作匹配的被调用方。语义查询可以分别编码测试描述和目标行为。可用 `--no-expand` 关闭这些图排序规则。
 
-可运行 `memora code "桌面端更新失败时在哪里回滚" --rerank`。命令路径或测试调用已支持首位结果时，`rerank.status` 可返回 `graph`，省去聊天模型调用。其余符合条件的查询将最多八段压缩后的代码交给配置的本机聊天模型，从中选择一项移到首位。展示的源码片段保留原文。也可以改用 `--rerank-full` 比较完整候选片段，即使命令或测试已有匹配也会交给聊天模型。两者默认关闭，彼此互斥，不能与 `--lexical` 同用，模型调用失败时保留初排。详见[实现首位和延迟评测](eval/first/README.md)。
+可运行 `memora code "桌面端更新失败时在哪里回滚" --rerank`。命令路径或测试调用已支持首位结果时，`rerank.status` 可返回 `graph`，省去聊天模型调用。其余符合条件的查询将最多八段压缩后的代码交给配置的本机聊天模型，从中选择一项移到首位。展示的源码片段保留原文。也可以改用 `--rerank-full` 比较完整候选片段，即使命令或测试已有匹配也会交给聊天模型。两者默认关闭，彼此互斥，不能与 `--lexical` 同用，模型调用失败时保留初排。详见[实现首位和延迟评测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/first/README.md)。
 
-用 `memora code "桌面端更新失败时在哪里回滚" --rerank=auto` 开启按需重排。首位候选的向量相似度明显领先，且没有同名候选时，跳过聊天模型并返回 `rerank.status = "confident"` 和余弦相似度差值。两种模式共用已配置的本机聊天模型。详见[小模型与跨仓库评测](eval/cost/README.md)。
+用 `memora code "桌面端更新失败时在哪里回滚" --rerank=auto` 开启按需重排。首位候选的向量相似度明显领先，且没有同名候选时，跳过聊天模型并返回 `rerank.status = "confident"` 和余弦相似度差值。两种模式共用已配置的本机聊天模型。详见[小模型与跨仓库评测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/cost/README.md)。
 
-实验性 `--rerank=laya` 通过本机 R2 服务对前 12 个符号打分，`--rerank=gar` 还可以再查一轮调用图邻居。在 Pero 上两者的首位命中都低于初排，默认关闭。见[启动方法](tools/laya/README.md)和[中英文实测](eval/decision/README.md)。
+实验性 `--rerank=laya` 通过本机 R2 服务对前 12 个符号打分，`--rerank=gar` 还可以再查一轮调用图邻居。在 Pero 上两者的首位命中都低于初排，默认关闭。见[启动方法](tools/laya/README.md)和[中英文实测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/decision/README.md)。
 
-加 `--features jev` 构建后，CLI 可选 `--rerank=bilingual` 在本地融合原文和中译英结果，或 `--rerank=jev` 在低置信度时将问题、译文、文件路径和代码片段发送给 TypeSafe。见[配置和 Pero 实测](eval/decision/routing.md)。
+加 `--features jev` 构建后，CLI 可选 `--rerank=bilingual` 在本地融合原文和中译英结果，或 `--rerank=jev` 在低置信度时将问题、译文、文件路径和代码片段发送给 TypeSafe。见[配置和 Pero 实测](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/eval/decision/routing.md)。
 
 ### 从源码运行 macOS 桌面端
 
@@ -480,7 +480,7 @@ python3 scripts/check_acp.py
 python3 scripts/check_mcp.py
 ```
 
-构建后运行 `python3 scripts/bench_context.py` 可在临时目录中导入 2 万条合成消息，测量历史搜索和会话定位的耗时。每项预热一次，统计 5 次本地 CLI 调用的中位数，包含进程启动时间。
+按[评测仓库说明](https://github.com/phodal/memora-benchmarks/blob/7c41f9c8bd92588db771e0a085177e04fdefcba9/README.md#running-the-imported-suites)准备独立工作树，构建后运行 `python3 scripts/bench_context.py` 可在临时目录中导入 2 万条合成消息，测量历史搜索和会话定位的耗时。每项预热一次，统计 5 次本地 CLI 调用的中位数，包含进程启动时间。
 
 安装 Playwright 1.57.0 和对应的 Chromium 后，可运行 `node scripts/check_workbench.cjs` 验证浏览器流程。CI 会将依赖安装在临时目录。
 

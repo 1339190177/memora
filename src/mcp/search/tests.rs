@@ -269,8 +269,6 @@ fn plans_stay_bounded_and_exclude_disabled_routes() {
     assert_eq!(idx.plan("checkpoint."), idx.preload("checkpoint."));
 }
 
-mod quality;
-
 #[test]
 fn nested_schema_fields_are_searchable_but_instance_values_are_not() {
     let mut t = Tool::new("clock", "Tick", serde_json::Map::new());

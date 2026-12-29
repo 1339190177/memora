@@ -541,10 +541,6 @@ impl Pool {
 }
 
 #[cfg(test)]
-#[path = "bench.rs"]
-mod bench;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::Models;

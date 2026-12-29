@@ -8,7 +8,7 @@ publish = false
 [features]
 maxscore = ["dep:memora-maxscore"]
 default = ["maxscore"]
-# Opt-in hook for eval/indexing/tantivy only. No engine dependency in the host.
+# Opt-in hook for memora-benchmarks/eval/indexing/tantivy only. No engine dependency in the host.
 lexical-bench = []
 # Frozen retrieval experiments only. The host never enables these controls.
 partial-bench = ["local-model"]
@@ -78,19 +78,3 @@ tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[[example]]
-name = "partial_index"
-required-features = ["partial-bench"]
-
-[[example]]
-name = "matrix_replay"
-required-features = ["local-model"]
-
-[[example]]
-name = "priority_trace"
-required-features = ["partial-bench"]
-
-[[example]]
-name = "selective"
-required-features = ["partial-bench"]

@@ -9,8 +9,6 @@ pub(super) enum Policy {
     Interactive,
     Legacy,
     Time,
-    #[cfg(test)]
-    Fixed(usize),
 }
 
 impl Policy {
@@ -136,8 +134,6 @@ impl Budget {
             Policy::Legacy | Policy::Scheduled => {}
             #[cfg(test)]
             Policy::Interactive => {}
-            #[cfg(test)]
-            Policy::Fixed(bytes) => plan.bytes = bytes,
             Policy::Time => {
                 let ms = if interactive { 60 } else { 150 };
                 plan.target_ms = Some(ms);
