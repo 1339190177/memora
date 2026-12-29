@@ -76,6 +76,12 @@ pub(super) fn short_query_enabled() -> bool {
     links::enabled("MEMORA_TASK_LOCAL_FORMS")
 }
 
+impl Plan {
+    fn trace_candidates(&self) -> impl Iterator<Item = &Evidence> {
+        self.items.iter().chain(&self.trace_items)
+    }
+}
+
 impl TaskPlan {
     /// Body text in a detailed issue may include unrelated history, quoted
     /// expectations or tracebacks. Infer the request from its heading.
@@ -110,9 +116,7 @@ impl TaskPlan {
     pub fn source_counts(&self) -> (usize, usize, usize, usize) {
         let candidate_files = self
             .plan
-            .items
-            .iter()
-            .chain(self.plan.trace_items.iter())
+            .trace_candidates()
             .map(|e| e.file)
             .collect::<HashSet<_>>()
             .len();
@@ -255,19 +259,23 @@ impl TaskPlan {
         // Keep diagnostics out of the measured response and off MCP stdout.
         if trace_enabled() {
             let paths: Vec<_> = self.plan.files.iter().map(|f| &f.path).collect();
-            let candidates: Vec<_> = self
+            let (candidates, origins): (Vec<_>, Vec<_>) = self
                 .plan
-                .items
-                .iter()
-                .chain(self.plan.trace_items.iter())
-                .map(|e| (e.file, e.start, e.end))
-                .collect();
+                .trace_candidates()
+                .map(|e| {
+                    let origin = match e.origin {
+                        Origin::Search => "search",
+                        Origin::Companion => "companion",
+                        Origin::Graph => "graph",
+                        Origin::Explicit => "explicit",
+                        Origin::Supplement => "supplement",
+                    };
+                    ((e.file, e.start, e.end), origin)
+                })
+                .unzip();
             let trace = serde_json::json!({
                 "abstained":self.abstained,
-                "origins":self.plan.items.iter().map(|e|match e.origin{
-                    Origin::Search=>"search",Origin::Companion=>"companion",Origin::Graph=>"graph",
-                    Origin::Explicit=>"explicit",Origin::Supplement=>"supplement"
-                }).collect::<Vec<_>>(),
+                "origins":origins,
                 "paths": paths, "candidates": candidates,
                 "definitions": self.functions.iter().map(definitions::Definition::coordinates).collect::<Vec<_>>(),
                 "packed": self.order, "selected": [selection.start,selection.end]
@@ -608,6 +616,12 @@ mod tests {
             cost: 1,
         });
         let traced = task.source_counts();
+        assert!(
+            task.plan
+                .trace_candidates()
+                .map(|e| e.origin)
+                .eq([Origin::Supplement])
+        );
         assert_eq!(traced.0, 1);
         assert_eq!(traced.1, 1);
         let handle = task.page(0..1)?.entries[0].ranges[0].handle.clone();
