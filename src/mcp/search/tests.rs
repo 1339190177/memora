@@ -285,3 +285,91 @@ fn nested_schema_fields_are_searchable_but_instance_values_are_not() {
         assert!(idx.search(q).names.is_empty());
     }
 }
+
+#[test]
+fn translated_metadata_is_bound_to_the_connected_catalog() {
+    let tool = |name, description| Tool::new(name, description, serde_json::Map::new());
+    for (a, b) in [("one.alpha", "two.beta"), ("two.beta", "one.alpha")] {
+        let mut index = Index::new(vec![
+            tool(a, "List checkpoints. Verify unrelated work separately."),
+            tool(b, "Verify memory integrity."),
+        ]);
+        index.local_search = true;
+        index.local_preload = true;
+        assert_eq!(index.search("请列出检查点").names, [a]);
+        assert_eq!(index.preload("验证记忆完整性"), [b]);
+        assert!(index.search("检查点检查点").names.is_empty());
+        assert!(index.search("验证检查点").names.is_empty());
+        assert!(index.search("tag=请列出检查点").names.is_empty());
+        assert!(index.search("code.def").names.is_empty());
+        index.local_search = false;
+        assert!(index.search("请列出检查点").names.is_empty());
+        assert_eq!(index.preload("请列出检查点"), [a]);
+        index.local_preload = false;
+        assert!(index.preload("请列出检查点").is_empty());
+        assert_eq!(index.search("list checkpoints").names, [a]);
+    }
+}
+
+#[test]
+fn task_focus_requires_a_unique_enabled_symbol_read() {
+    use rmcp::model::ToolAnnotations;
+    use serde_json::json;
+
+    let tool = |name, input: &str, read| {
+        let schema = json!({"required":[input],"properties":{(input):{"type":"string"}}});
+        Tool::new(name, "Lookup", schema.as_object().unwrap().clone())
+            .with_annotations(ToolAnnotations::new().read_only(read))
+    };
+    let read = tool("orchard.neighbors", "symbol", true);
+    let mut wrong_type = tool("integer.neighbors", "symbol", true);
+    std::sync::Arc::make_mut(&mut wrong_type.input_schema)
+        .get_mut("properties")
+        .unwrap()["symbol"]["type"] = json!("integer");
+    let mut idx = Index::new(vec![
+        wrong_type,
+        read.clone(),
+        tool("other.neighbors", "id", true),
+        tool("archive.neighbors", "symbol", false),
+        tool("archive.replace", "symbol", false),
+    ]);
+    idx.local_preload = true;
+    for task in [
+        "method neighbors",
+        "查询符号邻居",
+        "neighbors of branch_tip",
+    ] {
+        let mut plan = vec![];
+        idx.focus_symbol(task, &mut plan);
+        assert_eq!(plan, ["orchard.neighbors"]);
+    }
+    for task in [
+        "neighbors",
+        "replace symbol",
+        "class attribute=neighbors",
+        "inspect method then neighbors",
+        "method, do not list neighbors",
+        "other.neighbors symbol",
+        "orchard.",
+    ] {
+        let mut plan = vec![];
+        idx.focus_symbol(task, &mut plan);
+        assert!(plan.is_empty(), "{task}");
+    }
+    let mut plan = vec!["orchard.neighbors", "archive.neighbors"];
+    idx.focus_symbol("method neighbors", &mut plan);
+    assert_eq!(plan, ["orchard.neighbors"]);
+    for mut idx in [
+        Index::new(vec![read, tool("plugin.neighbors", "symbol", true)]),
+        Index::new(vec![tool("archive.replace", "symbol", false)]),
+    ] {
+        let mut plan = Vec::new();
+        idx.local_preload = true;
+        idx.focus_symbol("method neighbors", &mut plan);
+        assert!(plan.is_empty());
+    }
+    idx.local_preload = false;
+    let mut plan = vec![];
+    idx.focus_symbol("method neighbors", &mut plan);
+    assert!(plan.is_empty());
+}
